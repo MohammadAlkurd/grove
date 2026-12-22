@@ -1,0 +1,1938 @@
+import base64
+import json
+import re
+import sys
+from itertools import count
+from pathlib import Path
+
+from PySide6.QtCore import QByteArray, QBuffer, QIODevice, QObject, Property, QProcess, QRunnable, QSaveFile, Qt, QThreadPool, QTimer, QUrl, Signal, Slot
+from PySide6.QtGui import QImage, QImageReader
+from PySide6.QtQml import QQmlApplicationEngine
+from PySide6.QtWidgets import QApplication
+
+from evaluation.check_modes import CASES, make_turn
+
+from desktop.memory import PinnedMemory
+from desktop.tutor import _sanitize as _sanitize_error
+from desktop.mcp_flow import McpFlow, mcp_configured
+from desktop import mcp_config
+from desktop.vault import Vault, VaultError
+
+DESKTOP = Path(__file__).resolve().parent
+ROOT = DESKTOP.parent
+MAIN_QML = DESKTOP / "qml/Main.qml"
+WORKER = ROOT / "target/debug/grove-chat"
+IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif"}
+
+
+def encode_png(image):
+    data = QByteArray()
+    buffer = QBuffer(data)
+    buffer.open(QIODevice.WriteOnly)
+    if not image.save(buffer, "PNG"):
+        raise ValueError("Could not encode image.")
+    return base64.b64encode(data).decode("ascii")
+
+
+def read_image(path):
+    reader = QImageReader(str(path))
+    reader.setAutoTransform(True)
+    image = reader.read()
+    if image.isNull():
+        raise ValueError("Could not read the selected image.")
+    return encode_png(image)
+
+
+def add_files(message, files):
+    for item in files:
+        if "png" in item:
+            message.setdefault("images", []).append(item["png"])
+            if "text" in item:
+                message["content"] += "\n\nAttached text:\n" + str(item["text"])[:6000]
+            continue
+        if "text" in item:
+            # inline excerpts (e.g. a textbook page) need no file on disk
+            message["content"] += "\n\nAttached text:\n" + str(item["text"])[:6000]
+            continue
+        path = Path(QUrl(item["url"]).toLocalFile())
+        if not path.is_file():
+            raise ValueError("Select a local file.")
+        if path.suffix.lower() in {".txt", ".md"}:
+            if path.stat().st_size > 6000:
+                raise ValueError("Use a shorter text excerpt (up to 6 KB).")
+            message["content"] += "\n\nAttached text:\n" + path.read_text(encoding="utf-8")
+            continue
+        if path.suffix.lower() not in IMAGE_SUFFIXES:
+            raise ValueError("Normal mode currently reads images, plain text and Markdown only.")
+        message.setdefault("images", []).append(read_image(path))
+
+
+class ChatBridge(QObject):
+    delta = Signal(str)
+    thinkingDelta = Signal(str)
+    finished = Signal("QVariantMap", "QVariantList")
+    failed = Signal(str)
+    catalogReady = Signal(int, "QVariantList", str)
+    checkUpdate = Signal(str, bool)
+    checkStatus = Signal(str)
+    checkResume = Signal(int)
+    credentialsChanged = Signal(str, str)
+    pinProposal = Signal(str, str)
+    memoryChanged = Signal()
+    vaultTaskDone = Signal()
+    vaultBusyChanged = Signal()
+
+    def __init__(self, vault=None, memory=None, legacy_organizer=False):
+        super().__init__()
+        self.vault = vault
+        self.memory = memory
+        self._organizer = None
+        self._course = None
+        self._captures = {}
+        self._course_turn = None
+        self._turn_records = []
+        self._turn_invocations = []
+        self._turn_files = []
+        self._known_file_paths = set()
+        self._mcp_cache = None       # {"key": str, "at": float, "tools": list}
+        self._inspect_process = None
+        self._inspect_context = None
+        self._pending_secrets = {}   # paste flow: key name -> value, never shown again
+        self._mcp_flow = None
+        self._book_plan = None
+        if memory is not None:
+            from desktop.organizer import Organizer
+            from desktop.tutor import CourseMemory
+            self._organizer = Organizer(self, memory, WORKER, staged=not legacy_organizer)
+            self._course = CourseMemory(self, memory, WORKER)
+            self.memoryChanged.connect(self._course.invalidate)
+        self.pin_process = None
+        self.pin_cloud = ""
+        self.pin_generation = 0
+        self._vault_inbox = []
+        self._vault_pending = 0
+        self.vaultTaskDone.connect(self._handle_vault_task)
+        self.worker = QProcess(self)
+        self.worker.readyReadStandardOutput.connect(self.read_events)
+        self.worker.finished.connect(self.complete)
+        self.worker.errorOccurred.connect(self.process_error)
+        self.math = QProcess(self)
+        self.math.finished.connect(self.math_complete)
+        self.math.errorOccurred.connect(self.math_error)
+        self.timeout = QTimer(self, singleShot=True, interval=5000)
+        self.timeout.timeout.connect(self.math.kill)
+        self.lookup_ids = count(1)
+        self.lookups = set()
+        self.lookup_clouds = {}
+        self._session_keys = {}
+        self._cf_account = ""
+        self.checks = None
+        self.paused_checks = None
+        self.paste_ids = count(1)
+        if self.vault:
+            self.vault.wallet_available()  # probe once on the main thread; workers reuse the cache
+            for cloud in self.vault.saved_clouds():
+                self._restore_saved(cloud)
+
+    def _change_pending(self, delta):
+        self._vault_pending = max(0, self._vault_pending + delta)
+        self.vaultBusyChanged.emit()
+
+    def _run_vault_task(self, op, cloud, action):
+        self._change_pending(1)
+
+        bridge = self
+
+        class Task(QRunnable):
+            def run(self):
+                result, error = None, ""
+                try:
+                    result = action()
+                except VaultError as vault_error:
+                    error = str(vault_error)
+                except Exception:
+                    error = "Credential operation failed."
+                bridge._vault_inbox.append((op, cloud, result, error))
+                bridge.vaultTaskDone.emit()
+
+        QThreadPool.globalInstance().start(Task())
+
+    def _handle_vault_task(self):
+        while self._vault_inbox:
+            op, cloud, result, error = self._vault_inbox.pop(0)
+            self._change_pending(-1)
+            if op in {"save", "restore"} and not error and result:
+                self._connect_session(cloud, result.get("token", ""), result.get("account", ""))
+            self.credentialsChanged.emit(cloud, error)
+
+    def _restore_saved(self, cloud):
+        def action():
+            return self.vault.load(cloud)
+        self._run_vault_task("restore", cloud, action)
+
+    def _connect_session(self, cloud, token, account):
+        self.setSessionKey(cloud, "")
+        if cloud == "cloudflare":
+            self._cf_account = account
+        self.setSessionKey(cloud, token)
+
+    @Property(bool, notify=vaultBusyChanged)
+    def vaultBusy(self):
+        return self._vault_pending > 0
+
+    @Slot(result=bool)
+    def vaultUsesFileBackend(self):
+        if not self.vault:
+            return False
+        backends = {self.vault.record_backend(name) for name in self.vault.saved_clouds()}
+        backends.discard("")
+        if backends:
+            return backends == {"file"}
+        return not self.vault.wallet_available()
+
+    @Slot(str, result=bool)
+    def isSaved(self, cloud):
+        return bool(self.vault) and self.vault.has(self._cloud_name(cloud))
+
+    @Slot(str, str, str, bool)
+    def connectProvider(self, cloud, token, account, remember):
+        cloud = self._cloud_name(cloud)
+        if not cloud:
+            return
+        token = token.strip()
+        account = account.strip()
+        if not token:
+            self.credentialsChanged.emit(cloud, "Enter a session key first.")
+            return
+        if cloud == "cloudflare" and not re.fullmatch(r"[a-fA-F0-9]{32}", account):
+            self.credentialsChanged.emit(cloud, "Enter the 32-digit hexadecimal Cloudflare Account ID and a token.")
+            return
+        if self._vault_pending:
+            self.credentialsChanged.emit(cloud, "A credential operation is still running.")
+            return
+        remember = bool(remember) and bool(self.vault)
+        if not remember:
+            if self.vault and self.vault.has(cloud):
+                self.credentialsChanged.emit(
+                    cloud, "A saved credential exists on this device. Forget it before connecting for this session only.")
+                return
+            self._connect_session(cloud, token, account)
+            self.credentialsChanged.emit(cloud, "")
+            return
+
+        def action():
+            self.vault.save(cloud, token, account)
+            return {"token": token, "account": account}
+
+        self._run_vault_task("save", cloud, action)
+
+    @Slot(str)
+    def forgetProvider(self, cloud):
+        cloud = self._cloud_name(cloud)
+        if not cloud:
+            return
+        if self._vault_pending:
+            self.credentialsChanged.emit(cloud, "A credential operation is still running.")
+            return
+        self.setSessionKey(cloud, "")
+        if self.vault and self.vault.has(cloud):
+
+            def action():
+                self.vault.forget(cloud)
+                return None
+
+            self._run_vault_task("forget", cloud, action)
+            return
+        self.credentialsChanged.emit(cloud, "")
+
+    @staticmethod
+    def _cloud_name(value):
+        value = str(value or "").strip().lower()
+        return value if value in {"gemini", "openrouter", "cloudflare"} else ""
+
+    @Slot(str, result=bool)
+    def hasSessionKey(self, cloud):
+        return self._cloud_name(cloud) in self._session_keys
+
+    @Slot(str, str)
+    def setSessionKey(self, cloud, value):
+        cloud = self._cloud_name(cloud)
+        if not cloud:
+            return
+        if self.checks and self.checks["provider"].get("cloud") == cloud:
+            self.stopChecks()
+        if self.paused_checks and self.paused_checks["provider"].get("cloud") == cloud:
+            self.paused_checks = None
+            self.checkResume.emit(0)
+        organizer = getattr(self, "_organizer", None)
+        if organizer is not None and getattr(organizer, "_session_cloud", "") == cloud:
+            organizer.stop()
+        for capture in list(self._captures.values()):
+            planner = getattr(capture, "organizer", None)  # direct changes make no model calls
+            if planner is not None and getattr(planner, "_session_cloud", "") == cloud:
+                planner.stop()
+        # the credential in-flight work relied on is gone: cancel BOTH the loop
+        # and any pending discovery/review/call, emit exactly one failure and
+        # never start an answer — even when both were active at once
+        disconnect_failure = ""
+        if self._mcp_flow is not None and (self._mcp_flow.turn or {}).get("provider", {}).get("cloud") == cloud:
+            flow = self._mcp_flow
+            self._mcp_flow = None
+            flow.cancel()
+            self.mcpActivityChanged.emit()
+            disconnect_failure = "The provider connection changed during lookup."
+        if self._course_turn is not None and self._course_turn.get('provider', {}).get('cloud') == cloud:
+            self.cancel_course_route()
+            disconnect_failure = "The provider connection changed during lookup."
+        if disconnect_failure:
+            self._close_turn_invocation("", "Provider disconnected")
+            self.failed.emit(disconnect_failure)
+        value = value.strip()
+        if value:
+            self._session_keys[cloud] = value
+            return
+        self._session_keys.pop(cloud, None)
+        if cloud == "cloudflare":
+            self._cf_account = ""
+        for process, process_cloud in list(self.lookup_clouds.items()):
+            if process_cloud == cloud and process.state() != QProcess.NotRunning:
+                process.kill()
+        if self.pin_cloud == cloud:
+            self.cancelPin()
+
+    @Slot(str, str, result=bool)
+    def connectCloudflare(self, account, token):
+        account = account.strip()
+        if not re.fullmatch(r"[a-fA-F0-9]{32}", account) or not token.strip():
+            return False
+        self.setSessionKey("cloudflare", "")
+        self._cf_account = account
+        self.setSessionKey("cloudflare", token)
+        return True
+
+    def _provider(self, provider):
+        provider = dict(provider)
+        provider.pop("token", None)
+        provider.pop("account_id", None)
+        cloud = self._cloud_name(provider.get("cloud"))
+        if cloud:
+            provider = {"api": provider.get("api"), "cloud": cloud, "port": provider.get("port", 0)}
+            if cloud in self._session_keys:
+                provider["token"] = self._session_keys[cloud]
+            if cloud == "cloudflare" and self._cf_account:
+                provider["account_id"] = self._cf_account
+        return provider
+
+    @Slot(str, result=str)
+    def pinnedNote(self, scope):
+        if not self.memory:
+            return ""
+        return self.memory.note(scope)
+
+    @Slot(str, str, str, result=str)
+    def savePin(self, scope, original, text):
+        if not self.memory:
+            return "Pinned memory is not available."
+        if not isinstance(text, str):
+            return "Invalid note."
+        result = self.memory.save(scope, original, text)
+        if not result:
+            self.memoryChanged.emit()
+        return result
+
+    @Slot(str, str, str, str, result=str)
+    def applyPin(self, scope, base, text, model):
+        if not self.memory:
+            return "Pinned memory is not available."
+        if not isinstance(text, str):
+            return "Invalid note."
+        result = self.memory.save(scope, base, text, author="agent-approved", model=model)
+        if not result:
+            self.memoryChanged.emit()
+        return result
+
+    @Slot(result="QVariantList")
+    def memoryHistory(self):
+        if not self.memory:
+            return []
+        return self.memory.history()
+
+    @Slot(str, result=str)
+    def undoMemory(self, revision):
+        if not self.memory:
+            return "Pinned memory is not available."
+        result = self.memory.undo(str(revision))
+        if not result:
+            self.memoryChanged.emit()
+        return result
+
+    @Slot(str, result="QVariantList")
+    def memoryChildren(self, node):
+        if not self.memory:
+            return []
+        return self.memory.children(str(node))
+
+    @Slot(result=str)
+    def memoryProblem(self):
+        if not self.memory:
+            return "Pinned memory is not available."
+        return self.memory.error
+
+    @Slot(result="QVariantMap")
+    def memoryMap(self):
+        if not self.memory:
+            return {"nodes": [], "edges": []}
+        return self.memory.graph_map()
+
+    @Slot(str, result="QVariantMap")
+    def memoryNode(self, node):
+        if not self.memory:
+            return {}
+        return self.memory.inspect_node(str(node)) or {}
+
+    @Property(QObject, constant=True)
+    def organizer(self):
+        return self._organizer
+
+    @Property(QObject, constant=True)
+    def courseMemory(self):
+        return self._course
+
+    def _provider_key(self, provider, model):
+        return json.dumps([provider.get("api"), provider.get("port"), provider.get("cloud"),
+                           provider.get("account_id", ""), model])
+
+    @Slot(int, bool, "QVariantMap", str)
+    def setCourseEnabled(self, index, enabled, provider, model):
+        if not self._course:
+            return
+        key = self._provider_key(self._provider(dict(provider)), model)
+        chat = self._course.chat(index)
+        if chat.consent_key != key:
+            # the consent key changed: any capture running under the old
+            # provider/model consent is closed with the rest of the state
+            capture = self._captures.pop(index, None)
+            if capture:
+                capture.close()
+        self._course.set_enabled(index, enabled, key)
+
+    @Slot(int, "QVariantMap", str, result=bool)
+    def courseEnabledFor(self, index, provider, model):
+        """Whether course memory is consented for THIS provider/model right now —
+        consent never carries across provider or model changes."""
+        if not self._course:
+            return False
+        return self._course.enabled(index, self._provider_key(self._provider(dict(provider)), model))
+
+    @Slot(result="QVariantList")
+    def turnInvocations(self):
+        """Live (or just-completed) invocations of the pending/current answer:
+        route lookups, deterministic matches, cache reuse and the tutor answer."""
+        # the step loop appends here live — steps, tool entries, cache reuse —
+        # already chronological, never duplicated
+        return [dict(entry) for entry in getattr(self, "_turn_invocations", [])]
+
+    @Slot(result="QVariantList")
+    def turnRecords(self):
+        """Records actually supplied to the in-flight/last completed turn —
+        snapshotted at dispatch so a chat switch cannot mix in another chat."""
+        return [dict(r) for r in getattr(self, "_turn_records", [])]
+
+    filesChanged = Signal()
+
+    def noteFile(self, info):
+        """A created document, recorded live from the step loop: the card
+        appears even before the answer starts, and survives a stopped answer."""
+        entry = {"name": str(info.get("name", ""))[:120],
+                 "path": str(info.get("path", "")),
+                 "pages": info.get("pages") if isinstance(info.get("pages"), int) else None}
+        if not entry["path"] or any(f["path"] == entry["path"] for f in self._turn_files):
+            return
+        self._turn_files.append(entry)
+        self._known_file_paths.add(entry["path"])
+        self.filesChanged.emit()
+
+    @Slot(result="QVariantList")
+    def turnFiles(self):
+        """Documents created in the in-flight/last turn, with paths — the only
+        place paths ever cross into the UI; they never enter model context."""
+        out = []
+        for entry in getattr(self, "_turn_files", []):
+            item = dict(entry)
+            item["exists"] = self._file_openable(item["path"], recorded=False)
+            out.append(item)
+        return out
+
+    @staticmethod
+    def _documents_grove():
+        from desktop.mcp_client import documents_dir
+        return documents_dir() / "Grove"
+
+    def _file_openable(self, path, recorded=True):
+        """Open targets must sit exactly where Grove itself writes documents —
+        inside the Grove output folder, a regular non-symlink pdf — never
+        arbitrary text a message or the model claims is a file. Session-
+        recorded paths are the common case; the folder rule is what protects
+        paths persisted in older messages."""
+        try:
+            candidate = Path(str(path))
+            folder = self._documents_grove()
+            try:
+                candidate.resolve().relative_to(folder.resolve())
+            except (ValueError, OSError):
+                return False
+            if candidate.parent.resolve() != folder.resolve():
+                return False  # top level of the output folder only, no nesting tricks
+            if candidate.is_symlink() or not candidate.is_file():
+                return False
+            return candidate.suffix.lower() == ".pdf"
+        except (OSError, ValueError):
+            return False
+
+    @Slot(str, result=bool)
+    def openFile(self, path):
+        path = str(path)
+        if not self._file_openable(path):
+            return False
+        from PySide6.QtGui import QDesktopServices
+        return bool(QDesktopServices.openUrl(QUrl.fromLocalFile(path)))
+
+    @Slot(str, result=bool)
+    def showFileInFolder(self, path):
+        path = str(path)
+        if not self._file_openable(path):
+            return False
+        folder = str(Path(path).parent)
+        from PySide6.QtGui import QDesktopServices
+        return bool(QDesktopServices.openUrl(QUrl.fromLocalFile(folder)))
+
+    @Slot(str, "QUrl", result=bool)
+    def saveFileCopy(self, path, url):
+        """Copy a created document to a learner-chosen location. The target
+        must be a new local .pdf — never the source itself, never an
+        existing file the dialog did not confirm."""
+        path = str(path)
+        if not self._file_openable(path):
+            return False
+        try:
+            if not url.isLocalFile():
+                return False
+            target = Path(url.toLocalFile())
+        except Exception:
+            return False
+        if target.suffix.lower() != ".pdf":
+            return False
+        try:
+            import shutil as _shutil
+            if target.resolve() == Path(path).resolve():
+                return False
+            _shutil.copyfile(path, str(target))
+            return True
+        except OSError:
+            return False
+
+    @Slot(str, result=bool)
+    def fileExists(self, path):
+        return self._file_openable(str(path), recorded=False)
+
+    @Slot(int, result="QVariantMap")
+    def courseState(self, index):
+        if not self._course or not self.memory:
+            return {}
+        chat = self._course.chat(index)
+        capture = self._captures.get(index)
+        return {
+            "enabled": chat.enabled,
+            "routing": self._course.is_routing(index),
+            "records": [{"id": n["id"], "title": n["title"], "text": n.get("text", "")}
+                        for n in chat.selected.values() if n["id"] != "root"],
+            "selectionNote": chat.selection_note,
+            "misses": [m["rule"] for m in chat.misses],
+            "lesson": list(chat.lesson),
+            "step": chat.step,
+            "routeError": chat.route_error,
+            "captureStatus": capture.state().get("status") if capture else chat.capture_status,
+            "capture": capture.state() if capture else None,
+            "suggestion": chat.suggestion,
+        }
+
+    @Slot(int)
+    def dropCourseChat(self, index):
+        if self._course:
+            self._course.drop(index)
+        capture = self._captures.pop(index, None)
+        if capture:
+            capture.close()
+
+    def _start_capture(self, index, provider, model, missing, rule, full=False, think=None):
+        """Shared lifecycle for rule captures and memory-agent handoffs: same
+        provider/model only, never cross-provider, and an existing in-flight or
+        pending-review capture is never overwritten."""
+        if not self.memory or not rule.strip():
+            return None
+        from desktop.tutor import RuleCapture
+        existing = self._captures.get(index)
+        if existing is not None:
+            if existing.state().get("status") in ("requested", "planning", "pending_approval"):
+                return None  # never overwrite in-flight or pending review work
+            existing.close()
+            del self._captures[index]
+        capture = RuleCapture(self, self.memory, WORKER, index, full=full)
+        capture.changed.connect(self.courseCaptureChanged)
+        self._captures[index] = capture
+        capture.send(self._provider(dict(provider)), model,
+                     missing.strip()[:200] or "the missing rule", rule.strip()[:4000 if full else 1200],
+                     think=think)
+        self.courseCaptureChanged.emit()
+        return capture
+
+    @Slot(int, "QVariantMap", str, str, str)
+    def captureRule(self, index, provider, model, missing, rule):
+        """Background independent staged organizer for this chat, same provider/model
+        only — never cross-provider. Receives just the rule, never the chat. An
+        existing pending capture is never overwritten."""
+        self._start_capture(index, provider, model, missing, rule, full=False)
+
+    def requestMemory(self, index, provider, model, request, think=None):
+        """The tutor's memory-agent handoff: a full (but still Apply-gated and
+        head-guarded) staged organizer session receiving only the request."""
+        return self._start_capture(index, provider, model, "the tutor's request", request,
+                                   full=True, think=think)
+
+    @Slot(int, "QVariantMap", str, bool)
+    def decideSuggestion(self, index, provider, model, accept):
+        """The learner answers the 'remember this formula?' prompt. The offer is
+        only honored while course memory is still enabled for the same
+        provider/model and the exact suggestion is still pending; it is always
+        cleared afterwards. Accepting only STARTS the staged capture — nothing
+        is saved before the ordinary review/Apply."""
+        if not self._course or not self.memory:
+            return
+        chat = self._course.chat(index)
+        suggestion = chat.suggestion
+        key = self._provider_key(self._provider(dict(provider)), str(model))
+        enabled = self._course.enabled(index, key)
+        chat.suggestion = ""
+        self.courseCaptureChanged.emit()
+        if not accept or not suggestion or not enabled:
+            return
+        self.captureRule(index, dict(provider), str(model),
+                         "Learner-supplied course formula or convention", suggestion)
+
+    courseCaptureChanged = Signal()
+
+    @Slot(int)
+    def approveCapture(self, index):
+        capture = self._captures.get(index)
+        if not capture:
+            return
+        error = capture.approve()
+        chat = self._course.chat(index) if self._course else None
+        if chat is not None:
+            chat.capture_status = capture.status
+        if not error:
+            capture.close()
+            del self._captures[index]
+        self.courseCaptureChanged.emit()
+
+    @Slot(int)
+    def discardCapture(self, index):
+        capture = self._captures.pop(index, None)
+        if capture:
+            capture.discard()
+            chat = self._course.chat(index) if self._course else None
+            if chat is not None:
+                chat.capture_status = capture.status
+            capture.close()
+        self.courseCaptureChanged.emit()
+
+    @Slot(int)
+    def dismissCapture(self, index):
+        """Drop a failed, paused or otherwise terminal capture so a fresh rule
+        can be captured later; never interrupts live capture work."""
+        capture = self._captures.get(index)
+        if not capture:
+            return
+        if capture.state().get("status") in ("requested", "planning", "pending_approval"):
+            return
+        capture.close()
+        del self._captures[index]
+        self.courseCaptureChanged.emit()
+
+    @Slot(str, result="QVariantMap")
+    def bookInfo(self, url):
+        """Local PDF facts for the link dialog. The path never leaves this machine."""
+        from desktop import books as bookmod
+        path = QUrl(str(url)).toLocalFile() if QUrl(str(url)).isLocalFile() else str(url)
+        try:
+            return bookmod.load_info(path)
+        except bookmod.BookError as error:
+            return {"error": str(error)}
+
+    @Slot(str, int, bool, result="QVariantMap")
+    def bookPage(self, url, page, visual):
+        """One physical page preview for the dialog or a one-off attachment."""
+        from desktop import books as bookmod
+        path = QUrl(str(url)).toLocalFile() if QUrl(str(url)).isLocalFile() else str(url)
+        try:
+            if isinstance(page, bool):
+                page = 0
+            return bookmod.read_page(path, int(page), visual=bool(visual))
+        except bookmod.BookError as error:
+            return {"error": str(error)}
+        except (TypeError, ValueError):
+            return {"error": "That page is outside this book."}
+
+    @Slot(str, str, str, str, int, bool, result="QVariantMap")
+    def planBookLink(self, url, parent, title, topic, page, visual):
+        """Deterministic user-selected single-create plan for a textbook link.
+        Preview-only: memory.prepare validates without committing. The note text
+        carries the topic, starting page and bounded outline — never the path."""
+        from desktop import books as bookmod
+        if not self.memory:
+            return {"error": "Pinned memory is not available."}
+        path = QUrl(str(url)).toLocalFile() if QUrl(str(url)).isLocalFile() else str(url)
+        title = str(title).strip()[:120]
+        topic = str(topic).strip()[:600]
+        parent = str(parent)
+        if not title:
+            return {"error": "Give the textbook note a title."}
+        try:
+            if isinstance(page, bool):
+                raise bookmod.BookError("That page is outside this book.")
+            info = bookmod.load_info(path)
+            if not isinstance(page, int) or page < 1 or page > info["count"]:
+                raise bookmod.BookError("That page is outside this book.")
+        except bookmod.BookError as error:
+            return {"error": str(error)}
+        self._book_plan = None  # a new plan always supersedes an unapplied one
+        target = self.memory.inspect_node(parent)
+        if not target or target.get("kind") != "folder" or parent.startswith("pin:") or parent == "pinned":
+            return {"error": "Choose a memory folder outside the pinned branch."}
+        outline_lines = ["- {} (PDF page {})".format(entry["title"], entry["page"])
+                         for entry in info["outline"][:30]]
+        text = topic if topic else "Linked textbook reference."
+        text += "\n\nPDF starts at page " + str(page) + "."
+        if outline_lines:
+            text += "\n\nOutline:\n" + "\n".join(outline_lines)
+        text = text[:2800]  # stays inside the memory content limit regardless of outline size
+        ops = [{"op": "create", "id": "new1", "kind": "note", "parent": parent, "title": title, "text": text}]
+        head = self.memory.head()
+        preview = self.memory.prepare(ops, [parent], head)
+        if preview.get("error"):
+            return {"error": preview["error"]}
+        try:
+            stat = bookmod.stat_of(path)
+        except bookmod.BookError as error:
+            return {"error": str(error)}
+        self._book_plan = {
+            "ops": ops, "head": preview.get("head", head), "parent": parent, "title": title,
+            "book": {"path": str(Path(path).resolve()), "mtime_ns": stat["mtime_ns"],
+                     "size": stat["size"], "start": page, "visual": bool(visual)},
+        }
+        return {"review": preview.get("review", []), "head": self._book_plan["head"],
+                "plan": "Create '{}' under '{}', starting at PDF page {}".format(title, target["title"], page)}
+
+    @Slot()
+    def cancelBookLink(self):
+        """Closing the dialog without Apply discards any staged link plan."""
+        self._book_plan = None
+
+    @Slot(result="QVariantMap")
+    def applyBookLink(self):
+        """Apply the pending textbook link after explicit final approval:
+        re-validates the head, refuses a changed file, then commits the note
+        and the private file mapping in one transaction."""
+        from desktop import books as bookmod
+        plan = getattr(self, "_book_plan", None)
+        if not plan or not self.memory:
+            return {"error": "There is no textbook link to apply."}
+        book = dict(plan["book"])
+        if not bookmod.unchanged(book["path"], {"mtime_ns": book["mtime_ns"], "size": book["size"]}):
+            return {"error": "The PDF changed since the link was planned. Plan it again."}
+        error = self.memory.apply(plan["ops"], [plan["parent"]], plan["head"], author="user-approved", book=book)
+        if error:
+            return {"error": error}
+        self._book_plan = None
+        self.memoryChanged.emit()
+        return {"ok": True}
+
+    @Slot(str, result="QVariantMap")
+    def pinnedContext(self, mode):
+        if not self.memory:
+            return {}
+        return self.memory.context(str(mode))
+
+    @Slot("QVariantMap", str, str, str)
+    def proposePin(self, provider, model, scope, request):
+        if not self.memory:
+            self.pinProposal.emit("", "Pinned memory is not available.")
+            return
+        if scope not in ("all", "normal", "teach", "guide"):
+            return
+        if self.pin_process and self.pin_process.state() != QProcess.NotRunning:
+            return
+        original = self.memory.note(scope)
+        turn = {
+            "provider": self._provider(provider),
+            "model": model,
+            "mode": "pin",
+            "context": json.dumps({"scope": scope, "original": original}),
+            "messages": [{"role": "user", "content": str(request)}],
+        }
+        if turn["provider"].get("cloud") and not turn["provider"].get("token"):
+            self.pinProposal.emit("", "Connect the cloud provider before asking the memory agent.")
+            return
+        self.pin_generation += 1
+        generation = self.pin_generation
+        process = QProcess(self)
+        self.pin_process = process
+        self.pin_cloud = turn["provider"].get("cloud") or ""
+
+        def done():
+            if generation != self.pin_generation or process is not self.pin_process:
+                process.deleteLater()
+                return
+            self.pin_process = None
+            failure = ""
+            proposal = ""
+            if process.error() == QProcess.FailedToStart:
+                failure = "The memory proposal worker failed to start. Nothing was changed."
+            elif process.exitCode() != 0:
+                stderr = bytes(process.readAllStandardError()).decode(errors="replace")
+                status = re.search(r"Cloud provider returned HTTP ([1-5]\d\d)\b", stderr)
+                if status:
+                    failure = "The cloud provider returned HTTP " + status.group(1) + ". Nothing was changed."
+                else:
+                    failure = "The memory proposal worker failed. Nothing was changed."
+            else:
+                events = []
+                try:
+                    events = [json.loads(line) for line in bytes(process.readAllStandardOutput()).decode().splitlines()]
+                except ValueError:
+                    pass
+                if not events or not events[-1].get("done"):
+                    failure = "The model did not return a valid proposal. Nothing was changed."
+                elif events[-1].get("done_reason") == "length":
+                    failure = "The proposal was cut off by the output limit. Nothing was changed."
+                else:
+                    reply = "".join(event.get("text", "") for event in events).strip()
+                    if not reply:
+                        failure = "The model returned an empty reply. Nothing was changed."
+                    else:
+                        fence = re.fullmatch(r"```(?:json)?[ \t]*\r?\n(.*?)\r?\n```", reply, re.DOTALL | re.IGNORECASE)
+                        try:
+                            def no_duplicates(pairs):
+                                keys = [key for key, _ in pairs]
+                                if len(keys) != len(set(keys)):
+                                    raise ValueError("duplicate keys")
+                                return dict(pairs)
+                            parsed = json.loads(fence.group(1) if fence else reply, object_pairs_hook=no_duplicates)
+                            if not isinstance(parsed, dict) or set(parsed.keys()) != {"text"} or not isinstance(parsed["text"], str):
+                                raise ValueError("shape")
+                            stripped = parsed["text"].strip()
+                            if len(stripped) > 1200:
+                                failure = "The proposal is too long for a pinned note. Nothing was changed."
+                            elif stripped == original:
+                                failure = "The proposal matches the current note. Nothing was changed."
+                            else:
+                                proposal = stripped
+                        except ValueError:
+                            failure = "The model did not return a valid proposal. Nothing was changed."
+            self.pinProposal.emit(proposal, failure)
+            process.deleteLater()
+
+        process.finished.connect(done)
+        process.errorOccurred.connect(lambda error: done() if error == QProcess.FailedToStart else None)
+        process.start(str(WORKER), [])
+        process.write(json.dumps(turn, ensure_ascii=False).encode("utf-8"))
+        process.closeWriteChannel()
+
+    @Slot()
+    def cancelPin(self):
+        self.pin_generation += 1
+        if self.pin_process and self.pin_process.state() != QProcess.NotRunning:
+            self.pin_process.kill()
+
+    @Slot(QUrl, str, result=bool)
+    def saveCode(self, url, text):
+        if not url.isLocalFile():
+            return False
+        path = Path(url.toLocalFile())
+        if path.suffix.lower() != ".txt":
+            return False
+        try:
+            output = QSaveFile(str(path))
+            if not output.open(QIODevice.WriteOnly):
+                return False
+            output.write(text.encode("utf-8"))
+            return output.commit()
+        except OSError:
+            return False
+
+    @Slot("QVariantList", result="QVariantMap")
+    def snapshotFiles(self, files):
+        items = []
+        try:
+            for item in files:
+                copied = dict(item)
+                url = QUrl(copied.get("url", ""))
+                if url.scheme().lower() in {"http", "https"}:
+                    raise ValueError("Select a local file.")
+                if "png" not in copied:
+                    if not url.isLocalFile():
+                        raise ValueError("Select a local file.")
+                    path = Path(url.toLocalFile())
+                    if not path.is_file():
+                        raise ValueError("Select a local file.")
+                    if path.suffix.lower() in IMAGE_SUFFIXES:
+                        copied["png"] = read_image(path)
+                items.append(copied)
+            return {"items": items}
+        except (OSError, TypeError, ValueError) as error:
+            return {"error": str(error)}
+
+    @Slot(result="QVariantMap")
+    def clipboardImages(self):
+        clipboard = QApplication.clipboard()
+        mime = clipboard.mimeData()
+        if not mime:
+            return {}
+        if mime.hasUrls():
+            urls = [url.toString(QUrl.FullyEncoded) for url in mime.urls()
+                    if url.isLocalFile() and Path(url.toLocalFile()).suffix.lower() in IMAGE_SUFFIXES]
+            if urls:
+                return {"urls": urls}
+
+        # Some Wayland sources offer encoded image bytes rather than Qt's image type.
+        formats = [fmt for fmt in mime.formats() if fmt.startswith("image/") and fmt != "image/svg+xml"]
+        if not mime.hasImage() and not formats:
+            return {}
+        image = clipboard.image()
+        for fmt in formats:
+            if not image.isNull():
+                break
+            image = QImage.fromData(mime.data(fmt))
+        if image.isNull():
+            return {"error": "Could not read the copied image."}
+        try:
+            preview = image.scaled(72, 72, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+            return {"image": {
+                "name": f"Pasted image {next(self.paste_ids)}.png",
+                "url": "data:image/png;base64," + encode_png(preview),
+                "png": encode_png(image),
+            }}
+        except ValueError as error:
+            return {"error": str(error)}
+
+    @Slot("QVariantMap", str, result=int)
+    def lookup(self, provider, model):
+        provider = self._provider(provider)
+        process = QProcess(self)
+        self.lookups.add(process)
+        self.lookup_clouds[process] = provider.get("cloud")
+        key = next(self.lookup_ids)
+
+        def done():
+            self.lookups.discard(process)
+            self.lookup_clouds.pop(process, None)
+            error = bytes(process.readAllStandardError()).decode(errors="replace").strip()
+            try:
+                models = json.loads(bytes(process.readAllStandardOutput()))
+            except ValueError:
+                models = []
+                error = error or "Could not read model information."
+            self.catalogReady.emit(key, models, error[:200])
+            process.deleteLater()
+
+        process.finished.connect(done)
+        process.errorOccurred.connect(lambda error: done() if error == QProcess.FailedToStart else None)
+        process.start(str(WORKER), ["--models"])
+        process.write(json.dumps({"provider": provider, "model": model}).encode())
+        process.closeWriteChannel()
+        return key
+
+
+    def _check_text(self, status="running"):
+        state = self.checks
+        sections = "\n\n".join(state["sections"])
+        effort = state["think"]
+        if effort is None:
+            effort_label = "default"
+        elif isinstance(effort, bool):
+            effort_label = "on" if effort else "off"
+        else:
+            effort_label = effort
+        return (f"Prompt checks — {state['model']} · effort {effort_label}\n"
+                "Six synthetic cases only; no chat history or memory store.\n\n"
+                + (sections + "\n\n" if sections else "")
+                + f"Completion status: {status}\n")
+
+    def _finish_checks(self, status, process=None):
+        if not self.checks:
+            return
+        self.checkStatus.emit(status)
+        text = self._check_text(status)
+        self.checkUpdate.emit(text, True)
+        self.checks = None
+        if process:
+            process.deleteLater()
+
+    def _start_check_case(self):
+        state = self.checks
+        if not state:
+            return
+        index = state["index"]
+        if index >= len(CASES):
+            self._finish_checks("complete")
+            return
+        process = None
+        try:
+            turn = make_turn(index, state["history"], self._provider(state["provider"]), state["model"])
+            if state["think"] is not None:
+                turn["think"] = state["think"]
+            state["case_messages"] = list(turn["messages"])
+            process = QProcess(self)
+            state["process"] = process
+            process.finished.connect(lambda *_args, p=process: self._check_case_done(p))
+            process.errorOccurred.connect(
+                lambda error, p=process: self._check_case_done(p) if error == QProcess.FailedToStart else None)
+            self.checkStatus.emit(f"Running {index + 1}/{len(CASES)}: {CASES[index][0]}")
+            process.start(str(WORKER), [])
+            process.write(json.dumps(turn, ensure_ascii=False).encode("utf-8"))
+            process.closeWriteChannel()
+        except Exception:
+            if process and process.state() != QProcess.NotRunning:
+                process.kill()
+            self._finish_checks("failed; could not run the check. Remaining checks skipped", process)
+
+    def _check_case_done(self, process):
+        state = self.checks
+        if not state or process is not state.get("process"):
+            process.deleteLater()
+            return
+        state["process"] = None
+        if state["cancelled"]:
+            self._finish_checks("cancelled; remaining checks skipped", process)
+            return
+        if process.exitCode() != 0:
+            error = bytes(process.readAllStandardError()).decode(errors="replace")
+            match = re.search(r"(?:cloud provider returned http|http status)\s*:?\s*(\d{3})", error, re.IGNORECASE)
+            code = match.group(1) if match else ""
+            if code in {"502", "503", "504"}:
+                advice = "Service temporarily unavailable. Wait before retrying."
+            elif code == "429":
+                advice = "Rate limit or quota reached. Wait or check limits."
+            elif code in {"401", "403"}:
+                advice = "Check provider access and session key."
+            else:
+                advice = "Check the model, session key and quota."
+            case_number = state["index"] + 1
+            mode = CASES[state["index"]][0]
+            detail = f"HTTP {code}" if code else "no HTTP status"
+            transient = code in {"429", "502", "503", "504"}
+            if transient and state["index"] >= 1:
+                snapshot = dict(state)
+                snapshot.pop("case_messages", None)
+                snapshot["provider"] = dict(snapshot["provider"])
+                snapshot["provider"].pop("token", None)
+                snapshot["provider"].pop("account_id", None)
+                snapshot["history"] = [dict(message) for message in snapshot["history"]]
+                snapshot["sections"] = list(snapshot["sections"])
+                snapshot["process"] = None
+                self.paused_checks = snapshot
+                self.checkResume.emit(case_number)
+            self._finish_checks(
+                f"failed at case {case_number}/{len(CASES)} ({mode}, {detail}); "
+                f"{advice} Remaining checks skipped", process)
+            return
+        try:
+            events = [json.loads(line) for line in bytes(process.readAllStandardOutput()).decode().splitlines()]
+            reply = "".join(event.get("text", "") for event in events)
+            if not reply.strip() or not events[-1].get("done") or events[-1].get("done_reason") == "length":
+                raise ValueError("incomplete")
+        except (ValueError, IndexError):
+            self._finish_checks("failed; incomplete reply. Remaining checks skipped", process)
+            return
+        mode, question, expected = CASES[state["index"]]
+        attribution = ""
+        if state["provider"].get("cloud") == "openrouter":
+            reported = events[-1].get("reported_model") or "not reported"
+            attribution = f"Reported model: {reported}\n"
+        state["sections"].append(
+            f"Case {state['index'] + 1}/{len(CASES)} · {mode}\n"
+            f"Question: {question}\n"
+            f"Expectation: {expected}\n"
+            f"Answer:\n{reply}\n"
+            + attribution
+            + "Case status: complete")
+        state["history"] = state.pop("case_messages") + [{"role": "assistant", "content": reply}]
+        state["index"] += 1
+        process.deleteLater()
+        self.checkUpdate.emit(self._check_text(), False)
+        self._start_check_case()
+
+    @Slot("QVariantMap", str, "QVariant")
+    def startChecks(self, provider, model, think):
+        if self.checks:
+            return
+        if not isinstance(think, (bool, str)):
+            think = None
+        self.paused_checks = None
+        self.checkResume.emit(0)
+        try:
+            provider = dict(provider)
+            provider.pop("token", None)
+            provider.pop("account_id", None)
+            self.checks = {
+                "provider": provider,
+                "model": model,
+                "think": think,
+                "index": 0,
+                "history": [],
+                "sections": [],
+                "process": None,
+                "cancelled": False,
+            }
+            self._start_check_case()
+        except Exception:
+            self.checks = None
+            status = "failed; could not start checks"
+            self.checkStatus.emit(status)
+            self.checkUpdate.emit(
+                f"Prompt checks — {model}\n"
+                "Six synthetic cases only; no chat history or memory store.\n\n"
+                f"Completion status: {status}\n", True)
+
+    @Slot("QVariantMap", str, "QVariant")
+    def resumeChecks(self, provider, model, think):
+        if self.checks or not self.paused_checks:
+            return
+        if not isinstance(think, (bool, str)):
+            think = None
+        provider = dict(provider)
+        provider.pop("token", None)
+        provider.pop("account_id", None)
+        snapshot = self.paused_checks
+        if provider != snapshot["provider"] or model != snapshot["model"] or think != snapshot["think"]:
+            return
+        self.checks = snapshot
+        self.paused_checks = None
+        self.checkResume.emit(0)
+        self._start_check_case()
+
+    @Slot()
+    def stopChecks(self):
+        if not self.checks:
+            return
+        self.checks["cancelled"] = True
+        process = self.checks.get("process")
+        if process and process.state() != QProcess.NotRunning:
+            process.kill()
+        else:
+            self._finish_checks("cancelled; remaining checks skipped")
+
+    def close(self):
+        if self._mcp_flow is not None:
+            self._mcp_flow.cancel()
+            self._mcp_flow = None
+        self.stopChecks()
+        self.stop()
+        self.cancelPin()
+        if self._organizer is not None:
+            self._organizer.close()
+        if self._course is not None:
+            self._course.close()
+        for capture in self._captures.values():
+            capture.close()
+        self._captures = {}
+        processes = list(self.lookups) + [self.worker, self.math]
+        if self.pin_process:
+            processes.append(self.pin_process)
+        for process in processes:
+            if process.state() != QProcess.NotRunning:
+                process.kill()
+                process.waitForFinished(2000)
+
+    @Slot("QVariantMap")
+    def send(self, turn):
+        turn = dict(turn)
+        turn["provider"] = self._provider(turn["provider"])
+        turn["mcp"] = bool(turn.get("mcp"))  # popped below before any worker wire
+        self._turn_invocations = []  # chat switches never leak another turn's activity
+        self._turn_files = []
+        try:
+            add_files(turn["messages"][-1], turn.pop("files"))
+        except (OSError, ValueError) as error:
+            self.failed.emit(str(error))
+            return
+        index = turn.pop("chatIndex", -1)
+        # the course opt-in is only captured here as a consent snapshot;
+        # what the turn actually uses is decided inside the step loop itself.
+        course_index = -1
+        self._turn_memory = None  # consent snapshot for the memory-agent handoff
+        if (self._course and isinstance(index, int) and index >= 0
+                and turn.get("mode") in ("normal", "teach", "guide") and self.memory):
+            key = self._provider_key(turn["provider"], turn.get("model", ""))
+            if self._course.enabled(index, key):
+                self._turn_memory = {"index": index, "provider": dict(turn["provider"]),
+                                     "model": turn.get("model", ""), "key": key}
+                course_index = index
+                # a new turn must not show the previous turn's selection as if
+                # it were live; the internal record cache survives for reuse
+                chat = self._course.chat(index)
+                chat.selected = {}
+                chat.selection_note = ""
+                chat.suggestion = ""
+                self._course.changed.emit()
+        # ONE step loop per turn: the model picks a tool, sees the result and
+        # picks again — course records, textbook pages, external MCP calls and
+        # small memory changes are all actions inside the same loop. It runs
+        # when course memory is consented or MCP is on and configured; with
+        # neither, the turn goes straight to the answer.
+        mcp_on = bool(turn.pop("mcp", False)) and mcp_configured()
+        course_on = course_index >= 0
+        if (self._course and (course_on or mcp_on)
+                and turn.get("mode") in ("normal", "teach", "guide") and self.memory):
+            question = ""
+            for message in reversed(turn["messages"]):
+                if message.get("role") == "user":
+                    question = message.get("content", "")
+                    break
+            self._course_turn = turn
+            self._course_index = index
+            self._loop_course = course_on
+            recent = []
+            for message in turn["messages"][:-1][-6:]:
+                if message.get("role") in ("user", "assistant") and message.get("content"):
+                    recent.append({"role": message["role"],
+                                   "content": str(message["content"])[:1200]})
+            flow = None
+            if mcp_on:
+                if self._mcp_flow is not None:
+                    self._mcp_flow.cancel()
+                flow = McpFlow(self, WORKER)
+                self._mcp_flow = flow
+                flow.changed.connect(self.mcpActivityChanged)
+            self._course.route(index, turn["provider"], turn.get("model", ""), question,
+                               lambda session, error: self._course_routed(turn, session, error),
+                               messages=recent, think=turn.get("think"),
+                               images=turn["messages"][-1].get("images"),
+                               course=course_on, mcp=mcp_on, flow=flow,
+                               invocations=self._turn_invocations,
+                               mode=turn.get("mode") or "normal")
+            return
+        self._start_turn(turn)
+
+    def _course_routed(self, turn, session, error):
+        if self._course_turn is not turn:
+            return  # superseded or cancelled while routing
+        self._course_turn = None
+        index = getattr(self, "_course_index", -1)
+        loop_course = bool(getattr(self, "_loop_course", False))
+        chat = self._course.chat(index) if (self._course and index >= 0 and loop_course) else None
+        if self._mcp_flow is not None:
+            # the loop is over: discovery/review state must not linger into the answer
+            flow = self._mcp_flow
+            self._mcp_flow = None
+            flow.cancel()
+            self.mcpActivityChanged.emit()
+        try:
+            base = json.loads(turn.get("context") or "{}")
+        except ValueError:
+            base = {}
+        if session and session.get("externalRecords"):
+            # every piece of kept evidence reaches the final answer — even when
+            # a later step failed: the failure is visible on the step entry and
+            # the tutor is told what is genuinely available rather than nothing
+            base["externalRecords"] = list(session["externalRecords"])
+        if session and session.get("mcpUnavailable"):
+            base["mcpUnavailable"] = session["mcpUnavailable"]
+        if session and session.get("unavailableRequest"):
+            base["unavailableRequest"] = str(session["unavailableRequest"])[:80]
+        if session and session.get("files"):
+            # created documents: names and page counts reach the model, paths
+            # stay in bridge state only and never enter any prompt or history
+            base["files"] = [{"name": str(f.get("name", ""))[:120],
+                              "pages": f.get("pages") if isinstance(f.get("pages"), int) else None}
+                             for f in session["files"]]
+        if session and not error and session.get("directChange") and index >= 0 and self.memory:
+            # placed exactly once, as the answer starts: a direct change staged
+            # this turn beats any rule capture from the same turn and clears a
+            # pending suggestion so the learner is never asked twice
+            direct = session["directChange"]
+            existing = self._captures.get(index)
+            if existing is not None:
+                existing.close()
+                del self._captures[index]
+            target_chat = self._course.chat(index) if self._course else None
+            if target_chat is not None and target_chat.suggestion:
+                target_chat.suggestion = ""
+            from desktop.tutor import DirectChange
+            capture = DirectChange(self, self.memory, index, direct["ops"], direct["opened"],
+                                   direct["head"], direct["review"], direct["reason"])
+            capture.changed.connect(self.courseCaptureChanged)
+            self._captures[index] = capture
+            self.courseCaptureChanged.emit()
+        if session and not error and loop_course:
+            records = [
+                {"id": n["id"], "title": n["title"], "text": n.get("text", ""), "kind": n.get("kind", "")}
+                for n in (session.get("records") or {}).values()
+                if n["id"] != "root" and not n["id"].startswith("pin:")
+            ]
+            session_data = {"records": records}
+            for key in ("missing", "observation", "question", "lesson", "step", "assume",
+                        "observations", "questions", "inspected"):
+                if key in session:
+                    session_data[key] = session[key]
+            # textbook pages read this turn are untrusted reference context;
+            # rendered page images are ephemeral: they travel on the turn and
+            # are appended only to the FINAL answer's user message (after MCP),
+            # never persisted, cached or sent to the retrieval planner
+            if session.get("bookPages"):
+                session_data["bookPages"] = [
+                    {"title": str(pg.get("title", "")), "page": int(pg.get("page") or 0),
+                     "label": str(pg.get("label", "")), "text": str(pg.get("text", ""))[:3500]}
+                    for pg in session["bookPages"] if isinstance(pg, dict)]
+            if session.get("bookImages"):
+                turn["bookImages"] = [img for img in session["bookImages"] if isinstance(img, str)]
+            if isinstance(session.get("suggestion"), str) and chat is not None:
+                chat.suggestion = session["suggestion"]
+                self._course.changed.emit()  # the suggestion card appears live
+            # a supplied rule is honored only when it is verbatim text from the
+            # learner's latest message AND resolves a previously recorded miss;
+            # anything else is dropped rather than treated as fact
+            rule = session.get("rule")
+            if isinstance(rule, str) and rule.strip() and not session.get("assume"):
+                latest_user = ""
+                for message in reversed(turn["messages"]):
+                    if message.get("role") == "user":
+                        latest_user = message.get("content", "")
+                        break
+                # only a miss from an EARLIER turn counts: a miss reported in this
+                # very route can never resolve itself
+                at_start = session.get("missCountAtStart", len(chat.misses) if chat else 0)
+                prior = chat.misses[:at_start] if chat else []
+                if prior and rule.strip() in latest_user:
+                    session_data["rule"] = rule.strip()
+                    resolved = prior[-1]
+                    chat.misses = [m for m in chat.misses if m is not resolved]
+                    if rule.strip() not in chat.supplied_rules:
+                        chat.supplied_rules.append(rule.strip())
+                        chat.supplied_rules = chat.supplied_rules[-4:]
+                    if index >= 0:
+                        self.captureRule(index, turn["provider"], turn.get("model", ""),
+                                         resolved["rule"], rule.strip())
+            # capture lifecycle is part of future tutor context so the tutor can
+            # truthfully say whether the rule was saved; the last status survives
+            # in chat state even after the capture object is gone
+            capture = self._captures.get(index)
+            if capture is not None:
+                status = capture.state().get("status", "requested")
+                chat.capture_status = status
+                session_data["ruleCapture"] = status
+            elif chat is not None and chat.capture_status:
+                session_data["ruleCapture"] = chat.capture_status
+            if chat is not None and chat.supplied_rules:
+                session_data["suppliedRules"] = list(chat.supplied_rules)
+            base["session"] = session_data
+            turn["session"] = True
+        turn["context"] = json.dumps(base, ensure_ascii=False)
+        # loop failure never blocks tutoring: the ordinary send proceeds. The
+        # loop's activity already lives in self._turn_invocations — appended
+        # live, chronological, never double counted.
+        self._start_turn(turn)
+
+    def cancel_course_route(self):
+        if self._course is not None and getattr(self, "_course_index", -1) >= 0:
+            self._course.cancel(self._course_index)
+        self._course_turn = None
+        self._course_index = -1
+
+    mcpActivityChanged = Signal()
+
+    @Slot(str)
+    def decideMcp(self, choice):
+        if self._mcp_flow is not None:
+            self._mcp_flow.decide(str(choice))
+            self.mcpActivityChanged.emit()
+
+    @Slot(result="QVariantMap")
+    def mcpReview(self):
+        if self._mcp_flow is None:
+            return {}
+        pending = self._mcp_flow.pending_review()
+        if pending is None:
+            return {}
+        # long or multiline string arguments (LaTeX source arrives this way,
+        # usually verbatim from a <raw> block) are shown as readable plain text
+        # in their own labelled boxes; everything else stays compact JSON
+        arguments = pending["arguments"] if isinstance(pending["arguments"], dict) else {}
+        long_args = []
+        rest = {}
+        for key, value in arguments.items():
+            if isinstance(value, str) and (len(value) > 160 or "\n" in value):
+                long_args.append({"name": str(key), "text": value})
+            else:
+                rest[key] = value
+        return {"tool": pending["tool"], "reason": pending.get("reason", ""),
+                "arguments": json.dumps(rest, ensure_ascii=False, indent=1),
+                "longArguments": long_args,
+                "notesOpen": bool(pending.get("notesOpen"))}
+
+    @Slot(result=bool)
+    def mcpAvailable(self):
+        return mcp_configured()
+
+    @Slot()
+    def resetMcpAlways(self):
+        McpFlow.reset_always()
+        self.mcpActivityChanged.emit()
+
+    mcpToolsChanged = Signal()
+    mcpInspectResult = Signal(str, "QVariantMap")  # purpose tag, result
+
+    # ---- tools screen: on/off persistence -----------------------------------
+    @staticmethod
+    def _mcp_settings():
+        import os as _os
+        from PySide6.QtCore import QSettings as _QS
+        root = _os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
+        return _QS(str(Path(root) / "grove" / "mcp-approvals.ini"), _QS.IniFormat)
+
+    @Slot(result=bool)
+    def mcpEnabled(self):
+        return self._mcp_settings().value("ui/mcpOn", "0") == "1"
+
+    @Slot(bool)
+    def setMcpEnabled(self, on):
+        settings = self._mcp_settings()
+        settings.setValue("ui/mcpOn", "1" if on else "0")
+        settings.sync()
+        self.mcpToolsChanged.emit()
+
+    def _mcp_auto_on(self):
+        """The first server being added switches MCP on automatically."""
+        if not self.mcpEnabled():
+            self.setMcpEnabled(True)
+
+    # ---- tools screen: rows --------------------------------------------------
+    @Slot(result="QVariantMap")
+    def mcpToolsState(self):
+        """Everything the Tools screen shows: rows, error, install hint."""
+        data, error = mcp_config.read_config()
+        out = {"error": error, "servers": [], "installed": mcp_config.VENV_PYTHON.exists()}
+        if data is None:
+            return out
+        discovered = {}
+        if self._mcp_cache:
+            for tool in self._mcp_cache.get("tools") or []:
+                server = str(tool.get("name", "")).partition(".")[0]
+                short = str(tool.get("name", "")).partition(".")[2]
+                discovered.setdefault(server, []).append(
+                    {"name": short, "description": str(tool.get("description", ""))[:300]})
+        rows = []
+        for name, server in sorted((data.get("mcpServers") or {}).items()):
+            if not isinstance(server, dict):
+                continue
+            allowlist = [str(t) for t in server.get("tools") or []]
+            tools = []
+            seen = set()
+            for entry in discovered.get(name) or []:
+                tools.append({"name": entry["name"], "description": entry["description"],
+                              "enabled": entry["name"] in allowlist})
+                seen.add(entry["name"])
+            for tool_name in allowlist:
+                if tool_name not in seen:
+                    tools.append({"name": tool_name, "description": "", "enabled": True})
+            rows.append({
+                "name": name,
+                "host": mcp_config.host_label(server),
+                "local": mcp_config.is_builtin_latex(server),
+                "transport": "url" if server.get("url") else "command",
+                "target": str(server.get("url") or server.get("command") or ""),
+                "args": list(server.get("args") or []),
+                "tools": tools,
+                "keys": sorted(set(list(server.get("envKeys") or [])
+                                   + list((server.get("headerKeys") or {}).values()))),
+            })
+        out["servers"] = rows
+        return out
+
+    def _write_tools_config(self, data):
+        mcp_config.write_config(data)
+        self._mcp_cache = None  # any config change fails closed past the cache
+        self.mcpToolsChanged.emit()
+
+    @Slot(str, str, bool, result=str)
+    def mcpToggleTool(self, name, tool, on):
+        """Allowlist checkboxes apply immediately; nothing is ever half-saved."""
+        data, error = mcp_config.read_config()
+        if data is None:
+            return error
+        server = (data.get("mcpServers") or {}).get(str(name))
+        if not isinstance(server, dict):
+            return "Unknown server."
+        tools = [str(t) for t in server.get("tools") or []]
+        tool = str(tool)
+        if on and tool not in tools:
+            tools.append(tool)
+        elif not on and tool in tools:
+            tools.remove(tool)
+        if not tools:
+            return "A server needs at least one tool — remove the server instead."
+        server = dict(server)
+        server["tools"] = tools
+        data["mcpServers"][str(name)] = server
+        try:
+            self._write_tools_config(data)
+        except OSError:
+            return "Could not write the tools configuration."
+        return ""
+
+    @Slot(str, result=str)
+    def mcpRemoveServer(self, name):
+        name = str(name)
+        data, error = mcp_config.read_config()
+        if data is None:
+            return error
+        if name not in (data.get("mcpServers") or {}):
+            return "Unknown server."
+        del data["mcpServers"][name]
+        # its vault keys go with it: orphaned secrets never linger
+        if self.vault is not None:
+            prefix = "mcp-%s-" % name
+            for record_id in self.vault._all_records():
+                if record_id.startswith(prefix):
+                    try:
+                        self.vault.forget(record_id)
+                    except Exception:
+                        pass
+        # its always-allow entries go with it, via the owner index written at
+        # decision time; entries too old to have an owner row are inert anyway
+        # because the binding covers the exact config bytes
+        settings = self._mcp_settings()
+        for fingerprint in str(settings.value("mcp/owner/" + name, "") or "").split():
+            settings.remove("mcp/always/" + fingerprint)
+        settings.remove("mcp/owner/" + name)
+        settings.sync()
+        try:
+            self._write_tools_config(data)
+        except OSError:
+            return "Could not write the tools configuration."
+        return ""
+
+    @Slot(result="QVariantList")
+    def mcpPresets(self):
+        return [{"key": key, "name": preset["name"], "title": preset["title"],
+                 "text": preset["text"]} for key, preset in mcp_config.PRESETS.items()]
+
+    @Slot(str, result=str)
+    def mcpAddPreset(self, key):
+        preset = mcp_config.PRESETS.get(str(key))
+        if preset is None:
+            return "Unknown preset."
+        data, error = mcp_config.read_config()
+        if data is None:
+            return error
+        servers = data.setdefault("mcpServers", {})
+        name = preset["name"]
+        if name in servers:
+            return "'" + name + "' is already configured."
+        problem = mcp_config.validate_server(name, preset["server"])
+        if problem:
+            return problem
+        servers[name] = dict(preset["server"])
+        try:
+            self._write_tools_config(data)
+        except OSError:
+            return "Could not write the tools configuration."
+        self._mcp_auto_on()
+        return ""
+
+    # ---- tools screen: paste config ------------------------------------------
+    @Slot(str, result="QVariantMap")
+    def mcpPasteConfig(self, text):
+        """Parse pasted mcpServers JSON. Secret values are held only in memory
+        until Save writes them to the vault — never shown again, never in the
+        file."""
+        entries, error = mcp_config.parse_pasted(str(text))
+        if error:
+            return {"error": error, "entries": []}
+        for entry in entries:
+            self._pending_secrets.update(entry.pop("secrets", {}) or {})
+        return {"error": "", "entries": [
+            {"name": e["name"], "server": e["server"],
+             "keyNames": sorted(set((e["server"].get("envKeys") or [])
+                                    + list((e["server"].get("headerKeys") or {}).values())))}
+            for e in entries]}
+
+    # ---- tools screen: inspect / test ----------------------------------------
+    def _start_inspect(self, entry, purpose):
+        """One QProcess running mcp_client --inspect; result arrives through
+        mcpInspectResult. Nothing is written anywhere by inspecting."""
+        if self._inspect_process is not None:
+            self.mcpInspectResult.emit(purpose, {"error": "Another check is still running."})
+            return False
+        python = str(mcp_config.VENV_PYTHON)
+        if not Path(python).exists():
+            self.mcpInspectResult.emit(purpose, {
+                "error": "MCP support is not installed. Run: python3 -m venv .venv-mcp && .venv-mcp/bin/pip install mcp fastmcp"})
+            return False
+        env_keys = list(entry.get("envKeys") or []) + list((entry.get("headerKeys") or {}).values())
+        from PySide6.QtCore import QProcessEnvironment
+        environment = QProcessEnvironment.systemEnvironment()
+        for key in env_keys:
+            value = ""
+            if key in self._pending_secrets:
+                value = self._pending_secrets[key]
+            elif self.vault is not None:
+                try:
+                    # vault first, per key order — inspect never writes anything
+                    value = self.vault.load(
+                        mcp_config.key_id(str(entry.get("name", "")), key)).get("token", "")
+                except Exception:
+                    value = ""
+            if not value:
+                import os as _os
+                value = _os.environ.get(key, "")
+            if value:
+                environment.insert(key, value)
+        process = QProcess(self)
+        process.setProcessEnvironment(environment)
+        self._inspect_process = process
+        self._inspect_context = purpose
+
+        def finished():
+            raw = bytes(process.readAllStandardOutput()).decode(errors="replace")
+            payload = {}
+            for line in raw.splitlines():
+                try:
+                    payload = json.loads(line)
+                    break
+                except ValueError:
+                    continue
+            if not payload:
+                payload = {"error": "The server did not answer."}
+            if isinstance(payload.get("tools"), list):
+                payload = {"tools": [{"name": str(t.get("name", "")),
+                                      "description": str(t.get("description", ""))[:300],
+                                      "supported": bool(t.get("supported"))}
+                                     for t in payload["tools"] if isinstance(t, dict)]}
+            elif "error" not in payload:
+                payload = {"error": "The server did not answer."}
+            purpose_now = self._inspect_context or purpose
+            self._inspect_process = None
+            self._inspect_context = None
+            process.deleteLater()
+            self.mcpInspectResult.emit(purpose_now, payload)
+
+        process.finished.connect(finished)
+        process.start(python, [str(mcp_config.CLIENT), "--inspect"])
+        process.write(json.dumps(entry, ensure_ascii=False).encode())
+        process.closeWriteChannel()
+        return True
+
+    @Slot("QVariantMap", result=bool)
+    def mcpInspectCandidate(self, entry):
+        """The add-custom flow's Connect step: inspect one candidate server."""
+        data = dict(entry)
+        return self._start_inspect(data, "add")
+
+    @Slot(str, result=bool)
+    def mcpTestServer(self, name):
+        data, error = mcp_config.read_config()
+        if data is None:
+            self.mcpInspectResult.emit("test:" + str(name), {"error": error})
+            return False
+        server = (data.get("mcpServers") or {}).get(str(name))
+        if not isinstance(server, dict):
+            self.mcpInspectResult.emit("test:" + str(name), {"error": "Unknown server."})
+            return False
+        entry = dict(server)
+        entry["name"] = str(name)
+        return self._start_inspect(entry, "test:" + str(name))
+
+    # ---- tools screen: save ---------------------------------------------------
+    @Slot("QVariantMap", result=str)
+    def mcpSaveServer(self, entry):
+        """Write one server entry: config atomically, secrets to the vault —
+        values never touch the file. Nothing was written before this call."""
+        entry = dict(entry)
+        name = str(entry.get("name", ""))
+        server = {k: v for k, v in entry.items() if k != "name"}
+        # password-field values arrive only through the matching keys map and
+        # go straight to the vault; what remains in `server` are key NAMES
+        secrets_in = entry.get("secretValues") if isinstance(entry.get("secretValues"), dict) else {}
+        server.pop("secretValues", None)
+        problem = mcp_config.validate_server(name, server)
+        if problem:
+            return problem
+        data, error = mcp_config.read_config()
+        if data is None:
+            return error
+        if self.vault is None and secrets_in:
+            return "The vault is unavailable; keys cannot be stored safely."
+        first = not (data.get("mcpServers") or {})
+        named = list(server.get("envKeys") or []) + list((server.get("headerKeys") or {}).values())
+        merged = {}
+        for key in named:
+            if key in secrets_in and str(secrets_in[key]):
+                merged[key] = str(secrets_in[key])
+            elif key in self._pending_secrets:
+                merged[key] = self._pending_secrets[key]
+        for key, value in merged.items():
+            if not value:
+                continue
+            try:
+                self.vault.save(mcp_config.key_id(name, key), value, "")
+            except Exception as vault_error:
+                return "Could not store the key in the vault: " + str(vault_error)[:120]
+            self._pending_secrets.pop(key, None)
+        data["mcpServers"][name] = server
+        try:
+            self._write_tools_config(data)
+        except OSError:
+            return "Could not write the tools configuration."
+        if first:
+            self._mcp_auto_on()
+        return ""
+
+    @Slot(result=str)
+    def mcpInstallHint(self):
+        return "python3 -m venv .venv-mcp && .venv-mcp/bin/pip install mcp fastmcp"
+
+    def _start_turn(self, turn):
+        self.result = None
+        self.answer = ""
+        self.cancelled = False
+        # the memory-agent handoff is offered whenever course memory is
+        # consented for this turn's provider/model — regardless of which
+        # sources the planner chose — and never when consent is absent
+        from desktop.tutor import MemoryRequestFilter
+        agent_available = False
+        consent = getattr(self, "_turn_memory", None)
+        if consent and self._course and self._course.enabled(consent["index"], consent["key"]):
+            agent_available = True
+            try:
+                base_ctx = json.loads(turn.get("context") or "{}") or {}
+            except ValueError:
+                base_ctx = {}
+            agent = {"available": True}
+            capture = self._captures.get(consent["index"])
+            chat = self._course.chat(consent["index"])
+            status = capture.state().get("status") if capture else (chat.capture_status or "")
+            if status:
+                agent["status"] = status
+            base_ctx["memoryAgent"] = agent
+            turn["context"] = json.dumps(base_ctx, ensure_ascii=False)
+        self._memfilter = MemoryRequestFilter(agent_available)
+        self._turn_mem_request = None
+        records = []
+        try:
+            base = json.loads(turn.get("context") or "{}") or {}
+            session = base.get("session") or {}
+            for record in session.get("records") or []:
+                if isinstance(record, dict) and record.get("id"):
+                    records.append({"id": str(record["id"]), "title": str(record.get("title", "")),
+                                    "text": str(record.get("text", ""))})
+            for page in session.get("bookPages") or []:
+                if isinstance(page, dict) and (page.get("text") or page.get("page")):
+                    text = str(page.get("text", "")) or "(No extractable text on this page.)"
+                    records.append({"id": "bookpage:" + str(page.get("page", "")),
+                                    "title": "{} — PDF page {} (printed {})".format(
+                                        str(page.get("title", ""))[:60], page.get("page", ""), page.get("label", "")),
+                                    "text": text})
+            for record in base.get("externalRecords") or []:
+                if isinstance(record, dict) and record.get("id"):
+                    display = str(record.get("text", ""))
+                    provenance = []
+                    if record.get("tool"):
+                        provenance.append("via " + str(record["tool"]))
+                    urls = [str(u) for u in (record.get("sources") or []) if isinstance(u, str)]
+                    if urls:
+                        provenance.append("sources: " + ", ".join(urls[:6]))
+                    if provenance:
+                        display = display + "\n\n" + " · ".join(provenance) if display else " · ".join(provenance)
+                    records.append({"id": str(record["id"]), "title": str(record.get("title", "")),
+                                    "text": display})
+        except (ValueError, TypeError):
+            records = []
+        self._turn_records = records
+        # rendered textbook pages join only the final answer's user message —
+        # popped here, after retrieval planning, so MCP never receives them
+        book_images = turn.pop("bookImages", None) or []
+        if book_images and turn.get("messages"):
+            final = dict(turn["messages"][-1])
+            final["images"] = list(final.get("images") or []) + list(book_images)
+            turn["messages"] = list(turn["messages"][:-1]) + [final]
+        self._turn_invocations.append({"label": "Tutor answer", "running": True,
+                                       "thinking": "", "summary": "Answering…", "error": ""})
+        self.worker.start(str(WORKER), [])
+        self.worker.write(json.dumps(turn, ensure_ascii=False).encode("utf-8"))
+        self.worker.closeWriteChannel()
+
+    def read_events(self):
+        while self.worker.canReadLine():
+            event = json.loads(bytes(self.worker.readLine()))
+            thinking = event.pop("thinking", "")
+            if thinking:
+                current = self._turn_invocations[-1] if self._turn_invocations else None
+                if current is not None and current.get("running"):
+                    room = 65536 - len(current["thinking"])
+                    if room > 0:
+                        current["thinking"] += thinking[:room]
+                self.thinkingDelta.emit(thinking)
+            if event["text"]:
+                piece = event["text"]
+                if getattr(self, "_memfilter", None) is not None:
+                    piece = self._memfilter.feed(piece)
+                if piece:
+                    self.answer += piece
+                    self.delta.emit(piece)
+            if event["done"]:
+                self.result = event
+
+    def _close_turn_invocation(self, summary="", error=""):
+        if not self._turn_invocations:
+            return
+        current = self._turn_invocations[-1]
+        if current.get("running"):
+            current["running"] = False
+            if error:
+                current["error"] = error
+            current["summary"] = error or summary or "Done"
+
+    def _finish_memfilter(self):
+        """Drain the stream filter: emit any held-back non-tag text, capture a
+        valid handoff, annotate malformed ones. Returns nothing."""
+        filter_ = getattr(self, "_memfilter", None)
+        if filter_ is None:
+            return
+        tail, request = filter_.finish()
+        if tail:
+            self.answer += tail
+            self.delta.emit(tail)
+        if request:
+            self._turn_mem_request = request
+            if not self.answer.strip():
+                # an empty bubble would look like a failure: say what is happening
+                self.answer = "I'm preparing that memory change for your review."
+                self.delta.emit(self.answer)
+        elif filter_.malformed:
+            self._close_turn_invocation("Memory request was malformed; nothing was sent")
+
+    def _handoff_memory_request(self):
+        """Dispatch a validated handoff exactly once, after a successful finish
+        only — never on stop, worker failure or a length-limited reply."""
+        request = getattr(self, "_turn_mem_request", None)
+        self._turn_mem_request = None
+        if not request:
+            return
+        if self.result and self.result.get("done_reason") == "length":
+            return
+        consent = getattr(self, "_turn_memory", None)
+        if not consent or not self._course or not self._course.enabled(consent["index"], consent["key"]):
+            return  # consent was revoked or the provider changed mid-turn
+        index = consent["index"]
+        capture = self._captures.get(index)
+        if capture is not None and capture.state().get("status") in ("requested", "planning", "pending_approval"):
+            current = self._turn_invocations[-1] if self._turn_invocations else None
+            if current is not None:
+                current["summary"] = "Memory agent is busy with an earlier request"
+            return
+        started = self.requestMemory(index, consent["provider"], consent["model"], request)
+        if started is not None:
+            chat = self._course.chat(index)
+            if chat.suggestion:
+                chat.suggestion = ""  # the handoff wins; never ask twice
+                self._course.changed.emit()
+
+    def complete(self):
+        self.read_events()
+        self._finish_memfilter()
+        if self.cancelled:
+            self._close_turn_invocation("", "Stopped")
+            self.failed.emit("Stopped.")
+        elif self.result and any(marker in self.answer for marker in (r"\(", r"\[", "$")):
+            self.math.start("node", ["--max-old-space-size=96", str(DESKTOP / "math.mjs")])
+            self.math.write(self.answer.encode())
+            self.math.closeWriteChannel()
+            self.timeout.start()
+        elif self.result:
+            self._close_turn_invocation("Answered")
+            self.finished.emit(self.result, [])
+            self._handoff_memory_request()
+        else:
+            error = bytes(self.worker.readAllStandardError()).decode(errors="replace")
+            safe = _sanitize_error(error, False)
+            self._close_turn_invocation("", safe or "The model stopped unexpectedly.")
+            self.failed.emit(safe or "The model stopped unexpectedly.")
+
+    def math_complete(self):
+        self.timeout.stop()
+        try:
+            parts = json.loads(bytes(self.math.readAllStandardOutput()))
+        except ValueError:
+            parts = []
+        self._close_turn_invocation("Answered")
+        self.finished.emit(self.result, parts)
+        self._handoff_memory_request()
+
+    def math_error(self, error):
+        if error == QProcess.FailedToStart:
+            self.timeout.stop()
+            self._close_turn_invocation("Answered")
+            self.finished.emit(self.result, [])
+            self._handoff_memory_request()
+
+    def process_error(self, error):
+        if error == QProcess.FailedToStart:
+            self._close_turn_invocation("", "Worker failed to start")
+            self.failed.emit("Could not start Grove's chat worker. Run the Grove launcher.")
+
+    @Slot()
+    def stop(self):
+        # cancel whatever the turn is doing — loop, discovery, review, call,
+        # summary or the answer itself — then emit exactly one terminal signal
+        pending_terminal = False
+        if self._mcp_flow is not None:
+            flow = self._mcp_flow
+            self._mcp_flow = None
+            flow.cancel()
+            self.cancelled = True
+            pending_terminal = True
+            self.mcpActivityChanged.emit()
+        if self._course_turn is not None:
+            # user stopped while the step loop was still running
+            self._course_turn = None
+            if self._course:
+                for index in list(self._course._routes):
+                    self._course.cancel(index)
+            self.cancelled = True
+            pending_terminal = True
+        if self.math.state() != QProcess.NotRunning:
+            self.math.kill()
+        if self.worker.state() != QProcess.NotRunning:
+            self.cancelled = True
+            self.worker.kill()  # complete() emits the single terminal signal
+        elif pending_terminal:
+            self._close_turn_invocation("", "Stopped")
+            self.failed.emit("Stopped.")
+
+
+def main():
+    app = QApplication(sys.argv)
+    app.setApplicationName("Grove")
+    bridge = ChatBridge(vault=Vault(), memory=PinnedMemory())
+    engine = QQmlApplicationEngine()
+    engine.rootContext().setContextProperty("localChat", bridge)
+    try:
+        engine.load(str(MAIN_QML))
+        return app.exec() if engine.rootObjects() else 1
+    finally:
+        bridge.close()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

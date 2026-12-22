@@ -1,0 +1,85 @@
+import QtQuick
+import QtQuick.Controls.Basic
+import QtQuick.Layouts
+import QtQuick.Dialogs
+
+// One created document: name, page count, Open / Show in folder / Save a copy.
+// A file that no longer exists shows "File moved or deleted" and no actions.
+Rectangle {
+    id: card
+    property string fileName: ""
+    property string filePath: ""
+    property var filePages: null
+    property bool exists: true
+
+    width: parent ? parent.width : 0
+    radius: 12
+    color: app.dark ? "#1B2430" : "#EDF1F8"
+    border.color: app.dark ? "#2E3E54" : "#CBD9EC"
+    height: cardCol.implicitHeight + 18
+
+    FileDialog {
+        id: saver
+        title: "Save a copy"
+        fileMode: FileDialog.SaveFile
+        defaultSuffix: "pdf"
+        nameFilters: ["PDF files (*.pdf)"]
+        onAccepted: {
+            if (typeof localChat !== "undefined" && localChat.saveFileCopy(card.filePath, selectedFile))
+                app.toast("Copy saved")
+            else app.toast("Could not save a copy")
+        }
+    }
+
+    Column {
+        id: cardCol
+        x: 11; y: 9; width: parent.width - 22; spacing: 7
+        RowLayout {
+            width: parent.width
+            Glyph { name: "file-text"; tint: app.ink; size: 16 }
+            Txt {
+                objectName: "fileCardName"
+                text: card.fileName
+                weight: Font.DemiBold; size: 13
+                elide: Text.ElideMiddle; Layout.fillWidth: true
+                textFormat: Text.PlainText
+            }
+            Txt {
+                visible: card.exists && card.filePages > 0
+                text: card.filePages + (card.filePages === 1 ? " page" : " pages")
+                size: 12; color: app.muted
+            }
+        }
+        Txt {
+            visible: !card.exists
+            objectName: "fileCardMissing"
+            text: "File moved or deleted"
+            size: 12; color: app.sine
+        }
+        Row {
+            visible: card.exists
+            spacing: 8
+            Btn {
+                objectName: "fileCardOpen"
+                text: "Open"; size: 12; pad: 9; ink: app.accentText; fill: app.green
+                onClicked: {
+                    if (typeof localChat !== "undefined" && !localChat.openFile(card.filePath))
+                        app.toast("Could not open the file")
+                }
+            }
+            Btn {
+                objectName: "fileCardFolder"
+                text: "Show in folder"; size: 12; pad: 9
+                onClicked: {
+                    if (typeof localChat !== "undefined" && !localChat.showFileInFolder(card.filePath))
+                        app.toast("Could not open the folder")
+                }
+            }
+            Btn {
+                objectName: "fileCardSaveCopy"
+                text: "Save a copy…"; size: 12; pad: 9
+                onClicked: saver.open()
+            }
+        }
+    }
+}

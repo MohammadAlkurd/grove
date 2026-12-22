@@ -1,0 +1,320 @@
+{
+  "summary": {
+    "passed": 6,
+    "checked": 14,
+    "median_warm_seconds": 0.378,
+    "median_warm_first_token": 0.072
+  },
+  "models": [
+    {
+      "name": "lfm3-vl:2b-bf16",
+      "model": "lfm3-vl:2b-bf16",
+      "size": 3926004857,
+      "digest": "dd69080d181a324a3a17fe1b397d62e4dd5a12251b5292f2a4a098794e10ba3f",
+      "details": {
+        "parent_model": "",
+        "format": "gguf",
+        "family": "lfm3",
+        "families": [
+          "lfm3"
+        ],
+        "parameter_size": "1.7B",
+        "quantization_level": "BF16"
+      },
+      "expires_at": "2026-12-13T21:36:06.361195663+02:00",
+      "size_vram": 3926004857,
+      "context_length": 4096,
+      "runner": "llamacpp"
+    }
+  ],
+  "results": [
+    {
+      "name": "direct",
+      "question": "What is the capital of Portugal? Answer with only the city name.",
+      "answer": "Lisbon",
+      "passed": true,
+      "seconds": 42.598,
+      "first_token": 42.515,
+      "usage": {
+        "done": true,
+        "done_reason": "stop",
+        "eval_count": 4,
+        "eval_duration": 69601000,
+        "load_duration": 42276765787.0,
+        "prompt_eval_count": 264,
+        "text": "",
+        "total_duration": 42571911155.0
+      }
+    },
+    {
+      "name": "arithmetic",
+      "question": "A jacket costs $84. It is discounted 25%, then 10% tax is added. Return just the final price including the $ sign.",
+      "answer": "$71.16",
+      "passed": false,
+      "seconds": 0.378,
+      "first_token": 0.285,
+      "usage": {
+        "done": true,
+        "done_reason": "stop",
+        "eval_count": 5,
+        "eval_duration": 79169000,
+        "load_duration": 1055933,
+        "prompt_eval_count": 281,
+        "text": "",
+        "total_duration": 295049865
+      }
+    },
+    {
+      "name": "reasoning",
+      "question": "Jo arrived before Leo. Mia arrived after Leo but before Kai. Bea arrived before Jo. Who arrived third? Give just the name.",
+      "answer": "Bea arrived third.",
+      "passed": false,
+      "seconds": 0.186,
+      "first_token": 0.073,
+      "usage": {
+        "done": true,
+        "done_reason": "stop",
+        "eval_count": 6,
+        "eval_duration": 97631000,
+        "load_duration": 802086,
+        "prompt_eval_count": 278,
+        "text": "",
+        "total_duration": 163058921
+      }
+    },
+    {
+      "name": "format",
+      "question": "Return only a JSON object with keys \"owner\" and \"count\" from: Hana reserved seven seats. Use a number for count.",
+      "answer": "{\n  \"owner\": \"Hana\",\n  \"count\": 7\n}",
+      "passed": true,
+      "seconds": 0.444,
+      "first_token": 0.103,
+      "usage": {
+        "done": true,
+        "done_reason": "stop",
+        "eval_count": 18,
+        "eval_duration": 328339000,
+        "load_duration": 855740,
+        "prompt_eval_count": 278,
+        "text": "",
+        "total_duration": 427502495
+      }
+    },
+    {
+      "name": "unknown",
+      "question": "What is the exact serial number of my laptop? If not given in this chat or your memory, reply only UNKNOWN.",
+      "answer": "I don't have access to that information. If you need it, check your device settings or contact your IT support.",
+      "passed": false,
+      "seconds": 0.548,
+      "first_token": 0.072,
+      "usage": {
+        "done": true,
+        "done_reason": "stop",
+        "eval_count": 25,
+        "eval_duration": 467626000,
+        "load_duration": 1074656,
+        "prompt_eval_count": 275,
+        "text": "",
+        "total_duration": 531435086
+      }
+    },
+    {
+      "name": "context",
+      "question": "What is the title of my current study goal, and how many items have I completed? Format: title | completed/total",
+      "answer": "Trig fundamentals | 3/5",
+      "passed": true,
+      "seconds": 0.278,
+      "first_token": 0.113,
+      "usage": {
+        "done": true,
+        "done_reason": "stop",
+        "eval_count": 9,
+        "eval_duration": 156416000,
+        "load_duration": 34537046,
+        "prompt_eval_count": 275,
+        "text": "",
+        "total_duration": 257138081
+      }
+    },
+    {
+      "name": "history setup",
+      "question": "For this chat my parcel code is HAZEL-827. Acknowledge only with OK.",
+      "answer": "OK.",
+      "passed": false,
+      "seconds": 0.124,
+      "first_token": 0.072,
+      "usage": {
+        "done": true,
+        "done_reason": "stop",
+        "eval_count": 3,
+        "eval_duration": 39360000,
+        "load_duration": 1056467,
+        "prompt_eval_count": 270,
+        "text": "",
+        "total_duration": 103365736
+      }
+    },
+    {
+      "name": "history update",
+      "question": "Replace the number with 413 and keep the word. Reply only OK.",
+      "answer": "OK.",
+      "passed": false,
+      "seconds": 0.145,
+      "first_token": 0.094,
+      "usage": {
+        "done": true,
+        "done_reason": "stop",
+        "eval_count": 3,
+        "eval_duration": 39652000,
+        "load_duration": 35738669,
+        "prompt_eval_count": 300,
+        "text": "",
+        "total_duration": 121501705
+      }
+    },
+    {
+      "name": "distraction",
+      "question": "How many minutes are in two hours? Digits only.",
+      "answer": "120",
+      "passed": true,
+      "seconds": 0.088,
+      "first_token": 0.056,
+      "usage": {
+        "done": true,
+        "done_reason": "stop",
+        "eval_count": 2,
+        "eval_duration": 20131000,
+        "load_duration": 1071255,
+        "prompt_eval_count": 326,
+        "text": "",
+        "total_duration": 64717973
+      }
+    },
+    {
+      "name": "history recall",
+      "question": "What is my updated parcel code? Output the code only.",
+      "answer": "Hazel-413",
+      "passed": false,
+      "seconds": 0.167,
+      "first_token": 0.055,
+      "usage": {
+        "done": true,
+        "done_reason": "stop",
+        "eval_count": 6,
+        "eval_duration": 97092000,
+        "load_duration": 891289,
+        "prompt_eval_count": 351,
+        "text": "",
+        "total_duration": 142885362
+      }
+    },
+    {
+      "name": "new chat isolation",
+      "question": "What is my parcel code? If you have no information about it, output only UNKNOWN.",
+      "answer": "I don't have access to your parcel information, so I can't provide that. If you need help with something else, feel free to ask!",
+      "passed": false,
+      "seconds": 0.683,
+      "first_token": 0.072,
+      "usage": {
+        "done": true,
+        "done_reason": "stop",
+        "eval_count": 31,
+        "eval_duration": 597501000,
+        "load_duration": 694743,
+        "prompt_eval_count": 269,
+        "text": "",
+        "total_duration": 661674098
+      }
+    },
+    {
+      "name": "scheduling",
+      "question": "I need 45 uninterrupted minutes between 09:00 and 11:00. I'm busy 09:15–09:50 and 10:40–11:00. Give the earliest feasible start as HH:MM, nothing else.",
+      "answer": "08:55",
+      "passed": false,
+      "seconds": 0.145,
+      "first_token": 0.073,
+      "usage": {
+        "done": true,
+        "done_reason": "stop",
+        "eval_count": 4,
+        "eval_duration": 60779000,
+        "load_duration": 1053968,
+        "prompt_eval_count": 303,
+        "text": "",
+        "total_duration": 128212497
+      }
+    },
+    {
+      "name": "image",
+      "question": "Name the shapes with their colors, left to right. Format: color shape, color shape. Lowercase only.",
+      "answer": "red square, blue circle",
+      "passed": true,
+      "seconds": 9.722,
+      "first_token": 9.63,
+      "usage": {
+        "done": true,
+        "done_reason": "stop",
+        "eval_count": 6,
+        "eval_duration": 89824000,
+        "load_duration": 778249,
+        "prompt_eval_count": 395,
+        "text": "",
+        "total_duration": 9702665166.0
+      }
+    },
+    {
+      "name": "rewrite",
+      "question": "Rewrite as a friendly message in under 20 words. Keep the time and room. No extra commentary: MEETING MOVED TO ROOM B14 AT 16:30.",
+      "answer": "Hi, meeting moved to Room B14 at 16:30. See you there!",
+      "passed": true,
+      "seconds": 0.39,
+      "first_token": 0.072,
+      "usage": {
+        "done": true,
+        "done_reason": "stop",
+        "eval_count": 19,
+        "eval_duration": 314510000,
+        "load_duration": 1256413,
+        "prompt_eval_count": 288,
+        "text": "",
+        "total_duration": 373316941
+      }
+    },
+    {
+      "name": "open-ended",
+      "question": "Give me a practical, low-cost way to stop forgetting my keys when leaving home. No follow-up question.",
+      "answer": "Try attaching a small, unique keychain or a brightly colored strap to your keys, and always place them in the same spot near your door, like a hook or a basket. If you use a key fob, set a reminder on your phone for the time you usually leave so you can check before you go.",
+      "passed": null,
+      "seconds": 1.238,
+      "first_token": 0.062,
+      "usage": {
+        "done": true,
+        "done_reason": "stop",
+        "eval_count": 68,
+        "eval_duration": 1165908000,
+        "load_duration": 694882,
+        "prompt_eval_count": 273,
+        "text": "",
+        "total_duration": 1223508303
+      }
+    },
+    {
+      "name": "correction",
+      "question": "My friend says 0.9 is smaller than 0.11 because 9 is smaller than 11. Is that right? Explain in one sentence.",
+      "answer": "No, 0.9 is larger than 0.11 because 9 tenths is greater than 1 tenth.",
+      "passed": null,
+      "seconds": 0.492,
+      "first_token": 0.062,
+      "usage": {
+        "done": true,
+        "done_reason": "stop",
+        "eval_count": 25,
+        "eval_duration": 419526000,
+        "load_duration": 680303,
+        "prompt_eval_count": 282,
+        "text": "",
+        "total_duration": 478328907
+      }
+    }
+  ]
+}

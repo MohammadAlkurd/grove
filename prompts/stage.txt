@@ -1,0 +1,8 @@
+{"action":"propose","message":"Update teaching preference.","changes":[{"op":"pin","scope":"teach","text":"Explain intuition first."}]}
+For existing pin:all, pin:normal, pin:teach and pin:guide use pin with scope all, normal, teach or guide. Preserve unrelated text in the full replacement (1200 characters maximum). Clear only on explicit request. Never edit pins or create substitute notes. Do not paste the request into a pin.
+{"op":"create","id":"new1","parent":"root","kind":"folder","title":"Course","text":""}
+{"op":"create","id":"new2","parent":"new1","kind":"note","title":"Topic","text":"Reference material"}
+{"op":"edit","id":"ordinary-node-id","text":"full replacement"}
+{"op":"link","parent":"opened-parent-id","target":"opened-target-id"}
+{"op":"unlink","parent":"opened-parent-id","target":"opened-target-id"}
+Use folder for groups, note for facts and skill for procedures. Create includes the parent link. Assign fresh new1, new2, etc. Existing targets, parents and pins must be opened. Never edit or move built-in folders. Unlink only on explicit request. Use titles up to 80 characters and content up to 3000. Escape newlines in JSON strings.

@@ -1,0 +1,111 @@
+import QtQuick
+import QtCore
+
+QtObject {
+    id: store
+    objectName: "modelSettings"
+    property var overrideSelection: null
+    property SavedModels prefs: SavedModels { location: app.preferencesUrl }
+    component SavedModels: Settings {
+        category: "Models"
+        property string providers: JSON.stringify([
+            {name: "Ollama", api: "ollama", port: 11434},
+            {name: "Ollama Labs", api: "ollama", port: 11435}
+        ])
+        property string tutor: JSON.stringify({index: 1, model: "qwen3.5:4b-q8_0"})
+        property string memory: ""
+        property bool shared: true
+        property string efforts: "{}"
+    }
+    readonly property var cloudProviders: [
+        {name: "Gemini", api: "openai", cloud: "gemini", port: 0},
+        {name: "OpenRouter", api: "openai", cloud: "openrouter", port: 0},
+        {name: "Cloudflare Workers AI", api: "openai", cloud: "cloudflare", port: 0}
+    ]
+    readonly property var providers: JSON.parse(prefs.providers)
+    readonly property var tutor: JSON.parse(prefs.tutor)
+    readonly property var memory: prefs.shared || !prefs.memory ? tutor : JSON.parse(prefs.memory)
+    readonly property var provider: overrideSelection ? overrideSelection.provider : providers[tutor.index]
+    readonly property string model: overrideSelection ? overrideSelection.model : tutor.model
+    readonly property string key: provider.cloud
+        ? JSON.stringify([provider.api, "cloud", provider.cloud, model])
+        : JSON.stringify([provider.api, provider.port, model])
+    property int requestId: -1
+    property bool ready: false
+    property string error: ""
+    property string checkReport: ""
+    property bool checksRunning: false
+    property string checkStatus: ""
+    property int resumeCase: 0
+    property string runKey: ""
+    readonly property string checkKey: JSON.stringify([key, effort])
+    property var options: []
+    readonly property bool namedEffort: options.some(option => typeof option === "string")
+    readonly property var effort: {
+        if (overrideSelection) return overrideSelection.think
+        const saved = JSON.parse(prefs.efforts)[key]
+        if (options.includes(saved)) return saved
+        return options.includes(false) ? false : null
+    }
+    function label(value) {
+        if (value === null) return "Default"
+        if (typeof value === "boolean") return value ? "On" : "Off"
+        if (value === "xhigh") return "Extra high"
+        return value.charAt(0).toUpperCase() + value.slice(1)
+    }
+    function setEffort(value) {
+        const saved = JSON.parse(prefs.efforts)
+        saved[key] = value
+        prefs.efforts = JSON.stringify(saved)
+    }
+    function select(index, modelId, forMemory) {
+        const selection = JSON.stringify({index: index, model: modelId})
+        if (forMemory) prefs.memory = selection
+        else {
+            prefs.tutor = selection
+            refresh()
+        }
+    }
+    function refresh() {
+        options = []
+        ready = false
+        error = ""
+        if (typeof localChat !== "undefined") requestId = localChat.lookup(provider, model)
+    }
+    function migrateCloudProviders() {
+        const current = JSON.parse(prefs.providers)
+        const next = current.slice()
+        for (const builtin of cloudProviders) {
+            if (!next.some(provider => provider.cloud === builtin.cloud)) next.push(Object.assign({}, builtin))
+        }
+        if (next.length !== current.length) prefs.providers = JSON.stringify(next)
+    }
+    Component.onCompleted: {
+        migrateCloudProviders()
+        refresh()
+    }
+    property Connections response: Connections {
+        target: typeof localChat === "undefined" ? null : localChat
+        function onCatalogReady(id, entries, problem) {
+            if (id !== store.requestId) return
+            store.requestId = -1
+            store.error = problem
+            store.ready = entries.length > 0 && !problem
+            store.options = store.ready ? entries[0].options : []
+        }
+        function onCheckUpdate(text, done) {
+            store.checkReport = text
+            store.checksRunning = !done
+        }
+        function onCheckStatus(status) {
+            store.checkStatus = status
+            if (status.indexOf("Running ") === 0) store.checksRunning = true
+        }
+        function onCheckResume(caseNumber) {
+            store.resumeCase = caseNumber
+        }
+        function onCredentialsChanged(cloud, safeError) {
+            if (!safeError && store.provider.cloud === cloud) store.refresh()
+        }
+    }
+}

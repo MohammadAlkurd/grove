@@ -1,0 +1,818 @@
+"""Step-loop tests: one agent loop per turn — open/page/call/memory/ready.
+Isolated fake MCP stdio server, scripted mock model, temporary memory only."""
+import json
+import os
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtTest import QTest
+
+from desktop.memory import PinnedMemory
+from evaluation.test_mcp import FAKE_SERVER, SUMMARY_KEEP
+
+READY = json.dumps({"action": "ready"})
+
+
+def make_loop_server(written, steps=None, summary=SUMMARY_KEEP, answer="tutor answer",
+                     step_delay=0, summary_delay=0, fail_steps=()):
+    """Scripted model: successive tutorroute posts pop `steps` (then ready);
+    summary posts return `summary`; anything else is the tutor answer."""
+    state = {"steps": list(steps or [])}
+
+    class Mock(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(json.dumps({"data": [{"id": "demo"}]}).encode())
+
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            written.append(body)
+            system = next((m["content"] for m in body["messages"] if m["role"] == "system"), "")
+            if "You condense one external tool result" in system:
+                reply = summary
+                if summary_delay:
+                    time.sleep(summary_delay)
+            elif "tutoring session before the tutor answers" in system:
+                state["step_posts"] = state.get("step_posts", 0) + 1
+                if state["step_posts"] in fail_steps:
+                    self.send_response(500)
+                    self.end_headers()
+                    self.wfile.write(b"provider exploded")
+                    self.wfile.flush()
+                    return
+                reply = state["steps"].pop(0) if state["steps"] else READY
+                if step_delay:
+                    time.sleep(step_delay)
+            elif "memory organizer" in system:
+                reply = json.dumps({"action": "say", "message": "unexpected organizer call"})
+            else:
+                reply = answer
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            chunk = json.dumps({"choices": [{"delta": {"content": reply}, "finish_reason": "stop"}]})
+            self.wfile.write(("data: " + chunk + "\n\n").encode())
+            self.wfile.flush()
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Mock)
+    server.state = state  # tests may reseed steps between turns
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
+def call_step(tool="web.search", query="amber readings", reason="need current data"):
+    return json.dumps({"action": "call", "tool": tool, "arguments": {"query": query}, "reason": reason})
+
+
+class LoopTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from PySide6.QtWidgets import QApplication
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        root = Path(self.tmp.name)
+        self.xdg = root / "config"
+        (self.xdg / "grove").mkdir(parents=True)
+        self.log = root / "mcp-log.txt"
+        self.server_script = root / "fake_server.py"
+        self.server_script.write_text(FAKE_SERVER)
+        self._old_xdg = os.environ.get("XDG_CONFIG_HOME")
+        os.environ["XDG_CONFIG_HOME"] = str(self.xdg)
+        self.addCleanup(self._restore_xdg)
+        self.write_config()
+        from desktop.grove import ChatBridge
+        self.memory = PinnedMemory(root / "memory.db")
+        self.bridge = ChatBridge(memory=self.memory)
+        self.addCleanup(self.bridge.close)
+        self.terminal = []
+        self.bridge.finished.connect(lambda *a: self.terminal.append("finished"))
+        self.bridge.failed.connect(lambda *a: self.terminal.append("failed"))
+
+    def _restore_xdg(self):
+        if self._old_xdg is None:
+            os.environ.pop("XDG_CONFIG_HOME", None)
+        else:
+            os.environ["XDG_CONFIG_HOME"] = self._old_xdg
+
+    def write_config(self):
+        config = {"mcpServers": {"web": {
+            "command": sys.executable,
+            "args": [str(self.server_script), str(self.log)],
+            "tools": ["search", "fancy"], "envKeys": []}}}
+        (self.xdg / "grove" / "mcp.json").write_text(json.dumps(config))
+
+    def provider(self, server):
+        return {"api": "openai", "port": server.server_port}
+
+    def seed_note(self, title="Amber course convention", text="amber course reference body", parent="root"):
+        ops = [{"op": "create", "id": "new1", "parent": parent, "kind": "note",
+                "title": title, "text": text}]
+        self.assertEqual(self.memory.apply(ops, {"root"}, self.memory.head()), "")
+        return self.memory.children(parent)[-1]
+
+    def send(self, server, question="what are the amber readings?", mcp=True, consent=False):
+        if consent:
+            self.bridge.setCourseEnabled(0, True, self.provider(server), "demo")
+        self.terminal.clear()
+        self.bridge.send({"provider": self.provider(server), "model": "demo", "mode": "normal",
+                          "context": "{}", "files": [], "mcp": mcp,
+                          "messages": [{"role": "user", "content": question}], "chatIndex": 0})
+
+    def wait_terminal(self, timeout=20):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            QTest.qWait(40)
+            if self.terminal:
+                return self.terminal[0]
+        raise AssertionError("no terminal signal")
+
+    def wait_for(self, predicate, label, timeout=15):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            QTest.qWait(40)
+            value = predicate()
+            if value:
+                return value
+        raise AssertionError("timed out: " + label)
+
+    def step_posts(self, written):
+        return [b for b in written if "tutoring session before the tutor answers"
+                in json.dumps(b["messages"][0])]
+
+    def tutor_posts(self, written):
+        out = []
+        for body in written:
+            system = next((m["content"] for m in body["messages"] if m["role"] == "system"), "")
+            if ("You condense" not in system and "tutoring session before" not in system
+                    and "memory organizer" not in system):
+                out.append(body)
+        return out
+
+    def context_of(self, body):
+        return json.loads(body["messages"][0]["content"].split("Local context:\n", 1)[1])
+
+    def log_calls(self):
+        try:
+            return [l for l in self.log.read_text().splitlines() if l.startswith("tools/call")]
+        except OSError:
+            return []
+
+    # ---- 1. explicit online request: straight to the tool, no graph reads ----
+    def test_explicit_search_first_step_is_call_zero_opens(self):
+        self.seed_note()
+        written = []
+        server = make_loop_server(written, steps=[call_step(), READY])
+        self.addCleanup(server.shutdown)
+        self.send(server, question="search online for amber readings", consent=True)
+        review = self.wait_for(lambda: self.bridge.mcpReview() or None, "review")
+        self.assertEqual(review["tool"], "web.search")
+        # no graph read happened before the decision: no Local match entry,
+        # no record text in any request so far
+        self.assertFalse(any("Local match" in (e.get("label") or "") or "Local match" in (e.get("summary") or "")
+                             for e in self.bridge.turnInvocations()))
+        for body in written:
+            self.assertNotIn("amber course reference body", json.dumps(body))
+        self.bridge.decideMcp("once")
+        self.assertEqual(self.wait_terminal(), "finished")
+        first = self.context_of(self.step_posts(written)[0])
+        self.assertIn("externalTools", first)
+        # nothing was pre-opened: at most the root node is in context
+        self.assertLessEqual(len(first.get("opened") or []), 1)
+
+    # ---- 2. web -> open note -> ready: both sources reach the answer in order ----
+    def test_web_then_open_then_ready_both_reach_answer(self):
+        note = self.seed_note()
+        steps = [call_step(),
+                 json.dumps({"action": "open", "ids": [note["id"]]}),
+                 json.dumps({"action": "ready", "keep": [note["id"]], "reason": "course and web both apply"})]
+        written = []
+        server = make_loop_server(written, steps=steps)
+        self.addCleanup(server.shutdown)
+        self.send(server, question="amber readings online and in my notes", consent=True)
+        self.wait_for(lambda: self.bridge.mcpReview() or None, "review")
+        self.bridge.decideMcp("once")
+        self.assertEqual(self.wait_terminal(), "finished")
+        body = self.tutor_posts(written)[-1]
+        context = self.context_of(body)
+        self.assertIn("externalRecords", context)
+        self.assertEqual(context["externalRecords"][0]["id"], "mcp:web.search#1")
+        records = (context.get("session") or {}).get("records") or []
+        self.assertTrue(any("Amber course convention" == r["title"] for r in records), records)
+        labels = [e["label"] for e in self.bridge.turnInvocations()]
+        self.assertEqual(labels[0], "MCP discovery")
+        self.assertIn("Step 1", labels)
+        self.assertLess(labels.index("Step 1"), labels.index("MCP call"))
+        self.assertIn("Tutor answer", labels)
+        self.assertEqual(len(labels), len(set(zip(labels, range(len(labels))))))  # no duplicate rows
+
+    # ---- 3. always-allow: automatic only while no notes are open ----
+    def test_always_allow_auto_first_notes_open_still_reviews(self):
+        written = []
+        server = make_loop_server(written, steps=[call_step(), READY])
+        self.addCleanup(server.shutdown)
+        self.send(server, consent=True)
+        self.wait_for(lambda: self.bridge.mcpReview() or None, "first review")
+        self.bridge.decideMcp("always")
+        self.assertEqual(self.wait_terminal(), "finished")
+        # second turn, web first: auto-approved — no review ever appears
+        written.clear()
+        server.state["steps"][:] = [call_step(query="second query"), READY]
+        self.send(server, question="search online again", consent=True)
+        self.assertEqual(self.wait_terminal(), "finished")
+        self.assertEqual(self.bridge.mcpReview(), {}, "always-allowed web-first call must not review")
+        self.assertTrue(self.log_calls())
+
+    def test_always_allow_notes_open_forces_review(self):
+        note = self.seed_note()
+        written = []
+        server = make_loop_server(written, steps=[call_step(), READY])
+        self.addCleanup(server.shutdown)
+        self.send(server, consent=True)
+        self.wait_for(lambda: self.bridge.mcpReview() or None, "first review")
+        self.bridge.decideMcp("always")
+        self.assertEqual(self.wait_terminal(), "finished")
+        # now a turn that opens a note first, then calls: review MUST appear
+        written.clear()
+        server2 = make_loop_server(written, steps=[
+            json.dumps({"action": "open", "ids": [note["id"]]}),
+            call_step(query="followup search"),
+            READY])
+        self.addCleanup(server2.shutdown)
+        # same port impossible — update consent to the new server
+        self.bridge.setCourseEnabled(0, True, self.provider(server2), "demo")
+        self.terminal.clear()
+        self.bridge.send({"provider": self.provider(server2), "model": "demo", "mode": "normal",
+                          "context": "{}", "files": [], "mcp": True,
+                          "messages": [{"role": "user", "content": "check my note then search"}], "chatIndex": 0})
+        review = self.wait_for(lambda: self.bridge.mcpReview() or None, "review despite always-allow")
+        self.assertTrue(review.get("notesOpen"), "the review must say notes are open")
+        self.bridge.decideMcp("once")
+        self.assertEqual(self.wait_terminal(), "finished")
+
+    # ---- 4. budget, duplicates, decline ----
+    def test_five_call_budget_and_sixth_impossible(self):
+        # the external call budget is 5 per turn; the 6th never runs and the
+        # tools leave the context entirely once the budget is used
+        steps = [call_step(query="q1"), call_step(query="q2"), call_step(query="q3"),
+                 call_step(query="q4"), call_step(query="q5"), call_step(query="q6"), READY]
+        written = []
+        server = make_loop_server(written, steps=steps)
+        self.addCleanup(server.shutdown)
+        self.send(server, consent=True)
+        for _ in range(5):
+            self.wait_for(lambda: self.bridge.mcpReview() or None, "review")
+            self.bridge.decideMcp("once")
+            QTest.qWait(150)
+        self.assertEqual(self.wait_terminal(), "finished")
+        calls = self.log_calls()
+        self.assertEqual(len(calls), 5, calls)
+        self.assertNotIn("q6", json.dumps(calls))
+        last_step = self.context_of(self.step_posts(written)[-1])
+        self.assertNotIn("externalTools", last_step)
+
+    def test_second_search_can_use_first_result(self):
+        steps = [call_step(query="first"), call_step(query="refined by first result"), READY]
+        written = []
+        server = make_loop_server(written, steps=steps)
+        self.addCleanup(server.shutdown)
+        self.send(server, consent=True)
+        for _ in range(2):
+            self.wait_for(lambda: self.bridge.mcpReview() or None, "review")
+            self.bridge.decideMcp("once")
+            QTest.qWait(150)
+        self.assertEqual(self.wait_terminal(), "finished")
+        # the first result's evidence is visible to later steps
+        second_step = self.context_of(self.step_posts(written)[1])
+        self.assertIn("externalRecords", second_step)
+        self.assertEqual(len(self.log_calls()), 2)
+
+    def test_duplicate_call_rejected_without_running(self):
+        steps = [call_step(query="same"), call_step(query="same"), READY]
+        written = []
+        server = make_loop_server(written, steps=steps)
+        self.addCleanup(server.shutdown)
+        self.send(server, consent=True)
+        self.wait_for(lambda: self.bridge.mcpReview() or None, "review")
+        self.bridge.decideMcp("once")
+        self.assertEqual(self.wait_terminal(), "finished")
+        self.assertEqual(len(self.log_calls()), 1, "the identical repeat never runs")
+        summaries = " ".join(e.get("summary") or "" for e in self.bridge.turnInvocations())
+        self.assertIn("identical", summaries)
+
+    def test_declined_tool_disappears_from_context(self):
+        steps = [call_step(), READY]
+        written = []
+        server = make_loop_server(written, steps=steps)
+        self.addCleanup(server.shutdown)
+        self.send(server, consent=True)
+        self.wait_for(lambda: self.bridge.mcpReview() or None, "review")
+        self.bridge.decideMcp("skip")
+        self.assertEqual(self.wait_terminal(), "finished")
+        self.assertEqual(self.log_calls(), [])
+        # single-tool world: after decline no externalTools remain
+        last_step = self.context_of(self.step_posts(written)[-1])
+        self.assertNotIn("externalTools", last_step)
+        steps_text = json.dumps(last_step.get("steps") or [])
+        self.assertIn("declined", steps_text)
+
+    # ---- 5. bad arguments then corrected call succeeds ----
+    def test_bad_arguments_then_corrected(self):
+        bad = json.dumps({"action": "call", "tool": "web.search", "arguments": {"wrong": 1}, "reason": "oops"})
+        steps = [bad, call_step(query="corrected"), READY]
+        written = []
+        server = make_loop_server(written, steps=steps)
+        self.addCleanup(server.shutdown)
+        self.send(server, consent=True)
+        # the bad attempt never reaches a review; the corrected one does
+        self.wait_for(lambda: self.bridge.mcpReview() or None, "review for corrected call", timeout=15)
+        self.bridge.decideMcp("once")
+        self.assertEqual(self.wait_terminal(), "finished")
+        self.assertEqual(len(self.log_calls()), 1)
+        steps_text = json.dumps(self.context_of(self.step_posts(written)[1]).get("steps") or [])
+        self.assertIn("rejected", steps_text)
+
+    # ---- 6. MCP-only: no graph content at all ----
+    def test_mcp_only_no_graph_content_course_untouched(self):
+        self.seed_note()
+        written = []
+        server = make_loop_server(written, steps=[READY])
+        self.addCleanup(server.shutdown)
+        self.send(server, mcp=True, consent=False)
+        self.assertEqual(self.wait_terminal(), "finished")
+        for body in self.step_posts(written):
+            context = self.context_of(body)
+            self.assertEqual(context.get("opened"), [], "MCP-only opens nothing — not even root")
+            self.assertFalse(context.get("course"), "course flag false")
+            self.assertNotIn("canStage", context)
+            self.assertNotIn("topicMatches", context)
+            self.assertNotIn("misses", context)
+        blob = json.dumps([b["messages"] for b in self.step_posts(written)])
+        self.assertNotIn("amber course reference body", blob)
+        self.assertNotIn("Amber course convention", blob)
+        chat = self.bridge._course.chat(0)
+        self.assertEqual(chat.records, {})
+        self.assertEqual(chat.selected, {})
+        # the tutor answer still arrived with no session block
+        context = self.context_of(self.tutor_posts(written)[-1])
+        self.assertNotIn("session", context)
+
+    # ---- 8. direct memory action ----
+    def memory_steps(self, ops, note=None):
+        steps = []
+        if note is not None:
+            steps.append(json.dumps({"action": "open", "ids": [note["id"]]}))
+        steps.append(json.dumps({"action": "memory", "changes": ops, "reason": "save the correction"}))
+        steps.append(READY)
+        return steps
+
+    def test_memory_stage_apply_writes_nothing_beforehand(self):
+        ops = [{"op": "create", "id": "new2", "parent": "root", "kind": "note",
+                "title": "Staged fact", "text": "exactly what the learner stated"}]
+        written = []
+        server = make_loop_server(written, steps=self.memory_steps(ops))
+        self.addCleanup(server.shutdown)
+        self.send(server, mcp=False, consent=True)
+        self.assertEqual(self.wait_terminal(), "finished")
+        titles = [k["title"] for k in self.memory.children("root")]
+        self.assertNotIn("Staged fact", titles, "nothing written before Apply")
+        capture = self.bridge._captures.get(0)
+        self.assertIsNotNone(capture, "the staged change must be waiting for review")
+        self.assertEqual(capture.state().get("kind"), "direct")
+        self.assertEqual(capture.state().get("status"), "pending_approval")
+        self.assertTrue(capture.state().get("proposal"))
+        # the final answer's context must tell the tutor the change is waiting
+        # for review, so it says "ready for review" rather than "saved"
+        tutor_context = self.context_of(self.tutor_posts(written)[0])
+        self.assertEqual((tutor_context.get("memoryAgent") or {}).get("status"), "pending_approval")
+        self.bridge.approveCapture(0)
+        QTest.qWait(120)
+        titles = [k["title"] for k in self.memory.children("root")]
+        self.assertIn("Staged fact", titles, "Apply writes the staged change")
+
+    def test_memory_discard_writes_nothing(self):
+        ops = [{"op": "create", "id": "new2", "parent": "root", "kind": "note",
+                "title": "Discarded fact", "text": "never saved"}]
+        written = []
+        server = make_loop_server(written, steps=self.memory_steps(ops))
+        self.addCleanup(server.shutdown)
+        self.send(server, mcp=False, consent=True)
+        self.assertEqual(self.wait_terminal(), "finished")
+        self.bridge.discardCapture(0)
+        QTest.qWait(120)
+        titles = [k["title"] for k in self.memory.children("root")]
+        self.assertNotIn("Discarded fact", titles)
+
+    def test_memory_pin_and_four_ops_rejected_staging_closes(self):
+        pin = [{"op": "pin", "scope": "all", "text": "x"}]
+        four = [{"op": "create", "id": "n%d" % i, "parent": "root", "kind": "note", "title": "t%d" % i, "text": "x"}
+                for i in range(4)]
+        steps = [json.dumps({"action": "memory", "changes": pin, "reason": "pin it"}),
+                 json.dumps({"action": "memory", "changes": four, "reason": "too many"}),
+                 READY]
+        written = []
+        server = make_loop_server(written, steps=steps)
+        self.addCleanup(server.shutdown)
+        self.send(server, mcp=False, consent=True)
+        self.assertEqual(self.wait_terminal(), "finished")
+        contexts = [self.context_of(b) for b in self.step_posts(written)]
+        steps_text = json.dumps(contexts[-1].get("steps") or [])
+        self.assertIn("rejected", steps_text)
+        # after two rejections canStage leaves the context and nothing stages
+        self.assertNotIn("canStage", contexts[-1])
+        self.assertNotIn(0, self.bridge._captures, "rejected attempts never stage")
+        self.assertEqual(self.memory.children("root"), self.memory.children("root"))  # sanity
+        self.assertNotIn("t0", [k["title"] for k in self.memory.children("root")])
+
+    def test_memory_duplicate_title_error_then_corrected_retry(self):
+        self.seed_note(title="Existing fact", text="already saved body of some length")
+        dupe = [{"op": "create", "id": "new2", "parent": "root", "kind": "note",
+                 "title": "Existing fact", "text": "duplicate body"}]
+        good = [{"op": "create", "id": "new2", "parent": "root", "kind": "note",
+                 "title": "Distinct fact", "text": "corrected body of some length"}]
+        steps = [json.dumps({"action": "memory", "changes": dupe, "reason": "save it"}),
+                 json.dumps({"action": "memory", "changes": good, "reason": "renamed"}),
+                 READY]
+        written = []
+        server = make_loop_server(written, steps=steps)
+        self.addCleanup(server.shutdown)
+        self.send(server, mcp=False, consent=True)
+        self.assertEqual(self.wait_terminal(), "finished")
+        capture = self.bridge._captures.get(0)
+        self.assertIsNotNone(capture, "one rejection still allows the corrected retry")
+        contexts = [self.context_of(b) for b in self.step_posts(written)]
+        steps_text = json.dumps(contexts[-1].get("steps") or [])
+        self.assertIn("rejected", steps_text)
+
+    def test_memory_edit_unopened_target_rejected_then_retry(self):
+        note = self.seed_note()
+        edit = [{"op": "edit", "id": note["id"], "text": "replacement"}]
+        steps = [json.dumps({"action": "memory", "changes": edit, "reason": "edit without opening"}),
+                 json.dumps({"action": "open", "ids": [note["id"]]}),
+                 json.dumps({"action": "memory", "changes": edit, "reason": "now opened"}),
+                 json.dumps({"action": "ready", "keep": [note["id"]]})]
+        written = []
+        server = make_loop_server(written, steps=steps)
+        self.addCleanup(server.shutdown)
+        self.send(server, mcp=False, consent=True)
+        self.assertEqual(self.wait_terminal(), "finished")
+        capture = self.bridge._captures.get(0)
+        self.assertIsNotNone(capture)
+        self.bridge.approveCapture(0)
+        QTest.qWait(120)
+        self.assertEqual(self.memory.inspect_node(note["id"])["text"], "replacement")
+
+    def test_memory_head_changed_apply_refuses(self):
+        ops = [{"op": "create", "id": "new2", "parent": "root", "kind": "note",
+                "title": "Stale staged", "text": "x"}]
+        written = []
+        server = make_loop_server(written, steps=self.memory_steps(ops))
+        self.addCleanup(server.shutdown)
+        self.send(server, mcp=False, consent=True)
+        self.assertEqual(self.wait_terminal(), "finished")
+        capture = self.bridge._captures.get(0)
+        self.assertIsNotNone(capture)
+        # memory moves behind the staged head
+        moved = self.memory.apply([{"op": "create", "id": "new9", "parent": "root", "kind": "note",
+                                    "title": "other", "text": "unrelated content that is long enough"}], {"root"}, self.memory.head())
+        self.assertEqual(moved, "", "the external change itself must succeed for a real head move")
+        error = capture.approve()
+        self.assertTrue(error, "a stale head must refuse")
+        titles = [k["title"] for k in self.memory.children("root")]
+        self.assertNotIn("Stale staged", titles)
+
+    # ---- 11. the direct path never involves the organizer ----
+    def test_direct_path_makes_no_organizer_calls(self):
+        ops = [{"op": "create", "id": "new2", "parent": "root", "kind": "note",
+                "title": "No organizer needed", "text": "x"}]
+        written = []
+        server = make_loop_server(written, steps=self.memory_steps(ops))
+        self.addCleanup(server.shutdown)
+        self.send(server, mcp=False, consent=True)
+        self.assertEqual(self.wait_terminal(), "finished")
+        organizer = [b for b in written if "memory organizer" in json.dumps(b["messages"][0])]
+        self.assertEqual(organizer, [], "the direct path must not call the organizer model")
+
+    # ---- 10. never-ready model ends within 10 dispatches and still answers ----
+    def test_never_ready_ends_at_cap_and_answers(self):
+        bad_memory = json.dumps({"action": "memory", "changes": [{"op": "pin"}], "reason": "loop forever"})
+        written = []
+        server = make_loop_server(written, steps=[bad_memory] * 30)
+        self.addCleanup(server.shutdown)
+        self.send(server, mcp=False, consent=True)
+        self.assertEqual(self.wait_terminal(timeout=30), "finished")
+        posts = self.step_posts(written)
+        self.assertLessEqual(len(posts), 12, "hard cap of 12 model dispatches")
+        self.assertEqual(len(posts), 12)
+        self.assertTrue(self.tutor_posts(written), "the tutor still answers")
+
+    # ---- 9. stop at each phase: one terminal signal, no answer, nothing staged ----
+    def check_stop_clean(self, label):
+        self.bridge.stop()
+        QTest.qWait(300)
+        self.assertEqual(len(self.terminal), 1, label + ": exactly one terminal signal")
+        self.assertEqual(self.terminal[0], "failed", label)
+        QTest.qWait(400)
+        self.assertEqual(len(self.terminal), 1, label + ": never two signals")
+        self.assertNotIn(0, self.bridge._captures, label + ": nothing staged")
+
+
+    # ---- failure-tolerant evidence and rejection recovery --------------------
+    def test_kept_evidence_survives_later_step_provider_failure(self):
+        written = []
+        # step 1: call; the post-call step dispatch hits a provider 500
+        server = make_loop_server(written, steps=[call_step()], fail_steps={2})
+        self.addCleanup(server.shutdown)
+        self.send(server, consent=True)
+        self.wait_for(lambda: self.bridge.mcpReview() or None, "review")
+        self.bridge.decideMcp("once")
+        self.assertEqual(self.wait_terminal(), "finished")
+        body = self.tutor_posts(written)[0]
+        context = self.context_of(body)
+        records = context.get("externalRecords") or []
+        self.assertEqual(len(records), 1, "kept evidence must reach the answer despite the later failure")
+        self.assertNotIn("session", context, "no course records ride on a failure")
+        self.assertNotIn("directChange", json.dumps(context))
+        # the failed step is visible in the activity trail
+        errors = [e for e in self.bridge.turnInvocations() if e.get("error")]
+        self.assertTrue(errors, "the failed step must stay visible")
+
+    def test_unavailable_note_survives_later_step_failure(self):
+        written = []
+        server = make_loop_server(written, steps=[call_step()], fail_steps={2})
+        self.addCleanup(server.shutdown)
+        self.send(server, consent=True)
+        self.wait_for(lambda: self.bridge.mcpReview() or None, "review")
+        self.bridge.decideMcp("skip")  # nothing is ever kept, but the decline is why
+        self.assertEqual(self.wait_terminal(), "finished")
+        body = self.tutor_posts(written)[0]
+        context = self.context_of(body)
+        self.assertNotIn("externalRecords", context)
+        self.assertIn("mcpUnavailable", context,
+                      "the reason evidence is missing must survive the later failure")
+
+    def test_mcp_duplicate_open_rejected_loop_continues(self):
+        note = self.seed_note()
+        written = []
+        steps = [json.dumps({"action": "open", "ids": [note["id"]], "reason": "read it"}),
+                 json.dumps({"action": "open", "ids": [note["id"]], "reason": "read it again"}),
+                 call_step(), READY]
+        server = make_loop_server(written, steps=steps)
+        self.addCleanup(server.shutdown)
+        self.send(server, consent=True)
+        self.wait_for(lambda: self.bridge.mcpReview() or None, "review after rejected open")
+        self.bridge.decideMcp("once")
+        self.assertEqual(self.wait_terminal(), "finished")
+        step_count = len(self.step_posts(written))
+        self.assertGreaterEqual(step_count, 4, "the loop continued after the rejected open")
+        body = self.tutor_posts(written)[0]
+        context = self.context_of(body)
+        records = (context.get("session") or {}).get("records") or []
+        self.assertIn(note["id"], {r["id"] for r in records})
+        self.assertIn("externalRecords", context)
+        contexts = [self.context_of(b) for b in self.step_posts(written)]
+        steps_text = json.dumps(contexts[-1].get("steps") or [])
+        self.assertIn("Open rejected", steps_text)
+
+    def test_course_only_duplicate_open_still_ends_lookup(self):
+        # a title sharing no tokens with the question: nothing is pre-opened
+        # deterministically, so the first scripted open is the genuine one
+        note = self.seed_note(title="Flux cutting procedure", text="cut flux in stages")
+        written = []
+        steps = [json.dumps({"action": "open", "ids": [note["id"]], "reason": "read it"}),
+                 json.dumps({"action": "open", "ids": [note["id"]], "reason": "read it again"})]
+        server = make_loop_server(written, steps=steps)
+        self.addCleanup(server.shutdown)
+        self.send(server, mcp=False, consent=True)
+        self.assertEqual(self.wait_terminal(), "finished")
+        # exactly two model dispatches: the second open ends browsing as before
+        self.assertEqual(len(self.step_posts(written)), 2)
+
+    def test_provider_disconnect_during_review_single_signal_no_answer(self):
+        written = []
+        server = make_loop_server(written, steps=[call_step(), READY])
+        self.addCleanup(server.shutdown)
+        self.send(server, consent=True)
+        self.wait_for(lambda: self.bridge.mcpReview() or None, "review")
+        failures = []
+        # a stopped earlier turn and a waiting direct change must not interfere
+        from desktop.tutor import DirectChange
+        self.bridge.cancelled = True
+        self.bridge._captures[0] = DirectChange(self.bridge, self.bridge.memory, 0, [], [], "", [], "")
+        self.bridge.failed.connect(lambda message: failures.append(message))
+        # simulate the credential both the loop and the pending review relied on:
+        # the disconnect path keys on the cloud field of the in-flight provider
+        flow = self.bridge._mcp_flow
+        self.assertIsNotNone(flow)
+        flow.turn["provider"]["cloud"] = "gemini"
+        self.bridge._course_turn["provider"]["cloud"] = "gemini"
+        self.assertIsNotNone(self.bridge._course_turn)
+        self.bridge.setSessionKey("gemini", "")
+        QTest.qWait(300)
+        self.assertEqual(len(failures), 1,
+                         "exactly one terminal signal even with loop + review active: %r" % (failures,))
+        self.assertIn("provider connection changed", failures[0].lower())
+        self.assertIsNone(self.bridge._course_turn, "the turn bookkeeping is cleared")
+        self.assertIsNone(self.bridge._mcp_flow, "the flow is cleared")
+        self.assertEqual(self.tutor_posts(written), [], "no answer ever starts")
+        # a stale approval afterwards is ignored entirely
+        self.bridge.decideMcp("once")
+        QTest.qWait(200)
+        self.assertEqual(len(failures), 1)
+        self.assertEqual(self.tutor_posts(written), [])
+
+    def test_stop_during_step(self):
+        written = []
+        server = make_loop_server(written, steps=[READY], step_delay=4)
+        self.addCleanup(server.shutdown)
+        self.send(server, consent=True)
+        self.wait_for(lambda: self.step_posts(written), "step dispatched")
+        self.check_stop_clean("stop during step")
+        self.assertEqual(self.tutor_posts(written), [], "no answer ever starts")
+
+    def test_stop_during_review(self):
+        written = []
+        server = make_loop_server(written, steps=[call_step(), READY])
+        self.addCleanup(server.shutdown)
+        self.send(server, consent=True)
+        self.wait_for(lambda: self.bridge.mcpReview() or None, "review pending")
+        self.check_stop_clean("stop during review")
+        self.assertEqual(self.tutor_posts(written), [])
+
+    def test_stop_during_call(self):
+        # the fake server sleeps inside tools/call so there is a real window
+        slow = self.server_script.read_text().replace(
+            'note("tools/call " + name + " " + json.dumps(args, sort_keys=True))',
+            'note("tools/call " + name + " " + json.dumps(args, sort_keys=True))\n        __import__("time").sleep(2)')
+        slow_script = Path(self.tmp.name) / "slow_server.py"
+        slow_script.write_text(slow)
+        config = {"mcpServers": {"web": {
+            "command": sys.executable,
+            "args": [str(slow_script), str(self.log)],
+            "tools": ["search"], "envKeys": []}}}
+        (self.xdg / "grove" / "mcp.json").write_text(json.dumps(config))
+        written = []
+        server = make_loop_server(written, steps=[call_step(), READY])
+        self.addCleanup(server.shutdown)
+        self.send(server, consent=True)
+        self.wait_for(lambda: self.bridge.mcpReview() or None, "review")
+        self.bridge.decideMcp("once")
+        self.wait_for(lambda: self.log_calls(), "call started")
+        self.check_stop_clean("stop during call")
+        self.assertEqual(self.tutor_posts(written), [])
+
+    def test_stop_during_summary(self):
+        written = []
+        server = make_loop_server(written, steps=[call_step(), READY], summary_delay=4)
+        self.addCleanup(server.shutdown)
+        self.send(server, consent=True)
+        self.wait_for(lambda: self.bridge.mcpReview() or None, "review")
+        self.bridge.decideMcp("once")
+        self.wait_for(lambda: [b for b in written if "You condense" in json.dumps(b["messages"][0])] or None,
+                      "summary started")
+        self.check_stop_clean("stop during summary")
+        self.assertEqual(self.tutor_posts(written), [])
+
+
+class CaptureGeometrySmokeTest(unittest.TestCase):
+    """Offscreen proof that Apply/Discard sit outside the scroll area and stay
+    fully inside the visible strip at normal and narrow widths, even with a
+    long multi-row proposal. Staged through the real direct-change loop path.
+    Also captures the review screenshots."""
+    @classmethod
+    def setUpClass(cls):
+        from PySide6.QtWidgets import QApplication
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_apply_discard_inside_strip_both_widths(self):
+        from PySide6.QtCore import QObject, QUrl, QPointF
+        from PySide6.QtQuick import QQuickItem
+        from desktop.grove import ChatBridge, MAIN_QML, QQmlApplicationEngine
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            memory = PinnedMemory(root / "memory.db")
+            filler = ("the flux integral over the closed surface equals the enclosed charge "
+                      "divided by the permittivity of free space, so every measurement must account "
+                      "for the geometry of the boundary surface")
+            ops = [{"op": "create", "id": "new1", "parent": "root", "kind": "note",
+                    "title": "Flux rule", "text": filler}]
+            self.assertEqual(memory.apply(ops, {"root"}, memory.head()), "")
+            node = memory.children("root")[-1]
+            stage_ops = [
+                {"op": "edit", "id": node["id"],
+                 "text": filler + " — corrected and expanded with a much longer explanation so the review row wraps over several lines"},
+                {"op": "create", "id": "new1", "parent": "root", "kind": "note",
+                 "title": "Gauss law in integral form with a long descriptive title", "text": filler},
+                {"op": "create", "id": "new2", "parent": "root", "kind": "note",
+                 "title": "Gauss law in differential form, equally verbose", "text": filler},
+            ]
+            written = []
+            steps = [json.dumps({"action": "open", "ids": ["root", node["id"]], "reason": "read what exists"}),
+                     json.dumps({"action": "memory", "changes": stage_ops, "reason": "correct and expand the electromagnetism notes"}),
+                     READY]
+            server = make_loop_server(written, steps=steps)
+            self.addCleanup(server.shutdown)
+            port = server.server_port
+            prov = {"api": "openai", "port": port}
+            bridge = ChatBridge(memory=memory)
+            self.addCleanup(bridge.close)
+            prefs = root / "prefs.ini"
+            from PySide6.QtCore import QSettings
+            qs = QSettings(str(prefs), QSettings.IniFormat)
+            qs.setValue("Models/providers", json.dumps([{"name": "local", "api": "openai", "port": port}]))
+            qs.setValue("Models/tutor", json.dumps({"index": 0, "model": "demo"}))
+            qs.sync()
+            del qs
+            engine = QQmlApplicationEngine()
+            engine.setInitialProperties({"preferencesUrl": QUrl.fromLocalFile(str(prefs))})
+            engine.rootContext().setContextProperty("localChat", bridge)
+            engine.load(str(MAIN_QML))
+            self.assertTrue(engine.rootObjects(), "UI must load")
+            window = engine.rootObjects()[0]
+            window.show()
+            QTest.qWait(200)
+            current = int(window.property("current"))
+            bridge.setCourseEnabled(current, True, prov, "demo")
+            bridge.send({"provider": dict(prov), "model": "demo", "mode": "normal",
+                         "context": "{}", "files": [],
+                         "messages": [{"role": "user", "content": "correct and expand my electromagnetism notes"}],
+                         "chatIndex": current})
+            deadline = time.time() + 15
+            while time.time() < deadline:
+                QTest.qWait(40)
+                capture = bridge._captures.get(current)
+                if capture and capture.state().get("status") == "pending_approval":
+                    break
+            capture = bridge._captures.get(current)
+            self.assertIsNotNone(capture, "no direct capture staged")
+            self.assertEqual(capture.state().get("kind"), "direct")
+            self.assertEqual(len(capture.state().get("proposal") or []), len(stage_ops),
+                             "the long multi-row proposal is staged")
+            QTest.qWait(400)
+
+            # creates expand by default: the full text being saved is visible
+            # in the card without any clicking
+            card = window.findChild(QObject, "captureCard")
+            self.assertIsNotNone(card)
+
+            def text_items(item):
+                out = []
+                for child in item.childItems():
+                    out.append(child)
+                    out.extend(text_items(child))
+                return out
+
+            texts = [str(c.property("text") or "") for c in text_items(card)
+                     if c.property("visible") and c.property("text") is not None]
+            joined = "\n".join(texts)
+            self.assertIn("permittivity of free space", joined,
+                          "the full create text must be visible without clicking")
+            self.assertIn("Gauss law in integral form", joined)
+
+            strip = window.findChild(QQuickItem, "courseStrip")
+            apply_btn = window.findChild(QQuickItem, "captureApply")
+            discard_btn = window.findChild(QQuickItem, "captureDiscard")
+            self.assertIsNotNone(apply_btn, "captureApply objectName missing")
+            self.assertIsNotNone(discard_btn, "captureDiscard objectName missing")
+            self.assertIsNotNone(strip, "courseStrip objectName missing")
+
+            for width, shot in ((1100, "/tmp/loop-card-normal.png"), (680, "/tmp/loop-card-narrow.png")):
+                window.setWidth(width)
+                window.setHeight(800)
+                QTest.qWait(500)
+                self.assertTrue(strip.property("visible"), "strip must be visible at width %d" % width)
+                self.assertTrue(apply_btn.property("visible"), "Apply must be visible at width %d" % width)
+                strip_top = strip.mapToScene(QPointF(0, 0)).y()
+                strip_bottom = strip_top + strip.property("height")
+                for button, label in ((apply_btn, "Apply"), (discard_btn, "Discard")):
+                    top = button.mapToScene(QPointF(0, 0)).y()
+                    bottom = top + button.property("height")
+                    self.assertGreaterEqual(top, strip_top - 0.5,
+                                            "%s starts above the strip at width %d" % (label, width))
+                    self.assertLessEqual(bottom, strip_bottom + 0.5,
+                                         "%s is cut off at the strip bottom at width %d: %.1f..%.1f strip ends %.1f"
+                                         % (label, width, top, bottom, strip_bottom))
+                    self.assertLessEqual(bottom, 800,
+                                         "%s falls outside the window at width %d" % (label, width))
+                img = window.grabWindow()
+                self.assertTrue(img.save(shot), "screenshot must save")
+            engine.deleteLater()
+
+
+if __name__ == "__main__":
+    unittest.main()

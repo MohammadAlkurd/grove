@@ -1,0 +1,86 @@
+{
+  "model": {
+    "name": "lfm3-vl:2b-bf16",
+    "model": "lfm3-vl:2b-bf16",
+    "size": 4009649765,
+    "digest": "dd69080d181a324a3a17fe1b397d62e4dd5a12251b5292f2a4a098794e10ba3f",
+    "details": {
+      "parent_model": "",
+      "format": "gguf",
+      "family": "lfm3",
+      "families": [
+        "lfm3"
+      ],
+      "parameter_size": "1.7B",
+      "quantization_level": "BF16"
+    },
+    "expires_at": "2026-12-13T22:15:38.241780844+02:00",
+    "size_vram": 4009649765,
+    "context_length": 8192,
+    "runner": "llamacpp"
+  },
+  "thinking": true,
+  "image_sha256": "b0568b0550ec2ca4420ede528e63b501a5f23dc19aa5721dcb0512faa82a3614",
+  "results": [
+    {
+      "name": "circuit",
+      "question": "Use nodal analysis to find V1 relative to the reference node in this image. Show the KCL equation and solve it. Include units.",
+      "answer": "",
+      "passed": null,
+      "seconds": 78.674,
+      "first_token": null,
+      "usage": {
+        "done": true,
+        "done_reason": "length",
+        "eval_count": 4096,
+        "eval_duration": 77791731000.0,
+        "load_duration": 1712730,
+        "model": "lfm3-vl:2b-bf16",
+        "prompt_eval_count": 424,
+        "text": "",
+        "thinking_enabled": true,
+        "total_duration": 78627895650.0
+      }
+    },
+    {
+      "name": "circuit",
+      "question": "Use nodal analysis to find V1 relative to the reference node in this image. Show the KCL equation and solve it. Include units.",
+      "answer": "",
+      "passed": null,
+      "seconds": 80.61,
+      "first_token": null,
+      "usage": {
+        "done": true,
+        "done_reason": "length",
+        "eval_count": 4096,
+        "eval_duration": 80506685000.0,
+        "load_duration": 1510402,
+        "model": "lfm3-vl:2b-bf16",
+        "prompt_eval_count": 424,
+        "text": "",
+        "thinking_enabled": true,
+        "total_duration": 80559463055.0
+      }
+    },
+    {
+      "name": "circuit",
+      "question": "Use nodal analysis to find V1 relative to the reference node in this image. Show the KCL equation and solve it. Include units.",
+      "answer": "",
+      "passed": null,
+      "seconds": 80.188,
+      "first_token": null,
+      "usage": {
+        "done": true,
+        "done_reason": "length",
+        "eval_count": 4096,
+        "eval_duration": 80080988000.0,
+        "load_duration": 1500020,
+        "model": "lfm3-vl:2b-bf16",
+        "prompt_eval_count": 424,
+        "text": "",
+        "thinking_enabled": true,
+        "total_duration": 80133322279.0
+      }
+    }
+  ]
+}

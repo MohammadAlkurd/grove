@@ -1,0 +1,785 @@
+import json
+import os
+import re
+import sqlite3
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+
+SCOPES = ("all", "normal", "teach", "guide")
+LIMIT = 1200
+SCHEMA_VERSION = 1
+
+ROOT = "root"
+PINNED = "pinned"
+SKILLS = "skills"
+SCOPE_NODES = {scope: "pin:" + scope for scope in SCOPES}
+SCOPE_TITLES = {"all": "All modes", "normal": "Normal", "teach": "Teach", "guide": "Guide"}
+
+SCHEMA = [
+    "CREATE TABLE metadata(key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+    """CREATE TABLE nodes(id TEXT PRIMARY KEY, kind TEXT NOT NULL, title TEXT NOT NULL,
+        content TEXT NOT NULL, last_revision TEXT REFERENCES revisions(id))""",
+    """CREATE TABLE edges(id TEXT PRIMARY KEY, parent TEXT NOT NULL REFERENCES nodes(id),
+        child TEXT NOT NULL REFERENCES nodes(id), UNIQUE(parent,child), CHECK(parent<>child))""",
+    """CREATE TABLE revisions(id TEXT PRIMARY KEY, device_id TEXT NOT NULL, created_at TEXT NOT NULL,
+        author TEXT NOT NULL, model TEXT NOT NULL, summary TEXT NOT NULL,
+        reverts TEXT REFERENCES revisions(id))""",
+    """CREATE TABLE revision_parents(revision_id TEXT REFERENCES revisions(id),
+        parent_id TEXT REFERENCES revisions(id), PRIMARY KEY(revision_id,parent_id))""",
+    """CREATE TABLE changes(revision_id TEXT REFERENCES revisions(id),
+        node_id TEXT REFERENCES nodes(id), before_text TEXT NOT NULL, after_text TEXT NOT NULL,
+        PRIMARY KEY(revision_id,node_id))""",
+    """CREATE TABLE graph_changes(revision_id TEXT REFERENCES revisions(id), edge_id TEXT,
+        parent TEXT REFERENCES nodes(id), child TEXT REFERENCES nodes(id), added INTEGER,
+        PRIMARY KEY(revision_id,edge_id))""",
+    """CREATE TABLE node_creations(node_id TEXT PRIMARY KEY, revision_id TEXT,
+        edge_id TEXT, initial_text TEXT)""",
+    """CREATE TABLE book_refs(node_id TEXT PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE,
+        path TEXT NOT NULL, mtime_ns INTEGER, size INTEGER, start INTEGER, visual INTEGER)""",
+]
+
+BUILTIN = {ROOT, PINNED, SKILLS} | set(SCOPE_NODES.values())
+PIN_SCOPES = {node: scope for scope, node in SCOPE_NODES.items()}
+CREATE_KINDS = ("folder", "note", "skill")
+TITLE_LIMIT = 80
+CONTENT_LIMIT = 3000
+
+
+class MemoryError(Exception):
+    pass
+
+
+def _now():
+    return datetime.now(timezone.utc).isoformat()
+
+
+class PinnedMemory:
+    """Versioned local SQLite memory graph. No network; fails closed and never crashes the app."""
+
+    def __init__(self, path=None):
+        self.path = Path(path) if path else Path.home() / ".local/share/grove/memory.db"
+        self.legacy = self.path.with_name("pinned.json")
+        self.error = ""
+        try:
+            self._init()
+        except MemoryError as error:
+            self.error = str(error)
+        except (OSError, sqlite3.Error):
+            self.error = "Memory storage is unavailable."
+
+    def _connect(self):
+        db = sqlite3.connect(str(self.path))
+        db.execute("PRAGMA foreign_keys=ON")
+        return db
+
+    def _read_legacy(self):
+        try:
+            blob = self.legacy.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return {}
+        except (OSError, UnicodeError) as error:
+            raise MemoryError("Could not read the existing pinned notes for import.") from error
+        try:
+            data = json.loads(blob)
+        except ValueError as error:
+            raise MemoryError("Existing pinned notes are damaged; fix or remove pinned.json.") from error
+        if not isinstance(data, dict):
+            raise MemoryError("Existing pinned notes are damaged; fix or remove pinned.json.")
+        notes = {}
+        for scope, value in data.items():
+            if scope not in SCOPES or not isinstance(value, str) or len(value) > LIMIT:
+                raise MemoryError("Existing pinned notes are damaged; fix or remove pinned.json.")
+            if value.strip():
+                notes[scope] = value.strip()
+        return notes
+
+    def _init(self):
+        if self.path.exists():
+            try:
+                db = self._connect()
+                try:
+                    version = db.execute("PRAGMA user_version").fetchone()[0]
+                    if version != SCHEMA_VERSION:
+                        raise MemoryError("Memory storage uses an unsupported version.")
+                    tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+                    if not {"metadata", "nodes", "edges", "revisions", "revision_parents", "changes"} <= tables:
+                        raise MemoryError("Memory storage is damaged.")
+                    meta = dict(db.execute("SELECT key,value FROM metadata"))
+                    if not meta.get("device") or "head" not in meta:
+                        raise MemoryError("Memory storage is damaged.")
+                    for additive in ("graph_changes", "node_creations", "book_refs"):
+                        if additive not in tables:
+                            db.execute("BEGIN IMMEDIATE")
+                            if additive == "graph_changes":
+                                db.execute("""CREATE TABLE graph_changes(revision_id TEXT REFERENCES revisions(id),
+                                    edge_id TEXT, parent TEXT REFERENCES nodes(id), child TEXT REFERENCES nodes(id),
+                                    added INTEGER, PRIMARY KEY(revision_id,edge_id))""")
+                            elif additive == "node_creations":
+                                db.execute("""CREATE TABLE node_creations(node_id TEXT PRIMARY KEY,
+                                    revision_id TEXT, edge_id TEXT, initial_text TEXT)""")
+                            else:
+                                db.execute("""CREATE TABLE book_refs(node_id TEXT PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE,
+                                    path TEXT NOT NULL, mtime_ns INTEGER, size INTEGER, start INTEGER, visual INTEGER)""")
+                            db.commit()
+                finally:
+                    db.close()
+            except sqlite3.Error as error:
+                raise MemoryError("Memory storage is damaged.") from error
+            return
+        created = False
+        try:
+            if not self.path.parent.exists():
+                self.path.parent.mkdir(mode=0o700, parents=True)
+            descriptor = os.open(str(self.path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            os.close(descriptor)
+            created = True
+            notes = self._read_legacy()
+            device = str(uuid.uuid4())
+            db = self._connect()
+            try:
+                db.execute("BEGIN IMMEDIATE")
+                for statement in SCHEMA:
+                    db.execute(statement)
+                db.execute("PRAGMA user_version=" + str(SCHEMA_VERSION))
+                db.execute("INSERT INTO metadata VALUES('device',?)", (device,))
+                db.execute("INSERT INTO metadata VALUES('head','')")
+                folders = [(ROOT, "folder", "Memory"), (PINNED, "folder", "Pinned memory"), (SKILLS, "folder", "Skills")]
+                for node_id, kind, title in folders:
+                    db.execute("INSERT INTO nodes VALUES(?,?,?,?,NULL)", (node_id, kind, title, ""))
+                for scope in SCOPES:
+                    db.execute("INSERT INTO nodes VALUES(?,?,?,?,NULL)",
+                               (SCOPE_NODES[scope], "pin", SCOPE_TITLES[scope], ""))
+                db.execute("INSERT INTO edges VALUES(?,?,?)", (str(uuid.uuid4()), ROOT, PINNED))
+                db.execute("INSERT INTO edges VALUES(?,?,?)", (str(uuid.uuid4()), ROOT, SKILLS))
+                for scope in SCOPES:
+                    db.execute("INSERT INTO edges VALUES(?,?,?)", (str(uuid.uuid4()), PINNED, SCOPE_NODES[scope]))
+                if notes:
+                    updates = {SCOPE_NODES[scope]: text for scope, text in notes.items()}
+                    self._commit(db, updates, "import", "", "Imported existing pinned notes")
+                db.commit()
+            except Exception:
+                db.rollback()
+                raise
+            finally:
+                db.close()
+        except MemoryError:
+            if created:
+                try:
+                    self.path.unlink()
+                except OSError:
+                    pass
+            raise
+        except (OSError, sqlite3.Error) as error:
+            if created:
+                try:
+                    self.path.unlink()
+                except OSError:
+                    pass
+            raise MemoryError("Memory storage could not be initialized.") from error
+
+    def _commit(self, db, updates, author, model, summary, reverts=None, creates=None, edge_deltas=None):
+        changes = {}
+        for node_id, after in updates.items():
+            row = db.execute("SELECT content FROM nodes WHERE id=?", (node_id,)).fetchone()
+            if row is None:
+                raise MemoryError("Memory storage is missing a pinned node.")
+            if row[0] != after:
+                changes[node_id] = (row[0], after)
+        if not changes and not creates and not edge_deltas:
+            return None
+        meta = dict(db.execute("SELECT key,value FROM metadata"))
+        if not meta.get("device") or "head" not in meta:
+            raise MemoryError("Memory storage is damaged.")
+        head, device = meta["head"], meta["device"]
+        revision = str(uuid.uuid4())
+        db.execute("INSERT INTO revisions VALUES(?,?,?,?,?,?,?)",
+                   (revision, device, _now(), author, model or "", summary, reverts))
+        if head:
+            db.execute("INSERT INTO revision_parents VALUES(?,?)", (revision, head))
+        for node_id, (before, after) in changes.items():
+            db.execute("INSERT INTO changes VALUES(?,?,?,?)", (revision, node_id, before, after))
+            db.execute("UPDATE nodes SET content=?, last_revision=? WHERE id=?", (after, revision, node_id))
+        for created in creates or []:
+            db.execute("INSERT INTO nodes VALUES(?,?,?,?,?)",
+                       (created["id"], created["kind"], created["title"], created["content"], revision))
+        for delta in edge_deltas or []:
+            if delta["added"] and delta.get("creation"):
+                db.execute("INSERT OR IGNORE INTO node_creations VALUES(?,?,?,?)",
+                           (delta["child"], revision, delta["id"],
+                            next((c["content"] for c in (creates or []) if c["id"] == delta["child"]), "")))
+        for delta in edge_deltas or []:
+            db.execute("INSERT INTO graph_changes VALUES(?,?,?,?,?)",
+                       (revision, delta["id"], delta["parent"], delta["child"], 1 if delta["added"] else 0))
+            if delta["added"]:
+                db.execute("INSERT INTO edges VALUES(?,?,?)", (delta["id"], delta["parent"], delta["child"]))
+            else:
+                db.execute("DELETE FROM edges WHERE id=?", (delta["id"],))
+        db.execute("UPDATE metadata SET value=? WHERE key='head'", (revision,))
+        return revision
+
+    def _broken(self):
+        return bool(self.error)
+
+    def note(self, scope):
+        if scope not in SCOPES or self._broken():
+            return ""
+        try:
+            db = self._connect()
+            try:
+                row = db.execute("SELECT content FROM nodes WHERE id=?", (SCOPE_NODES[scope],)).fetchone()
+                return row[0] if row else ""
+            finally:
+                db.close()
+        except (OSError, sqlite3.Error):
+            return ""
+
+    def context(self, mode):
+        if self._broken():
+            return {}
+        result = {}
+        try:
+            db = self._connect()
+            try:
+                rows = dict(db.execute("SELECT id, content FROM nodes WHERE kind='pin'"))
+            finally:
+                db.close()
+        except (OSError, sqlite3.Error):
+            return {}
+        all_note = rows.get(SCOPE_NODES["all"], "")
+        if all_note:
+            result["all"] = all_note
+        if mode in SCOPES[1:]:
+            scoped = rows.get(SCOPE_NODES[mode], "")
+            if scoped:
+                result[mode] = scoped
+        return result
+
+    def save(self, scope, original, text, *, author="user", model=""):
+        if scope not in SCOPES:
+            return "Unknown memory scope."
+        if self._broken():
+            return self.error
+        text = (text or "").strip()
+        if len(text) > LIMIT:
+            return f"Pinned notes are limited to {LIMIT} characters."
+        node = SCOPE_NODES[scope]
+        try:
+            db = self._connect()
+            try:
+                db.execute("BEGIN IMMEDIATE")
+                row = db.execute("SELECT content FROM nodes WHERE id=?", (node,)).fetchone()
+                if row is None:
+                    db.rollback()
+                    return "Memory storage is damaged."
+                current = row[0]
+                if current != (original or "").strip():
+                    db.rollback()
+                    return "The note changed since you started editing. Reload it before saving."
+                if current == text:
+                    db.rollback()
+                    return ""
+                title = SCOPE_TITLES[scope]
+                if not text:
+                    summary = f"Cleared {title} note"
+                elif not current:
+                    summary = f"Added {title} note"
+                else:
+                    summary = f"Edited {title} note"
+                self._commit(db, {node: text}, author, model, summary)
+                db.commit()
+                return ""
+            except MemoryError as error:
+                db.rollback()
+                return str(error)
+            except sqlite3.Error:
+                db.rollback()
+                return "Could not save the pinned note."
+            finally:
+                db.close()
+        except (OSError, sqlite3.Error):
+            return "Could not save the pinned note."
+
+    def history(self):
+        if self._broken():
+            return []
+        try:
+            db = self._connect()
+            try:
+                revisions = db.execute(
+                    "SELECT id, created_at, author, model, summary, reverts FROM revisions ORDER BY rowid DESC LIMIT 50"
+                ).fetchall()
+                result = []
+                head_row = db.execute("SELECT value FROM metadata WHERE key='head'").fetchone()
+                current_head = head_row[0] if head_row else ""
+                for rev_id, created, author, model, summary, reverts in revisions:
+                    changes = []
+                    undoable = True
+                    rows = db.execute(
+                        """SELECT c.node_id, c.before_text, c.after_text, n.title, n.last_revision
+                           FROM changes c JOIN nodes n ON n.id=c.node_id WHERE c.revision_id=?""",
+                        (rev_id,)).fetchall()
+                    for node_id, before, after, title, last in rows:
+                        changes.append({"title": title, "before": before, "after": after})
+                        if last != rev_id:
+                            undoable = False
+                    structural = db.execute(
+                        """SELECT g.edge_id, g.parent, g.child, g.added, pn.title, cn.title, cn.content, cn.kind, n.last_revision
+                           FROM graph_changes g
+                           JOIN nodes pn ON pn.id=g.parent JOIN nodes cn ON cn.id=g.child
+                           LEFT JOIN nodes n ON n.id=g.child
+                           WHERE g.revision_id=? ORDER BY g.rowid""",
+                        (rev_id,)).fetchall()
+                    for edge_id, parent, child, added, ptitle, ctitle, ccontent, ckind, last in structural:
+                        if added:
+                            label = f'Link "{ctitle}" under "{ptitle}"'
+                            after_text = ""
+                            creation = db.execute(
+                                "SELECT initial_text FROM node_creations WHERE node_id=? AND revision_id=?",
+                                (child, rev_id)).fetchone()
+                            if creation is not None:
+                                label = f'Create "{ctitle}" in "{ptitle}"'
+                                after_text = creation[0]
+                            changes.append({"title": label, "before": "", "after": after_text})
+                        else:
+                            changes.append({"title": f'Removed link "{ctitle}" under "{ptitle}"', "before": "", "after": "(removed)"})
+                    if structural and rev_id != current_head:
+                        undoable = False
+                    result.append({
+                        "id": rev_id, "createdAt": created, "summary": summary,
+                        "author": author, "model": model, "reverts": reverts or "",
+                        "changes": changes, "canUndo": undoable and bool(rows or structural),
+                    })
+                return result
+            finally:
+                db.close()
+        except (OSError, sqlite3.Error):
+            return []
+
+    def undo(self, revision_id):
+        if self._broken():
+            return self.error
+        try:
+            db = self._connect()
+            try:
+                db.execute("BEGIN IMMEDIATE")
+                row = db.execute("SELECT summary FROM revisions WHERE id=?", (revision_id,)).fetchone()
+                if row is None:
+                    db.rollback()
+                    return "That memory revision is unknown."
+                changes = db.execute(
+                    "SELECT node_id, before_text FROM changes WHERE revision_id=?", (revision_id,)).fetchall()
+                structural = db.execute(
+                    "SELECT edge_id, parent, child, added FROM graph_changes WHERE revision_id=? ORDER BY rowid",
+                    (revision_id,)).fetchall()
+                if not changes and not structural:
+                    db.rollback()
+                    return "That memory revision has no changes to undo."
+                for node_id, _before in changes:
+                    last = db.execute("SELECT last_revision FROM nodes WHERE id=?", (node_id,)).fetchone()
+                    if last is None or last[0] != revision_id:
+                        db.rollback()
+                        return "A newer revision touched this note. Review its history before making changes."
+                reverse_deltas = []
+                if structural:
+                    head = db.execute("SELECT value FROM metadata WHERE key='head'").fetchone()[0]
+                    if head != revision_id:
+                        db.rollback()
+                        return "A newer revision touched this note. Review its history before making changes."
+                    created_here = {row[0] for row in db.execute(
+                        "SELECT node_id FROM node_creations WHERE revision_id=?", (revision_id,))}
+                    current = {row[0]: (row[1], row[2]) for row in db.execute("SELECT id, parent, child FROM edges")}
+                    final = dict(current)
+                    inverse = []
+                    for edge_id, parent, child, added in reversed(structural):
+                        if added:
+                            if edge_id not in current:
+                                db.rollback()
+                                return "A newer revision touched this note. Review its history before making changes."
+                            final.pop(edge_id, None)
+                            inverse.append({"id": edge_id, "parent": parent, "child": child, "added": False})
+                        else:
+                            if edge_id in current:
+                                db.rollback()
+                                return "A newer revision touched this note. Review its history before making changes."
+                            final[edge_id] = (parent, child)
+                            inverse.append({"id": edge_id, "parent": parent, "child": child, "added": True})
+                    for delta in inverse:
+                        if delta["added"] or delta["child"] in created_here:
+                            continue
+                        remaining = sum(1 for p, c in final.values() if c == delta["child"])
+                        if remaining == 0:
+                            db.rollback()
+                            return "Undoing this would detach a note. Review its history before making changes."
+                    reverse_deltas = inverse
+                updates = {node_id: before for node_id, before in changes}
+                self._commit(db, updates, "user", "", "Undo: " + row[0], reverts=revision_id,
+                             edge_deltas=reverse_deltas)
+                db.commit()
+                return ""
+            except MemoryError as error:
+                db.rollback()
+                return str(error)
+            except sqlite3.Error:
+                db.rollback()
+                return "Could not undo the memory change."
+            finally:
+                db.close()
+        except (OSError, sqlite3.Error):
+            return "Could not undo the memory change."
+
+    def head(self):
+        if self._broken():
+            return ""
+        try:
+            db = self._connect()
+            try:
+                row = db.execute("SELECT value FROM metadata WHERE key='head'").fetchone()
+                return row[0] if row else ""
+            finally:
+                db.close()
+        except (OSError, sqlite3.Error):
+            return ""
+
+    def inspect_node(self, node_id):
+        if self._broken():
+            return None
+        try:
+            db = self._connect()
+            try:
+                row = db.execute("SELECT id, kind, title, content FROM nodes WHERE id=?", (str(node_id),)).fetchone()
+                if row is None:
+                    return None
+                children = db.execute(
+                    """SELECT n.id, n.title, n.kind FROM edges e JOIN nodes n ON n.id=e.child
+                       WHERE e.parent=? ORDER BY n.rowid""", (row[0],)).fetchall()
+                return {"id": row[0], "kind": row[1], "title": row[2], "text": row[3],
+                        "children": [{"id": c[0], "title": c[1], "kind": c[2]} for c in children]}
+            finally:
+                db.close()
+        except (OSError, sqlite3.Error):
+            return None
+
+    def graph_map(self):
+        """Reachable nodes from root only; UI-only overview, never fed to the agent."""
+        if self._broken():
+            return {"nodes": [], "edges": []}
+        try:
+            db = self._connect()
+            try:
+                rows = db.execute(
+                    """WITH RECURSIVE reach(id) AS (
+                         SELECT 'root' UNION
+                         SELECT e.child FROM edges e JOIN reach r ON e.parent=r.id)
+                       SELECT n.id, n.title, n.kind FROM nodes n JOIN reach r ON n.id=r.id""").fetchall()
+                edges = db.execute(
+                    """WITH RECURSIVE reach(id) AS (
+                         SELECT 'root' UNION
+                         SELECT e.child FROM edges e JOIN reach r ON e.parent=r.id)
+                       SELECT e.parent, e.child FROM edges e
+                       WHERE e.parent IN (SELECT id FROM reach) AND e.child IN (SELECT id FROM reach)""").fetchall()
+                return {"nodes": [{"id": r[0], "title": r[1], "kind": r[2]} for r in rows],
+                        "edges": [{"parent": e[0], "child": e[1]} for e in edges]}
+            finally:
+                db.close()
+        except (OSError, sqlite3.Error):
+            return {"nodes": [], "edges": []}
+
+    def _snapshot(self, db):
+        nodes = {row[0]: {"kind": row[1], "title": row[2], "content": row[3]}
+                 for row in db.execute("SELECT id, kind, title, content FROM nodes")}
+        edges = {row[0]: (row[1], row[2]) for row in db.execute("SELECT id, parent, child FROM edges")}
+        return nodes, edges
+
+    def _validate_ops(self, db, ops, opened):
+        """Validate proposal ops against an in-transaction snapshot. Returns normalized plan or raises MemoryError."""
+        if not isinstance(ops, list) or not 1 <= len(ops) <= 8:
+            raise MemoryError("The proposal must contain between 1 and 8 changes.")
+        nodes, edges = self._snapshot(db)
+        edge_pairs = set(edges.values())
+        known = set(opened or []) | {ROOT}
+        seen_new = {}
+        seen_ops = set()
+        updates = {}
+        creates = []
+        edge_deltas = []
+        review = []
+
+        def resolve(ref):
+            if isinstance(ref, str) and ref in seen_new:
+                return seen_new[ref]
+            return ref
+
+        def is_open(ref):
+            return ref in known or ref in seen_new.values()
+
+        def ancestors(start, pairs):
+                            # walk upward via parent links
+            result = set()
+            stack = [start]
+            while stack:
+                current = stack.pop()
+                for p, c in pairs:
+                    if c == current and p not in result:
+                        result.add(p)
+                        stack.append(p)
+            return result
+
+        pending_creates = []
+        batch_edges = {}  # (parent, child) -> edge_id, including pre-existing and batch-created
+        for edge_id, pair in edges.items():
+            batch_edges[pair] = edge_id
+        written_nodes = set()
+        batch_linked = set()
+        batch_unlinked = set()
+        for index, op in enumerate(ops):
+            if not isinstance(op, dict) or not isinstance(op.get("op"), str):
+                raise MemoryError("The proposal contains an invalid change.")
+            key = json.dumps(op, sort_keys=True)
+            if key in seen_ops:
+                raise MemoryError("The proposal contains a duplicate change.")
+            seen_ops.add(key)
+            kind = op["op"]
+            if kind == "pin":
+                scope = op.get("scope")
+                text = op.get("text")
+                if scope not in SCOPES or not isinstance(text, str):
+                    raise MemoryError("The proposal contains an invalid pin change.")
+                node = SCOPE_NODES[scope]
+                if node not in known:
+                    raise MemoryError("The pin destination was not opened first.")
+                text = text.strip()
+                if len(text) > LIMIT:
+                    raise MemoryError("Pinned notes are limited to 1200 characters.")
+                if node in written_nodes:
+                    raise MemoryError("The proposal writes the same node twice.")
+                before = updates.get(node, nodes[node]["content"])
+                if before == text:
+                    raise MemoryError("The proposal does not change anything.")
+                updates[node] = text
+                written_nodes.add(node)
+                review.append({"action": "pin", "label": f"Pin ({SCOPE_TITLES[scope]})",
+                               "title": SCOPE_TITLES[scope], "before": before, "after": text or "(cleared)"})
+            elif kind == "create":
+                temp = op.get("id")
+                parent = resolve(op.get("parent"))
+                nkind = op.get("kind")
+                title = op.get("title")
+                text = op.get("text", "")
+                if (not isinstance(temp, str) or not re.fullmatch(r"new\d+", temp) or temp in seen_new
+                        or not isinstance(title, str) or not title.strip() or len(title.strip()) > TITLE_LIMIT
+                        or not isinstance(text, str) or len(text) > CONTENT_LIMIT
+                        or nkind not in CREATE_KINDS or not isinstance(parent, str)):
+                    raise MemoryError("The proposal contains an invalid new node.")
+                if not is_open(parent):
+                    raise MemoryError("A new node's destination was not opened first.")
+                if parent not in nodes and parent not in [c["id"] for c in pending_creates]:
+                    raise MemoryError("A new node's destination does not exist.")
+                title = title.strip()
+                sibling_titles = {nodes[c]["title"] for p, c in edge_pairs if p == parent and c in nodes}
+                sibling_titles |= {c["title"] for c in pending_creates if c["_parent"] == parent}
+                if title in sibling_titles:
+                    raise MemoryError("A node with that title already exists there.")
+                canonical = str(uuid.uuid4())
+                seen_new[temp] = canonical
+                edge_id = str(uuid.uuid4())
+                created = {"id": canonical, "kind": nkind, "title": title, "content": text, "_parent": parent, "_edge": edge_id}
+                pending_creates.append(created)
+                creates.append({"id": canonical, "kind": nkind, "title": title, "content": text})
+                edge_deltas.append({"id": edge_id, "parent": parent, "child": canonical, "added": True, "creation": True})
+                edge_pairs.add((parent, canonical))
+                batch_edges[(parent, canonical)] = edge_id
+                parent_title = nodes[parent]["title"] if parent in nodes else next(
+                    c["title"] for c in pending_creates if c["id"] == parent)
+                review.append({"action": "create", "label": f'Create {nkind} "{title}" in "{parent_title}"',
+                               "title": title, "before": "", "after": text or "(empty)", "destination": parent_title})
+            elif kind == "edit":
+                node = resolve(op.get("id"))
+                text = op.get("text")
+                if not isinstance(node, str) or not isinstance(text, str) or len(text) > CONTENT_LIMIT:
+                    raise MemoryError("The proposal contains an invalid edit.")
+                if node in SCOPE_NODES.values():
+                    raise MemoryError("Use the pin operation with scope all, normal, teach or guide and full replacement text, not edit. Do not create substitute notes.")
+                if node in BUILTIN:
+                    raise MemoryError("Built-in memory nodes cannot be edited this way.")
+                if node not in nodes or not is_open(node):
+                    raise MemoryError("An edit target was not opened first.")
+                if node in written_nodes:
+                    raise MemoryError("The proposal writes the same node twice.")
+                before = updates.get(node, nodes[node]["content"])
+                if before == text:
+                    raise MemoryError("The proposal does not change anything.")
+                updates[node] = text
+                written_nodes.add(node)
+                review.append({"action": "edit", "label": f'Edit "{nodes[node]["title"]}"',
+                               "title": nodes[node]["title"], "before": before, "after": text})
+            elif kind in ("link", "unlink"):
+                parent = resolve(op.get("parent"))
+                target = resolve(op.get("target"))
+                if not isinstance(parent, str) or not isinstance(target, str) or parent == target:
+                    raise MemoryError("The proposal contains an invalid link change.")
+                if not is_open(parent) or not is_open(target):
+                    raise MemoryError("A link endpoint was not opened first.")
+                if target in BUILTIN:
+                    raise MemoryError("Built-in memory nodes cannot be linked elsewhere.")
+                if parent not in nodes and parent not in [c["id"] for c in pending_creates]:
+                    raise MemoryError("A link endpoint does not exist.")
+                if target not in nodes and target not in [c["id"] for c in pending_creates]:
+                    raise MemoryError("A link endpoint does not exist.")
+                pair = (parent, target)
+                ptitle = nodes[parent]["title"] if parent in nodes else next(c["title"] for c in pending_creates if c["id"] == parent)
+                ttitle = nodes[target]["title"] if target in nodes else next(c["title"] for c in pending_creates if c["id"] == target)
+                if kind == "link":
+                    if pair in batch_unlinked:
+                        raise MemoryError("The proposal contains conflicting link changes.")
+                    if pair in edge_pairs:
+                        raise MemoryError("That link already exists.")
+                    if target in ancestors(parent, edge_pairs) or parent == target:
+                        raise MemoryError("That link would create a cycle.")
+                    sibling_titles = {nodes[c]["title"] for p, c in edge_pairs if p == parent and c in nodes}
+                    if ttitle in sibling_titles:
+                        raise MemoryError("A node with that title already exists there.")
+                    edge_id = str(uuid.uuid4())
+                    edge_deltas.append({"id": edge_id, "parent": parent, "child": target, "added": True})
+                    edge_pairs.add(pair)
+                    batch_edges[pair] = edge_id
+                    batch_linked.add(pair)
+                    review.append({"action": "link", "label": f'Link "{ttitle}" under "{ptitle}"',
+                                   "title": ttitle, "before": "", "after": ptitle})
+                else:
+                    if pair in batch_linked:
+                        raise MemoryError("The proposal contains conflicting link changes.")
+                    if pair not in edge_pairs:
+                        raise MemoryError("That link does not exist.")
+                    if target in BUILTIN:
+                        raise MemoryError("Built-in memory structure cannot be changed.")
+                    remaining = sum(1 for p, c in edge_pairs if c == target) - 1
+                    if remaining == 0:
+                        raise MemoryError("A node cannot lose its only parent.")
+                    edge_id = batch_edges.get(pair)
+                    if edge_id is None:
+                        raise MemoryError("That link does not exist.")
+                    edge_deltas.append({"id": edge_id, "parent": parent, "child": target, "added": False})
+                    edge_pairs.discard(pair)
+                    batch_unlinked.add(pair)
+                    review.append({"action": "unlink", "label": f'Remove link "{ttitle}" under "{ptitle}"',
+                                   "title": ttitle, "before": ptitle, "after": "(removed)"})
+            else:
+                raise MemoryError("The proposal contains an unknown change.")
+        if not updates and not creates and not edge_deltas:
+            raise MemoryError("The proposal does not change anything.")
+        return {"updates": updates, "creates": creates, "edge_deltas": edge_deltas, "review": review}
+
+    def prepare(self, ops, opened, head):
+        """Validate proposal ops without committing. Returns {review, head} or {'error': ...}."""
+        if self._broken():
+            return {"error": self.error}
+        try:
+            db = self._connect()
+            try:
+                db.execute("BEGIN IMMEDIATE")
+                current = db.execute("SELECT value FROM metadata WHERE key='head'").fetchone()
+                current = current[0] if current else ""
+                if current != (head or ""):
+                    db.rollback()
+                    return {"error": "Memory changed since this proposal was drafted. Start a new review."}
+                try:
+                    plan = self._validate_ops(db, ops, opened)
+                except MemoryError as error:
+                    db.rollback()
+                    return {"error": str(error)}
+                db.rollback()  # never commit preview mutations
+                return {"review": plan["review"], "head": current}
+            except sqlite3.Error:
+                db.rollback()
+                return {"error": "Memory storage is unavailable."}
+            finally:
+                db.close()
+        except (OSError, sqlite3.Error):
+            return {"error": "Memory storage is unavailable."}
+
+    def apply(self, ops, opened, head, author="agent-approved", model="", *, book=None):
+        """Re-validate inside the write transaction and commit exactly the validated ops.
+        book is a UI-only link plan ({path,mtime_ns,size,start,visual}) — never a
+        model-originated operation: it attaches a private file mapping to exactly
+        one newly created node inside the same transaction. The path lives only
+        in the private table, never in note content."""
+        if self._broken():
+            return self.error
+        try:
+            db = self._connect()
+            try:
+                db.execute("BEGIN IMMEDIATE")
+                current = db.execute("SELECT value FROM metadata WHERE key='head'").fetchone()
+                current = current[0] if current else ""
+                if current != (head or ""):
+                    db.rollback()
+                    return "Memory changed since this proposal was drafted. Start a new review."
+                try:
+                    plan = self._validate_ops(db, ops, opened)
+                except MemoryError as error:
+                    db.rollback()
+                    return str(error)
+                if book is not None and len(plan["creates"]) != 1:
+                    db.rollback()
+                    return "A textbook link requires exactly one new memory note."
+                count = len(plan["review"])
+                summary = "Memory chat: " + (plan["review"][0]["label"] if count == 1 else f"{count} changes")
+                self._commit(db, plan["updates"], author, model, summary,
+                             creates=plan["creates"], edge_deltas=plan["edge_deltas"])
+                if book is not None:
+                    node_id = plan["creates"][0]["id"]
+                    db.execute("INSERT INTO book_refs VALUES(?,?,?,?,?,?)",
+                               (node_id, str(book.get("path", "")), int(book.get("mtime_ns") or 0),
+                                int(book.get("size") or 0), int(book.get("start") or 1),
+                                1 if book.get("visual") else 0))
+                db.commit()
+                return ""
+            except MemoryError as error:
+                db.rollback()
+                return str(error)
+            except sqlite3.Error:
+                db.rollback()
+                return "Could not save the memory changes."
+            finally:
+                db.close()
+        except (OSError, sqlite3.Error):
+            return "Could not save the memory changes."
+
+    def book_ref(self, node_id):
+        """Private file mapping for a linked textbook node, or None. Local use
+        only: the path must never enter prompts, history or the graph."""
+        if self._broken():
+            return None
+        try:
+            db = self._connect()
+            try:
+                row = db.execute(
+                    "SELECT path, mtime_ns, size, start, visual FROM book_refs WHERE node_id=?",
+                    (str(node_id),)).fetchone()
+                if not row:
+                    return None
+                return {"path": row[0], "mtime_ns": row[1], "size": row[2],
+                        "start": row[3], "visual": bool(row[4])}
+            except sqlite3.Error:
+                return None
+            finally:
+                db.close()
+        except (OSError, sqlite3.Error):
+            return None
+
+    def children(self, node_id):
+        if self._broken():
+            return []
+        try:
+            db = self._connect()
+            try:
+                rows = db.execute(
+                    """SELECT n.id, n.title, n.kind, n.content FROM edges e
+                       JOIN nodes n ON n.id=e.child WHERE e.parent=? ORDER BY n.rowid""",
+                    (node_id,)).fetchall()
+                return [{"id": row[0], "title": row[1], "kind": row[2], "content": row[3]} for row in rows]
+            finally:
+                db.close()
+        except (OSError, sqlite3.Error):
+            return []
