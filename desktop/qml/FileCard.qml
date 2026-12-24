@@ -11,6 +11,7 @@ Rectangle {
     property string filePath: ""
     property var filePages: null
     property bool exists: true
+    property bool savedToLibrary: false
 
     width: parent ? parent.width : 0
     radius: 12
@@ -74,6 +75,23 @@ Rectangle {
                     if (typeof localChat !== "undefined" && !localChat.showFileInFolder(card.filePath))
                         app.toast("Could not open the folder")
                 }
+            }
+            Btn {
+                objectName: "fileCardSaveToLibrary"
+                visible: card.filePath.indexOf("session-files") !== -1 && !card.savedToLibrary
+                text: "Save to Library"; size: 12; pad: 9; ink: app.green
+                tip: "Keep a permanent copy in the Library"
+                onClicked: {
+                    if (typeof localChat !== "undefined" && localChat.saveTempToLibrary(card.filePath)) {
+                        card.savedToLibrary = true
+                        app.toast("Saved to Library.")
+                    } else app.toast("Could not save that file.")
+                }
+            }
+            Txt {
+                visible: card.savedToLibrary
+                text: "Saved"; size: 12; color: app.green
+                anchors.verticalCenter: parent.verticalCenter
             }
             Btn {
                 objectName: "fileCardSaveCopy"

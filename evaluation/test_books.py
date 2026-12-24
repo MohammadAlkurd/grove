@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtTest import QTest
+from PySide6.QtQuick import QQuickItem  # dynamic wrapper typing for item methods
 
 from desktop.memory import PinnedMemory
 from desktop import books as bookmod
@@ -272,7 +273,16 @@ class BookTest(unittest.TestCase):
             self.addCleanup(server.shutdown)
             outcome = self.route_and_wait(0, self.provider(server), "electromagnetism flux question")
             got = [p["page"] for p in (outcome["session"].get("bookPages") or [])]
-            self.assertEqual(got, expected, (pages_field, got))
+            session = outcome["session"]
+            evidence = {
+                "pages_field": pages_field, "got": got,
+                "error": outcome.get("error"),
+                "session_keys": sorted(session.keys()),
+                "exhausted": session.get("lookupExhausted"),
+                "posts": len(written),
+                "records": len(session.get("records") or []),
+            }
+            self.assertEqual(got, expected, evidence)
             self.bridge._course.drop(0)
 
     def test_repeated_and_bad_page_requests_end_browsing(self):
@@ -810,6 +820,127 @@ class CourseShelfSmokeTest(unittest.TestCase):
             self.assertIn("smoke", " ".join(titles).lower(), titles)
             node = next(k for k in memory.children("root") if "smoke" in k["title"].lower())
             self.assertIn("Starts at page 2", node["content"], "prefilled with the reader page")
+            engine.deleteLater()
+
+
+class ViewerWheelZoomTest(unittest.TestCase):
+    """Ctrl+wheel over the shelf PDF viewer zooms around the cursor; plain wheel
+    scrolls without zooming. Real QTest/QWheelEvent delivery onto the live UI."""
+
+    def test_ctrl_wheel_zooms_plain_wheel_scrolls_and_keys_zoom(self):
+        import json as _json
+        import os as _os
+        import tempfile as _tf
+        import time as _time
+        from pathlib import Path as _Path
+        from PySide6.QtCore import QObject, QPoint, QPointF, Qt, QUrl
+        from PySide6.QtGui import QWheelEvent
+        from PySide6.QtTest import QTest
+        from desktop.grove import QApplication, ChatBridge, MAIN_QML, QQmlApplicationEngine
+        from desktop.memory import PinnedMemory
+
+        with _tf.TemporaryDirectory() as directory:
+            root = _Path(directory)
+            old_env = dict(_os.environ)
+            _os.environ["XDG_DATA_HOME"] = str(root / "data")
+            _os.environ["XDG_CONFIG_HOME"] = str(root / "config")
+            _os.environ["HOME"] = str(root / "home")
+            (root / "home" / "Documents").mkdir(parents=True)
+            self.addCleanup(lambda: (_os.environ.clear(), _os.environ.update(old_env)))
+            import sys as _sys
+            app = QApplication.instance() or QApplication(_sys.argv or ["test"])
+            pdf = root / "wheel.pdf"
+            write_fixture_pdf(pdf, ["wheel page one", "wheel page two", "wheel page three"])
+            memory = PinnedMemory(root / "memory.db")
+            bridge = ChatBridge(memory=memory, legacy_organizer=True)
+            self.addCleanup(bridge.close)
+            prefs = root / "prefs.ini"
+            prefs.write_text("")
+            engine = QQmlApplicationEngine()
+            engine.setInitialProperties({"preferencesUrl": QUrl.fromLocalFile(str(prefs))})
+            engine.rootContext().setContextProperty("localChat", bridge)
+            engine.load(str(MAIN_QML))
+            self.assertTrue(engine.rootObjects())
+            window = engine.rootObjects()[0]
+            window.setWidth(1440)
+            window.setHeight(900)
+            window.show()
+            panel = window.findChild(QObject, "courseShelfPanel")
+            self.assertIsNotNone(panel)
+            window.setProperty("shelfOpen", True)
+            QTest.qWait(120)
+            panel.addPath(str(pdf))
+            QTest.qWait(200)
+            self.assertEqual(panel.property("mode"), "reader")
+            view = window.findChild(QObject, "shelfPdfView")
+            self.assertIsNotNone(view, "pdf viewer missing")
+
+            view_item = None
+            deadline = time.time() + 5
+            while time.time() < deadline:
+                QTest.qWait(100)
+                candidate = window.findChild(QObject, "shelfPdfView")
+                if candidate is not None and hasattr(candidate, "mapToScene"):
+                    view_item = candidate
+                    break
+            self.assertIsNotNone(view_item, "pdf viewer item never appeared")
+
+            def wheel(mods, dy=240):
+                center = view_item.mapToScene(QPointF(view_item.width() / 2, view_item.height() / 2))
+                event = QWheelEvent(center, center, QPoint(0, 0), QPoint(0, dy),
+                                    Qt.NoButton, mods, Qt.ScrollUpdate, False)
+                QApplication.sendEvent(window, event)
+                QApplication.processEvents()
+                QTest.qWait(60)
+
+            start_zoom = panel.property("zoom")
+            self.assertAlmostEqual(start_zoom, 1.0, places=2)
+            # Ctrl+wheel up zooms in
+            wheel(Qt.ControlModifier, 240)
+            zoomed = panel.property("zoom")
+            self.assertGreater(zoomed, start_zoom + 0.02,
+                               "Ctrl+wheel must zoom the pdf viewer (got %s)" % zoomed)
+            # zoom is anchored at the cursor: the content point under the cursor
+            # stays at the same viewport position (regression: event coordinates
+            # arrive in flickable-content space and must be converted)
+            view.setProperty("contentY", 400.0)
+            QTest.qWait(60)
+            fy = view_item.height() / 2
+            cy0 = view.property("contentY")
+            z0a = panel.property("zoom")
+            point = cy0 + fy
+            wheel(Qt.ControlModifier, 240)
+            QTest.qWait(300)
+            z1a = panel.property("zoom")
+            viewport_y = point * (z1a / z0a) - view.property("contentY")
+            self.assertAlmostEqual(viewport_y, fy, delta=8.0,
+                                   msg="zoom must stay anchored at the cursor")
+            # Ctrl+wheel down zooms back out
+            wheel(Qt.ControlModifier, -240)
+            self.assertLess(panel.property("zoom"), z1a)
+            # plain wheel scrolls and never zooms
+            panel.setProperty("zoom", 1.0)
+            QTest.qWait(120)
+            before_y = view.property("contentY")
+            wheel(Qt.NoModifier, -240)
+            self.assertAlmostEqual(panel.property("zoom"), 1.0, places=3,
+                                   msg="plain wheel must not zoom")
+            wheel(Qt.NoModifier, -240)
+            self.assertGreater(view.property("contentY"), before_y - 1,
+                               "plain wheel must scroll the viewer")
+            # keyboard zoom shortcuts while the panel has focus
+            panel.forceActiveFocus()
+            QTest.qWait(60)
+            z0 = panel.property("zoom")
+            QTest.keyClick(window, Qt.Key_Equal, Qt.ControlModifier)
+            QTest.qWait(60)
+            self.assertGreater(panel.property("zoom"), z0 + 0.02, "Ctrl+= must zoom in")
+            QTest.keyClick(window, Qt.Key_0, Qt.ControlModifier)
+            QTest.qWait(60)
+            self.assertAlmostEqual(panel.property("zoom"), 1.0, places=2, msg="Ctrl+0 resets zoom")
+            QTest.keyClick(window, Qt.Key_Minus, Qt.ControlModifier)
+            QTest.qWait(60)
+            self.assertLess(panel.property("zoom"), 1.0, "Ctrl+- must zoom out")
             engine.deleteLater()
 
 

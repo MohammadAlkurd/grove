@@ -19,6 +19,8 @@ QtObject {
     }
     readonly property var cloudProviders: [
         {name: "Gemini", api: "openai", cloud: "gemini", port: 0},
+        {name: "OpenAI", api: "openai", cloud: "openai", port: 0},
+        {name: "Anthropic", api: "anthropic", cloud: "anthropic", port: 0},
         {name: "OpenRouter", api: "openai", cloud: "openrouter", port: 0},
         {name: "Cloudflare Workers AI", api: "openai", cloud: "cloudflare", port: 0}
     ]

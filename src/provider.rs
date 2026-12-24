@@ -9,6 +9,7 @@ pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 pub enum Api {
     Ollama,
     OpenAi,
+    Anthropic,
 }
 
 #[derive(Deserialize, Clone, Copy, PartialEq)]
@@ -17,6 +18,8 @@ pub enum Cloud {
     Gemini,
     Openrouter,
     Cloudflare,
+    Openai,
+    Anthropic,
 }
 
 pub const CF_MODELS: [&str; 3] = [
@@ -77,6 +80,71 @@ fn cloud_model_id(cloud: Cloud, id: &str) -> Option<String> {
                     .any(|blocked| lower.contains(blocked)))
             .then(|| stripped.to_string())
         }
+        Cloud::Openai => {
+            let lower = id.to_ascii_lowercase();
+            let chat_shaped = lower.starts_with("gpt-")
+                || lower.starts_with("chatgpt-")
+                || lower.starts_with("o1")
+                || lower.starts_with("o3")
+                || lower.starts_with("o4");
+            let blocked = [
+                "realtime", "audio", "image", "tts", "embedding", "whisper",
+                "moderation", "dall-e", "transcribe", "instruct", "search",
+            ]
+            .iter()
+            .any(|word| lower.contains(word));
+            (chat_shaped && !blocked).then(|| id.to_string())
+        }
+        Cloud::Anthropic => {
+            let lower = id.to_ascii_lowercase();
+            (lower.starts_with("claude-")).then(|| id.to_string())
+        }
+    }
+}
+
+fn cloud_vision(cloud: Cloud, id: &str) -> Option<bool> {
+    let lower = id.to_ascii_lowercase();
+    match cloud {
+        Cloud::Cloudflare => Some(id == CF_MODELS[0]),
+        Cloud::Openai => {
+            // multimodal families per OpenAI's model docs; anything else unknown
+            if lower.starts_with("gpt-4o")
+                || lower.starts_with("gpt-4.1")
+                || lower.starts_with("gpt-4-turbo")
+                || lower.contains("vision")
+                || lower.starts_with("chatgpt-4o")
+                || lower.starts_with("o4")
+            {
+                Some(true)
+            } else if lower.starts_with("o1") || lower.starts_with("o3") {
+                Some(false)
+            } else {
+                None
+            }
+        }
+        Cloud::Anthropic => {
+            // Claude 3 and later accept image input; older numbered ones do not
+            if lower.starts_with("claude-3")
+                || lower.starts_with("claude-4")
+                || lower.starts_with("claude-sonnet-4")
+                || lower.starts_with("claude-opus-4")
+                || lower.starts_with("claude-haiku-4")
+            {
+                Some(true)
+            } else if lower.starts_with("claude-2") || lower.starts_with("claude-instant") {
+                Some(false)
+            } else {
+                // current API ids carry the family after the prefix, e.g. claude-opus-4-1
+                lower
+                    .strip_prefix("claude-")
+                    .and_then(|rest| {
+                        rest.chars()
+                            .find(|c| c.is_ascii_digit())
+                            .map(|digit| digit.to_digit(10).unwrap_or(0) >= 3)
+                    })
+            }
+        }
+        _ => None,
     }
 }
 
@@ -117,8 +185,13 @@ impl Provider {
         let Some(cloud) = self.cloud else {
             return Ok(None);
         };
-        if self.api != Api::OpenAi || self.port != 0 {
-            return Err("Cloud providers must use the OpenAI-compatible API on port 0".into());
+        let expected = if cloud == Cloud::Anthropic {
+            Api::Anthropic
+        } else {
+            Api::OpenAi
+        };
+        if self.api != expected || self.port != 0 {
+            return Err("Cloud providers must use their own API shape on port 0".into());
         }
         if self.token.trim().is_empty() {
             return Err("Connect a session key for this cloud provider".into());
@@ -126,6 +199,10 @@ impl Provider {
         Ok(Some(match cloud {
             Cloud::Gemini => "https://generativelanguage.googleapis.com/v1beta/openai".into(),
             Cloud::Openrouter => "https://openrouter.ai/api/v1".into(),
+            Cloud::Openai => std::env::var("GROVE_TEST_OPENAI_BASE")
+                .unwrap_or_else(|_| "https://api.openai.com/v1".into()),
+            Cloud::Anthropic => std::env::var("GROVE_TEST_ANTHROPIC_BASE")
+                .unwrap_or_else(|_| "https://api.anthropic.com/v1".into()),
             Cloud::Cloudflare => {
                 let id = &self.account_id;
                 if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -134,6 +211,16 @@ impl Provider {
                 format!("https://api.cloudflare.com/client/v4/accounts/{id}/ai")
             }
         }))
+    }
+
+    fn authenticate<T>(&self, request: ureq::RequestBuilder<T>) -> ureq::RequestBuilder<T> {
+        if self.cloud == Some(Cloud::Anthropic) {
+            request
+                .header("x-api-key", self.token.trim())
+                .header("anthropic-version", "2023-06-01")
+        } else {
+            request.header("Authorization", format!("Bearer {}", self.token.trim()))
+        }
     }
 
     fn url(&self, path: &str) -> Result<String> {
@@ -159,13 +246,13 @@ impl Provider {
         } else {
             match self.api {
                 Api::Ollama => ("/api/tags", "models", "name"),
-                Api::OpenAi => ("/v1/models", "data", "id"),
+                Api::OpenAi | Api::Anthropic => ("/v1/models", "data", "id"),
             }
         };
         let cloud = self.is_cloud();
         let mut request = agent(5).get(self.url(path)?);
         if cloud {
-            request = request.header("Authorization", format!("Bearer {}", self.token.trim()));
+            request = self.authenticate(request);
         }
         let data: Value = cloud_result(request.call(), cloud)?
             .body_mut()
@@ -210,7 +297,7 @@ impl Provider {
             self.cloud_base()?;
             let id = cloud_model_id(cloud, id).ok_or("Selected cloud model is not allowed")?;
             let options = cloud_efforts(cloud, &id);
-            let vision = (cloud == Cloud::Cloudflare).then(|| id == CF_MODELS[0]);
+            let vision = cloud_vision(cloud, &id);
             return Ok(Model {
                 id,
                 options,
@@ -227,7 +314,7 @@ impl Provider {
                     .read_json()?;
                 self.describe(id, &data)
             }
-            Api::OpenAi => self
+            Api::OpenAi | Api::Anthropic => self
                 .models()?
                 .into_iter()
                 .find(|m| m.id == id)
@@ -256,7 +343,7 @@ impl Provider {
         // A generic "reasoning" flag doesn't tell us which values a server accepts.
         let values = match self.api {
             Api::Ollama => data["thinking"]["values"].as_array(),
-            Api::OpenAi => data["supported_reasoning_efforts"]
+            Api::OpenAi | Api::Anthropic => data["supported_reasoning_efforts"]
                 .as_array()
                 .or_else(|| data["reasoning_efforts"].as_array()),
         };
@@ -273,8 +360,8 @@ impl Provider {
                 .cloned()
                 .collect()
         };
-        let vision = if self.cloud == Some(Cloud::Cloudflare) {
-            Some(id == CF_MODELS[0])
+        let vision = if let Some(cloud) = self.cloud {
+            cloud_vision(cloud, id)
         } else {
             caps.map(|c| c.contains(&json!("vision")))
         };
@@ -290,11 +377,12 @@ impl Provider {
         let path = match self.api {
             Api::Ollama => "/api/chat",
             Api::OpenAi => "/v1/chat/completions",
+            Api::Anthropic => "/v1/messages",
         };
         let cloud = self.is_cloud();
         let mut request = agent(240).post(self.url(path)?);
         if cloud {
-            request = request.header("Authorization", format!("Bearer {}", self.token.trim()));
+            request = self.authenticate(request);
         }
         cloud_result(request.send_json(body), cloud)
     }
@@ -317,7 +405,7 @@ impl Model {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn provider(value: Value) -> Provider {
@@ -476,5 +564,104 @@ mod tests {
         assert!(other.validate(&json!(null), true).is_err());
         assert!(cf.details("@cf/meta/paid-only").is_err());
         assert!(cf.details("gemma-4").is_err());
+    }
+
+    pub(crate) static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn openai_and_anthropic_urls_and_api_shapes() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        let saved_openai = std::env::var("GROVE_TEST_OPENAI_BASE").ok();
+        let saved_anthropic = std::env::var("GROVE_TEST_ANTHROPIC_BASE").ok();
+        std::env::remove_var("GROVE_TEST_OPENAI_BASE");
+        std::env::remove_var("GROVE_TEST_ANTHROPIC_BASE");
+        let openai = provider(json!({"api":"openai","cloud":"openai","port":0,"token":"secret"}));
+        assert_eq!(
+            openai.url("/v1/models").unwrap(),
+            "https://api.openai.com/v1/models"
+        );
+        assert_eq!(
+            openai.url("/v1/chat/completions").unwrap(),
+            "https://api.openai.com/v1/chat/completions"
+        );
+        let anthropic =
+            provider(json!({"api":"anthropic","cloud":"anthropic","port":0,"token":"secret"}));
+        std::env::remove_var("GROVE_TEST_ANTHROPIC_BASE");
+        assert_eq!(
+            anthropic.url("/v1/messages").unwrap(),
+            "https://api.anthropic.com/v1/messages"
+        );
+        assert_eq!(
+            anthropic.url("/v1/models").unwrap(),
+            "https://api.anthropic.com/v1/models"
+        );
+        // anthropic cloud must use the anthropic api shape, openai cloud the openai one
+        assert!(provider(json!({"api":"openai","cloud":"anthropic","port":0,"token":"x"}))
+            .url("/v1/messages")
+            .is_err());
+        assert!(provider(json!({"api":"anthropic","cloud":"openai","port":0,"token":"x"}))
+            .url("/v1/models")
+            .is_err());
+        match saved_openai {
+            Some(value) => std::env::set_var("GROVE_TEST_OPENAI_BASE", value),
+            None => std::env::remove_var("GROVE_TEST_OPENAI_BASE"),
+        }
+        match saved_anthropic {
+            Some(value) => std::env::set_var("GROVE_TEST_ANTHROPIC_BASE", value),
+            None => std::env::remove_var("GROVE_TEST_ANTHROPIC_BASE"),
+        }
+    }
+
+    #[test]
+    fn openai_catalog_filters_chat_capable_ids() {
+        for good in ["gpt-4o", "gpt-4o-mini", "gpt-4.1", "o4-mini", "chatgpt-4o-latest", "o3"] {
+            assert_eq!(cloud_model_id(Cloud::Openai, good).unwrap(), good);
+        }
+        for bad in [
+            "gpt-4o-realtime-preview",
+            "gpt-4o-audio-preview",
+            "gpt-image-1",
+            "dall-e-3",
+            "whisper-1",
+            "text-embedding-3-large",
+            "tts-1",
+            "gpt-3.5-turbo-instruct",
+            "omni-moderation-latest",
+            "gpt-4o-search-preview",
+            "babbage-002",
+        ] {
+            assert!(cloud_model_id(Cloud::Openai, bad).is_none(), "{bad}");
+        }
+        assert_eq!(
+            cloud_model_id(Cloud::Anthropic, "claude-opus-4-1").unwrap(),
+            "claude-opus-4-1"
+        );
+        assert!(cloud_model_id(Cloud::Anthropic, "gpt-4o").is_none());
+    }
+
+    #[test]
+    fn vision_flags_follow_known_patterns_with_unknown_fallback() {
+        assert_eq!(cloud_vision(Cloud::Openai, "gpt-4o"), Some(true));
+        assert_eq!(cloud_vision(Cloud::Openai, "gpt-4.1-mini"), Some(true));
+        assert_eq!(cloud_vision(Cloud::Openai, "chatgpt-4o-latest"), Some(true));
+        assert_eq!(cloud_vision(Cloud::Openai, "o4-mini"), Some(true));
+        assert_eq!(cloud_vision(Cloud::Openai, "o3"), Some(false));
+        assert_eq!(cloud_vision(Cloud::Openai, "gpt-5.2-nova"), None);
+        assert_eq!(cloud_vision(Cloud::Anthropic, "claude-opus-4-1"), Some(true));
+        assert_eq!(cloud_vision(Cloud::Anthropic, "claude-3-haiku"), Some(true));
+        assert_eq!(cloud_vision(Cloud::Anthropic, "claude-2.1"), Some(false));
+    }
+
+#[test]
+    fn anthropic_catalog_lists_claude_models() {
+        let anthropic = provider(json!({"api":"anthropic","cloud":"anthropic","port":0,"token":"x"}));
+        let sample = json!({"data":[
+            {"id":"claude-opus-4-1"},
+            {"id":"gpt-4o"},
+            {"id":"claude-sonnet-4-5"}
+        ]});
+        let models = anthropic.parse_models(&sample, "data", "id").unwrap();
+        let ids: Vec<&str> = models.iter().map(|m| m.id()).collect();
+        assert_eq!(ids, vec!["claude-opus-4-1", "claude-sonnet-4-5"]);
     }
 }

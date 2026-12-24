@@ -15,6 +15,25 @@ import re
 from PySide6.QtCore import QObject, QProcess, QTimer, Signal
 
 ROUTE_TIMEOUT_MS = 120_000
+# thinking continuity (item B): the model's own step thinking is carried inside
+# one request only — never provider-specific blocks, always plain text
+THINKING_CARRY_STEPS = 2      # how many recent steps contribute
+THINKING_CARRY_CHARS = 1500   # per-step cap, tail kept (the conclusion lives there)
+THINKING_CARRY_TOTAL = 3000   # combined cap
+THINKING_INTERRUPT_CHARS = 2000  # interrupted thinking cap, used once
+
+
+def _is_context_overflow(error):
+    """Provider context-overflow shapes across Ollama/OpenAI-compatible/Gemini/
+    OpenRouter/Cloudflare/Anthropic — small tested table, no summarising."""
+    low = (error or "").lower()
+    shapes = ("context length", "maximum context", "too many tokens", "context window",
+              "exceeds the context", "context overflow", "num_ctx", "reduce the length",
+              "maximum number of tokens", "prompt is too long", "exceeds the limit",
+              "context_length_exceeded", "request too large", "input is too long")
+    return any(shape in low for shape in shapes)
+
+
 ROUTE_OPEN_ROUNDS = 4
 ROUTE_OPEN_PER_ROUND = 4
 
@@ -144,7 +163,7 @@ def looks_like_native_call(text):
     """True when a reply carries a native tool-call wrapper or a bare
     call:NAME line — used to pick the corrective note, never to execute."""
     body = (text or "").strip()
-    if "<|tool_call" in body or "<tool_call>" in body:
+    if "<|tool_call" in body or "<tool_call>" in body or "<call:" in body:
         return True
     return re.match(r"call:[A-Za-z0-9_.-]+\s*\{", body) is not None
 
@@ -224,6 +243,63 @@ def _read_native_args(body):
                         args[key] = token
         pos = skip(pos)
     return args
+
+
+def _read_native_attrs(body, pos=0):
+    """Forgiving attribute reader for <call:NAME attr="value" ...> forms:
+    double-quoted values may span lines with raw backslashes — a closing
+    quote only counts when followed by whitespace plus another attribute, by
+    '>' or '/>', or by the end. Returns (args, endpos, self_closed) or
+    (None, pos, False)."""
+    args = {}
+    n = len(body)
+    while pos < n:
+        while pos < n and body[pos] in " \t\r\n":
+            pos += 1
+        if pos >= n:
+            return None, pos, False
+        if body.startswith("/>", pos):
+            return args, pos + 2, True
+        if body[pos] == ">":
+            return args, pos + 1, False
+        match = re.match(r"[A-Za-z_][A-Za-z0-9_]*", body[pos:])
+        if not match:
+            return None, pos, False
+        key = match.group(0)
+        pos += len(key)
+        while pos < n and body[pos] in " \t\r\n":
+            pos += 1
+        if pos >= n or body[pos] != "=":
+            return None, pos, False
+        pos += 1
+        while pos < n and body[pos] in " \t\r\n":
+            pos += 1
+        if pos >= n or body[pos] not in "\"'":
+            return None, pos, False
+        quote = body[pos]
+        pos += 1
+        start = pos
+        scan = pos
+        value = None
+        while scan < n:
+            at = body.find(quote, scan)
+            if at < 0:
+                return None, pos, False
+            look = at + 1
+            probe = look
+            while probe < n and body[probe] in " \t\r\n":
+                probe += 1
+            closes = (probe >= n or body[probe] == ">" or body.startswith("/>", probe)
+                      or re.match(r"[A-Za-z_][A-Za-z0-9_]*\s*=", body[probe:]) is not None)
+            if closes:
+                value = body[start:at]
+                pos = at + 1
+                break
+            scan = at + 1
+        if value is None:
+            return None, pos, False
+        args[key] = value
+    return None, pos, False
 
 
 def _resolve_tool_name(name, tools):
@@ -323,6 +399,18 @@ def convert_native_call(text, tools):
     if not inner:
         inner = body
     inner = inner.strip()
+    xmlish = re.match(r"<call:([A-Za-z0-9_.-]+)", inner)
+    if xmlish:
+        args, endpos, self_closed = _read_native_attrs(inner, xmlish.end())
+        if args is None:
+            return None
+        if not self_closed:
+            # a paired form carries its body until </call>; the arguments are
+            # the attributes either way and any inner text is dropped
+            close = inner.find("</call>", endpos)
+            if close < 0 and not inner[endpos:].strip().startswith("<"):
+                pass  # unterminated but the attributes parsed — still usable
+        return _build_native_call(xmlish.group(1), args, tools)
     match = re.match(r"call:([A-Za-z0-9_.-]+)\s*\{", inner)
     if match:
         start = match.end() - 1
@@ -351,6 +439,38 @@ def convert_native_call(text, tools):
     return None
 
 
+def _strip_callxml(out):
+    """Drop one <call:NAME ...> segment per pass: either self-closing (ends at
+    the first '/>' outside quotes) or paired (ends at '</call>', or the end)."""
+    start = out.find("<call:")
+    if start < 0:
+        return out, False
+    pos = start + len("<call:")
+    in_quote = ""
+    end = -1
+    selfclose = -1
+    while pos < len(out):
+        ch = out[pos]
+        if in_quote:
+            if ch == in_quote:
+                in_quote = ""
+        elif ch in "\"'":
+            in_quote = ch
+        elif out.startswith("/>", pos):
+            selfclose = pos + 2
+            break
+        elif ch == ">":
+            close = out.find("</call>", pos)
+            end = len(out) if close < 0 else close + len("</call>")
+            break
+        pos += 1
+    if selfclose >= 0:
+        end = selfclose
+    if end < 0:
+        end = len(out)
+    return out[:start] + out[end:], True
+
+
 def strip_native_wrappers(text):
     """Remove native tool-call wrapper segments from final-answer text; what
     remains is the visible reply (possibly empty)."""
@@ -366,6 +486,8 @@ def strip_native_wrappers(text):
             end = len(out) if end < 0 else end + len(closer)
             out = out[:start] + out[end:]
             changed = True
+        out, stripped_xml = _strip_callxml(out)
+        changed = changed or stripped_xml
     return out.strip()
 
 
@@ -375,13 +497,18 @@ class NativeCallStripper:
     Same holdback approach as MemoryRequestFilter: a suffix that could still
     become an opener is held until more text arrives."""
 
-    OPENERS = tuple(op for op, _cl in _NATIVE_WRAPPERS)
+    OPENERS = tuple(op for op, _cl in _NATIVE_WRAPPERS) + ("<call:",)
     CLOSERS = tuple(cl for _op, cl in _NATIVE_WRAPPERS)
+    # a <call:NAME .../> segment may end self-closed; paired forms end at
+    # </call>. Quote-blindness inside attribute values is accepted, same as
+    # the other wrappers.
+    XML_CLOSERS = ("/>", "</call>")
 
     def __init__(self):
         self.pending = ""
         self.suppressing = False
         self.stripped = False
+        self.xml = False
 
     def _opener_at(self, text):
         for opener in self.OPENERS:
@@ -397,14 +524,18 @@ class NativeCallStripper:
         visible = []
         while self.pending:
             if self.suppressing:
-                closer = min((c for c in self.CLOSERS if c in self.pending),
+                closers = self.XML_CLOSERS if self.xml else self.CLOSERS
+                closer = min((c for c in closers if c in self.pending),
                              key=lambda c: self.pending.find(c), default=None)
                 if closer is None:
                     if len(self.pending) > 65536:
                         self.pending = ""  # unterminated junk: stop buffering forever
+                        self.suppressing = False
+                        self.xml = False
                     break
                 self.pending = self.pending.split(closer, 1)[1]
                 self.suppressing = False
+                self.xml = False
                 continue
             at, opener = -1, ""
             positions = [(self.pending.find(op), op) for op in self.OPENERS if self.pending.find(op) >= 0]
@@ -413,6 +544,7 @@ class NativeCallStripper:
                 visible.append(self.pending[:at])
                 self.pending = self.pending[at + len(opener):]
                 self.suppressing = True
+                self.xml = opener == "<call:"
                 self.stripped = True
                 continue
             hold = 0
@@ -1007,7 +1139,7 @@ class CourseMemory(QObject):
     def route(self, index, provider, model, question, done, messages=None, think=None, images=None,
               vision="unknown",
               course=True, mcp=False, flow=None, invocations=None, mode="normal", shelf=None,
-              viewing=None):
+              viewing=None, injected_call=None, keep_thinking=True, interrupted_thinking=""):
         """One bounded step loop per tutor turn. done(session: dict, error: str) —
         empty session with a nonempty error when the loop itself failed; never
         misrepresents a failed lookup as an empty match.
@@ -1062,6 +1194,9 @@ class CourseMemory(QObject):
         state = {"shelf": shelf_items, 
             "viewing": viewing if isinstance(viewing, dict) else None,
             "process": None, "timer": None, "opened": opened, "rounds": 0,
+            "injected_call": injected_call if isinstance(injected_call, dict) else None,
+            "keep_thinking": bool(keep_thinking),
+            "interrupted_thinking": str(interrupted_thinking or "")[:THINKING_INTERRUPT_CHARS],
             "question": question, "provider": dict(provider), "model": model,
             "key": key, "generation": 0, "events": [], "done": done,
             "miss_count_at_start": len(chat.misses), "think": think,
@@ -1238,6 +1373,13 @@ class CourseMemory(QObject):
                 if skipped:
                     summary += " · not sent: " + ", ".join(skipped[:4])
                 current["summary"] = "Chose ready — " + summary
+            if session and not error and state.get("keep_thinking"):
+                # the final answer hears the last step's capped thinking — the
+                # conclusion of the lookup, never the whole stream
+                step_rows = [row for row in activity
+                             if str(row.get("label", "")).startswith("Step ") and row.get("thinking")]
+                if step_rows:
+                    session["lastThinking"] = step_rows[-1]["thinking"][-THINKING_CARRY_CHARS:]
             self.changed.emit()
             done(session, error)
 
@@ -1378,6 +1520,25 @@ class CourseMemory(QObject):
                                 "including more than one when the question compares or combines them. "
                                 "The learner can also send specific pages themselves, so do not read what they already sent.")
                         context["bookInstructions"] = instructions
+            if state.get("keep_thinking"):
+                # thinking continuity: the model's own earlier step thinking rides
+                # along as a hint — facts still come from results and records
+                carried = []
+                step_rows = [row for row in activity
+                             if str(row.get("label", "")).startswith("Step ")
+                             and not row.get("running") and row.get("thinking")]
+                for row in step_rows[-THINKING_CARRY_STEPS:]:
+                    text = row["thinking"][-THINKING_CARRY_CHARS:]
+                    carried.append({"step": row.get("label", ""), "text": text})
+                while carried and sum(len(c["text"]) for c in carried) > THINKING_CARRY_TOTAL:
+                    carried.pop(0)
+                if carried:
+                    context["earlierThinking"] = carried
+                if state.get("interrupted_thinking") and not state.get("interrupted_used"):
+                    state["interrupted_used"] = True  # exactly once, then discarded
+                    context["interruptedThinking"] = state["interrupted_thinking"]
+            if state.get("overflow_retried"):
+                pass  # thinking deliberately dropped on the overflow retry pass
             tools = external_tools()
             if tools:
                 context["externalTools"] = tools
@@ -1450,18 +1611,33 @@ class CourseMemory(QObject):
                 turn["think"] = state["think"]
             if can_read:
                 turn["read"] = True
-            process = QProcess(self)
-            state["process"] = process
-            state["events"] = []
-            state["generation"] += 1
-            generation = state["generation"]
-            state["model_calls"] += 1
-            invocation = {"label": "Step " + str(state["model_calls"]), "running": True,
-                          "t0": time.monotonic(),
-                          "thinking": "", "summary": "Choosing the next step…", "error": ""}
-            activity.append(invocation)
-            state["invocation"] = invocation
-            self.changed.emit()
+            fabricated = None
+            pending_call = state.get("injected_call")
+            if pending_call is not None:
+                state["injected_call"] = None  # exactly once per route pass
+                state["model_calls"] += 1
+                invocation = {"label": "Step " + str(state["model_calls"]), "running": True,
+                              "t0": time.monotonic(),
+                              "thinking": "", "summary": "Acting on the reply's converted tool call…", "error": ""}
+                activity.append(invocation)
+                state["invocation"] = invocation
+                self.changed.emit()
+                fabricated = [{"text": json.dumps(pending_call, ensure_ascii=False), "done": True}]
+                # handle_step is defined further down dispatch(); the actual
+                # invocation happens right where the worker would be wired
+            else:
+                process = QProcess(self)
+                state["process"] = process
+                state["events"] = []
+                state["generation"] += 1
+                generation = state["generation"]
+                state["model_calls"] += 1
+                invocation = {"label": "Step " + str(state["model_calls"]), "running": True,
+                              "t0": time.monotonic(),
+                              "thinking": "", "summary": "Choosing the next step…", "error": ""}
+                activity.append(invocation)
+                state["invocation"] = invocation
+                self.changed.emit()
 
             def drain():
                 if generation != state["generation"] or state.get("process") is not process:
@@ -1485,26 +1661,11 @@ class CourseMemory(QObject):
                 if state.get("thinking_appended"):
                     self.changed.emit()
 
-            def complete():
-                drain()
-                if generation != state["generation"] or state.get("process") is not process:
-                    delete_later(process)
-                    return
-                state["process"] = None
-                timer.stop()
-                events = state["events"]
-                failed_start = process.error() == QProcess.FailedToStart
-                exit_code = process.exitCode()
-                stderr = bytes(process.readAllStandardError()).decode(errors="replace")
-                delete_later(process)
-                if failed_start or exit_code != 0:
-                    failure = _sanitize(stderr, bool(injected.get("cloud")))
-                    invocation["running"] = False
-                    _close_invocation(invocation)
-                    invocation["error"] = failure
-                    invocation["summary"] = "Step failed"
-                    finish({}, failure)
-                    return
+            def handle_step(events, invocation):
+                # shared step-reply handling: the worker path reaches it through
+                # complete(), an injected call (a converted native call from the
+                # final answer) directly — identical parsing, validation,
+                # approval and execution either way
                 if not events or not events[-1].get("done") or any(e.get("invalid") for e in events):
                     invocation["running"] = False
                     _close_invocation(invocation)
@@ -1852,6 +2013,20 @@ class CourseMemory(QObject):
                                 rec["id"] = "mcp:%s#%d" % (rec.get("tool") or outcome.get("tool") or "tool", state["ext_counter"])
                                 state["ext_records"].append(rec)
                             for info in outcome.get("files") or []:
+                                info = dict(info)
+                                # tool output dirs are not a storage location: the
+                                # file moves into the chat's temporary session area
+                                # and lives there until the learner saves or
+                                # discards it — never in the Library by default
+                                try:
+                                    from desktop import sessionfiles
+                                    moved = sessionfiles.store_file(
+                                        "chat-" + str(index), str(info.get("path", "")),
+                                        str(info.get("name", ""))[:100] or None)
+                                    info["path"] = str(moved)
+                                    info["temporary"] = True
+                                except (OSError, ValueError):
+                                    pass
                                 state["files"].append(dict(info))
                                 # the file card appears live, before the answer —
                                 # and survives the answer being stopped
@@ -2051,6 +2226,51 @@ class CourseMemory(QObject):
                 invocation["summary"] = "Finished lookup"
                 finish({"records": dict(opened_now)})
 
+            def complete():
+                drain()
+                if generation != state["generation"] or state.get("process") is not process:
+                    delete_later(process)
+                    return
+                state["process"] = None
+                timer.stop()
+                events = state["events"]
+                failed_start = process.error() == QProcess.FailedToStart
+                exit_code = process.exitCode()
+                stderr = bytes(process.readAllStandardError()).decode(errors="replace")
+                delete_later(process)
+                if failed_start or exit_code != 0:
+                    failure = _sanitize(stderr, bool(injected.get("cloud")))
+                    if (_is_context_overflow(stderr) and state.get("keep_thinking")
+                            and not state.get("overflow_retried")
+                            and (state.get("interrupted_thinking") or any(
+                                str(r.get("label", "")).startswith("Step ") and r.get("thinking")
+                                for r in activity))):
+                        # the carried thinking may be what tipped the context over:
+                        # drop it and retry this same step once — never summarising
+                        state["overflow_retried"] = True
+                        state["keep_thinking"] = False
+                        state["interrupted_thinking"] = ""
+                        invocation["running"] = False
+                        _close_invocation(invocation)
+                        invocation["summary"] = "Step failed"
+                        invocation["error"] = failure
+                        step_note("Context was full; retried without earlier thinking")
+                        self.changed.emit()
+                        dispatch()
+                        return
+                    if _is_context_overflow(stderr) and state.get("overflow_retried"):
+                        failure = "Context limit reached. Start a new chat or shorten the request."
+                    invocation["running"] = False
+                    _close_invocation(invocation)
+                    invocation["error"] = failure
+                    invocation["summary"] = "Step failed"
+                    finish({}, failure)
+                    return
+                handle_step(events, invocation)
+
+            if fabricated is not None:
+                handle_step(fabricated, invocation)
+                return
             process.finished.connect(complete)
             process.errorOccurred.connect(lambda error: complete() if error == QProcess.FailedToStart else None)
             process.readyReadStandardOutput.connect(drain)
@@ -2062,6 +2282,20 @@ class CourseMemory(QObject):
         def on_timeout():
             if self._routes.get(index) is state:
                 finish({}, "The course lookup timed out.")
+
+        if flow is not None:
+            def guard_haystack():
+                parts = [question]
+                for message in (messages or []):
+                    if message.get("role") == "user":
+                        parts.append(str(message.get("content", ""))[:1200])
+                for rec in state.get("ext_records") or []:
+                    parts.append(str(rec.get("title", "")))
+                    parts.append(str(rec.get("text", "")))
+                    for url in rec.get("sources") or []:
+                        parts.append(str(url))
+                return "\n".join(parts)
+            flow.guard_haystack = guard_haystack
 
         timer.timeout.connect(on_timeout)
         state["registry"] = self._registry(state)

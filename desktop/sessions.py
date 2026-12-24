@@ -95,7 +95,8 @@ class Sessions:
             return []
         try:
             rows = self.db.execute(
-                "SELECT id, title, mode, pinned, archived, draft, created, updated, extra"
+                "SELECT id, title, mode, pinned, archived, draft, created, updated, extra,"
+                " (SELECT COUNT(*) FROM messages WHERE messages.chat_id = chats.id)"
                 " FROM chats ORDER BY updated DESC").fetchall()
         except sqlite3.Error:
             return []
@@ -109,7 +110,7 @@ class Sessions:
             out.append({"id": row[0], "title": row[1] or "", "mode": row[2] or "normal",
                         "pinned": bool(row[3]), "archived": bool(row[4]),
                         "draft": row[5] or "", "created": row[6] or 0, "updated": row[7] or 0,
-                        "extra": extra})
+                        "extra": extra, "messageCount": row[9] or 0})
         return out
 
     def save_chat(self, chat):

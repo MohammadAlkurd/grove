@@ -715,7 +715,7 @@ class TutorRouteTest(unittest.TestCase):
         bridge._course_routed(turn, dict(session), "")
         return turn
 
-    def test_route_thinking_per_round_capped_never_resent(self):
+    def test_route_thinking_per_round_capped_carried_within_request(self):
         with tempfile.TemporaryDirectory() as directory:
             bridge, memory = self.make_env(directory)
             self.addCleanup(bridge.close)
@@ -743,11 +743,21 @@ class TutorRouteTest(unittest.TestCase):
             self.assertEqual(len(lookups[1]["thinking"]), 65536)
             self.assertTrue(lookups[1]["thinking"].startswith("tail-end-thought"))
             self.assertFalse(any(entry["running"] for entry in lookups))
-            # thinking is display-only: never replayed to the model in any round
-            for body in written:
-                payload = json.dumps(body)
-                self.assertNotIn("round-one deliberation", payload)
-                self.assertNotIn("tail-end-thought", payload)
+            # thinking continuity: inside ONE request earlier step thinking rides
+            # along as a capped, tail-kept hint — never the full text
+            round1 = json.dumps(written[0])
+            round2 = json.dumps(written[1])
+            round3 = json.dumps(written[2])
+            self.assertNotIn("earlierThinking", round1)  # nothing to carry yet
+            self.assertNotIn("tail-end-thought", round1)
+            # round two carries round one's short thinking verbatim
+            self.assertIn("earlierThinking", round2)
+            self.assertIn("round-one deliberation", round2)
+            self.assertNotIn("tail-end-thought", round2)  # its own thinking cannot predate it
+            # round three carries the oversized round tail-capped: a 80k-char
+            # thinking arrives as at most ~1500 chars (~88 repetitions), never whole
+            occurrences = round3.count("tail-end-thought")
+            self.assertTrue(0 < occurrences < 200, occurrences)
             # opened titles surface as factual per-round summaries
             self.assertIn("Reference", lookups[1]["summary"])
 

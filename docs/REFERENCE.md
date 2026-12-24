@@ -14,6 +14,8 @@ When Course memory or Tools is on, the model works in steps before it answers. A
 
 Limits per message are 12 steps, 5 tool calls and 4 textbook pages. Grove rejects repeated calls, and a tool you skip stays off for the rest of that message.
 
+Within one message the model hears its own thinking from the most recent steps as a hint (capped, tail-kept; facts still come from results, never from memory of them). If you stop a reply, the next message hears once what was being thought when you stopped it, so the model does not repeat an approach you interrupted. When a provider reports a full context, Grove drops the carried thinking and retries the step once; if it still does not fit, you are told to start a new chat or shorten the request. Turn this off under **Settings → Keep thinking between steps** to compare.
+
 Opening a note doesn't mean it is used. The model picks which opened notes go into the answer, and you can see both lists.
 
 ## Memory
@@ -57,6 +59,8 @@ Tools are [MCP](https://modelcontextprotocol.io) servers. Add them under **Tools
 **Approval.** You see the tool and its exact arguments before each call. "Always allow" covers that tool until its configuration changes. Grove still asks when your notes or textbook pages are open in that message, so a web page can't trick the model into sending them somewhere. The built-in PDF creator is exempt because it runs offline.
 
 **Results.** Long results are condensed with their sources before the tutor sees them. Links are kept only if they appear in the result.
+
+**Created files.** Generated PDFs and fetched pictures are temporary course material: they appear in the Course material panel, the model can read them again later in the chat, and they are deleted with the chat. **Save to Library** keeps a copy permanently; **Discard** removes one at once.
 
 **PDFs.** LaTeX runs in a `bubblewrap` sandbox with no network, no shell commands and no access to your files. If it fails, the model sees the error and can try again.
 

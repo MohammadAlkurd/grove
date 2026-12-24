@@ -10,4 +10,5 @@ Rules:
 - text must faithfully represent the result; do not invent facts, figures or citations.
 - sources: only http/https URLs that literally appear in the result text. Never invent or infer URLs.
 - When the learner wants resources or links, keep each useful result: its title, URL and what it covers, one per line, and list those URLs in sources.
+- When the learner asked for a picture, the exact page URLs of image results must survive verbatim in sources — a later step fetches the picture from one of them.
 - Do not include secrets, tokens or personal data in any field.

@@ -212,25 +212,45 @@ Column {
             if (typeof localChat === "undefined") return false
             return !!cloudItem.cloud && localChat.isSaved(cloudItem.cloud)
         }
+        // a configured provider shows only its status and Forget; the notices
+        // and input fields exist solely for adding a key (or re-adding one
+        // after it was forgotten or could not be unlocked)
+        readonly property bool configured: picker.keyConnected
         Note {
-            text: "Cloud chat sends recent messages and selected attachments to the provider. OpenRouter free-tier use may be logged or used under its terms; Gemini free access is not promised."
+            objectName: "cloudPrivacyNote"
+            visible: !cloudSection.configured
+            text: "Cloud models receive your recent messages and attachments."
             color: app.sine
         }
         Note {
-            visible: cloudSection.cloudItem.cloud === "cloudflare"
-            text: "Workers AI uses an API token and Account ID from your Cloudflare dashboard. Free daily limits apply; paid accounts may incur charges."
+            objectName: "cloudflareNote"
+            visible: !cloudSection.configured && cloudSection.cloudItem.cloud === "cloudflare"
+            text: "Needs an API token and Account ID from your Cloudflare dashboard."
+            color: app.sine
+        }
+        Note {
+            objectName: "openaiNote"
+            visible: !cloudSection.configured && cloudSection.cloudItem.cloud === "openai"
+            text: "Needs an API key from platform.openai.com."
+            color: app.sine
+        }
+        Note {
+            objectName: "anthropicNote"
+            visible: !cloudSection.configured && cloudSection.cloudItem.cloud === "anthropic"
+            text: "Needs an API key from console.anthropic.com."
             color: app.sine
         }
         Input {
             id: cloudAccount
             objectName: "cloudAccount"
-            visible: cloudSection.cloudItem.cloud === "cloudflare"
+            visible: !cloudSection.configured && cloudSection.cloudItem.cloud === "cloudflare"
             placeholderText: "Cloudflare Account ID"
             inputMethodHints: Qt.ImhSensitiveData | Qt.ImhNoPredictiveText
         }
         Input {
             id: cloudKey
             objectName: "cloudKey"
+            visible: !cloudSection.configured
             placeholderText: "API key or token"
             echoMode: TextInput.Password
             inputMethodHints: Qt.ImhSensitiveData | Qt.ImhNoPredictiveText
@@ -239,11 +259,12 @@ Column {
         Check {
             id: remember
             objectName: "saveProvider"
+            visible: !cloudSection.configured
             checked: true
             text: "Save on this device"
         }
         Note {
-            visible: remember.checked && typeof localChat !== "undefined" && localChat.vaultUsesFileBackend()
+            visible: !cloudSection.configured && remember.checked && typeof localChat !== "undefined" && localChat.vaultUsesFileBackend()
             text: "No system wallet detected. The unlock key is a separate local file. Anyone with both files can read credentials."
             color: app.sine
         }
@@ -251,6 +272,7 @@ Column {
             spacing: 8
             Btn {
                 objectName: "connectCloud"
+                visible: !cloudSection.configured
                 text: remember.checked ? "Connect" : "Connect for session"
                 fill: app.green; ink: app.accentText; over: app.pressedGreen
                 enabled: cloudKey.text.trim().length > 0 && (typeof localChat === "undefined" || !localChat.vaultBusy)

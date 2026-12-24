@@ -39,7 +39,7 @@ DESCRIPTION = (
     "The engine is pdflatex. Verified packages on this machine: " + (", ".join(PACKAGES) or "none") + ". "
     "Do not use other packages. source must be the COMPLETE document including \\documentclass, "
     "\\begin{document} and \\end{document}. No external files or images: everything must be inside "
-    "the source. No shell escape. Compile errors are reported back so you can fix the source and retry."
+    "the source. title is optional (the document's \\title{...} or 'Document' is used). No shell escape. Compile errors are reported back so you can fix the source and retry."
 )
 
 
@@ -65,12 +65,21 @@ def main():
     server = FastMCP("latex")
 
     @server.tool(name="create_pdf", description=DESCRIPTION)
-    def create_pdf(title: str, source: str):
+    def create_pdf(source: str, title: str = ""):
         """Create a PDF from complete LaTeX source."""
-        if not (isinstance(title, str) and 1 <= len(title.strip()) <= 80):
-            raise ValueError("title must be 1-80 characters")
         if not (isinstance(source, str) and 1 <= len(source) <= MAX_SOURCE):
             raise ValueError("source must be 1-60000 characters")
+        if not isinstance(title, str):
+            title = ""
+        if not title.strip():
+            # title is optional: the document's own \\title{...} wins, then a
+            # neutral fallback — a missing title must never cost a round trip
+            import re as _re
+            found = _re.search(r"\\title\{([^{}]{1,80})\}", source)
+            title = found.group(1).strip() if found else "Document"
+        if not (1 <= len(title.strip()) <= 80):
+            raise ValueError("title must be 1-80 characters")
+        title = title.strip()
         # small models escape LaTeX as if it were still inside JSON: commands
         # arrive doubled and the compile error ("no line here to end") tells
         # the model nothing. Refuse early with feedback it can act on — these

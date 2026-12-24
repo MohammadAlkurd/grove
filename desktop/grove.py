@@ -1,4 +1,5 @@
 import base64
+import os
 import json
 import re
 import sys
@@ -17,7 +18,7 @@ from evaluation.check_modes import CASES, make_turn
 from desktop.memory import PinnedMemory
 from desktop.qtutil import delete_later, _safe_emit
 from desktop.tutor import _sanitize as _sanitize_error
-from desktop.tutor import NativeCallStripper
+from desktop.tutor import NativeCallStripper, convert_native_call
 from desktop.mcp_flow import McpFlow, mcp_configured
 from desktop import mcp_config
 from desktop.vault import Vault, VaultError
@@ -86,6 +87,7 @@ def add_files(message, files):
 
 class ChatBridge(QObject):
     delta = Signal(str)
+    streamReset = Signal()
     thinkingDelta = Signal(str)
     finished = Signal("QVariantMap", "QVariantList")
     failed = Signal(str)
@@ -114,9 +116,13 @@ class ChatBridge(QObject):
         self._course_turn = None
         self._turn_records = []
         self._turn_invocations = []
+        self._native_reentered = True  # disabled unless a step-loop turn opts in
+        self._turn_reenter = None
+        self._turn_step_tools = []
         self._turn_files = []
         from desktop.sessions import Sessions
         self._sessions = Sessions()
+        self._cleanup_session_orphans()
         self._sessions.write_error_callback = lambda: self.notice.emit(
             "Couldn't save this chat. It will be lost when you close Grove.")
         self._known_file_paths = set()
@@ -274,7 +280,7 @@ class ChatBridge(QObject):
     @staticmethod
     def _cloud_name(value):
         value = str(value or "").strip().lower()
-        return value if value in {"gemini", "openrouter", "cloudflare"} else ""
+        return value if value in {"gemini", "openrouter", "cloudflare", "openai", "anthropic"} else ""
 
     @Slot(str, result=bool)
     def hasSessionKey(self, cloud):
@@ -460,6 +466,14 @@ class ChatBridge(QObject):
             return False
         return self._mcp_settings().value("ui/courseOn", "1") == "1"
 
+    @Slot(bool)
+    def setKeepThinking(self, enabled):
+        self._mcp_settings().setValue("ui/keepThinking", "1" if enabled else "0")
+
+    @Slot(result=bool)
+    def keepThinkingOn(self):
+        return self._mcp_settings().value("ui/keepThinking", "1") == "1"
+
     @Slot(result="QVariantList")
     def turnInvocations(self):
         """Live (or just-completed) invocations of the pending/current answer:
@@ -475,6 +489,7 @@ class ChatBridge(QObject):
         return [dict(r) for r in getattr(self, "_turn_records", [])]
 
     filesChanged = Signal()
+    tempFileCreated = Signal("QVariantMap")
 
     def noteFile(self, info):
         """A created document, recorded live from the step loop: the card
@@ -487,6 +502,83 @@ class ChatBridge(QObject):
         self._turn_files.append(entry)
         self._known_file_paths.add(entry["path"])
         self.filesChanged.emit()
+        if info.get("temporary"):
+            # created PDFs join the course material panel as temporary items:
+            # the model can read them on later turns like any shelf document
+            self.tempFileCreated.emit({
+                "path": entry["path"], "title": entry["name"].rsplit(".", 1)[0],
+                "count": entry.get("pages") or 1, "kind": "pdf", "outline": [],
+                "temporary": True})
+
+    # ---- temporary session files ---------------------------------------------------
+    def _session_path_ok(self, path):
+        """Slots may only touch files inside the session-files area: never
+        library files, never arbitrary paths the model or a page invented."""
+        try:
+            from desktop import sessionfiles
+            root = sessionfiles.root_dir().resolve()
+            target = Path(str(path)).resolve()
+            return root in target.parents and target.is_file() and not target.is_symlink()
+        except (OSError, ValueError):
+            return False
+
+    @Slot(str, result=bool)
+    def saveTempToLibrary(self, path):
+        """Copy one temporary file into the Library (dedupe applies there);
+        the temp copy stays until the chat is deleted or the file discarded."""
+        if not self._session_path_ok(path):
+            return False
+        try:
+            from desktop import library as lib
+            lib.import_file(str(path))
+            return True
+        except (OSError, ValueError):
+            return False
+
+    @Slot(str, result=bool)
+    def discardTempFile(self, path):
+        if not self._session_path_ok(path):
+            return False
+        try:
+            os.unlink(str(path))
+            return True
+        except OSError:
+            return False
+
+    @Slot(str, result=bool)
+    def tempFileExists(self, path):
+        try:
+            return Path(str(path)).is_file()
+        except (OSError, ValueError):
+            return False
+
+    def _cleanup_session_orphans(self):
+        """Startup sweep: session dirs no chat references any more are deleted.
+        References live in chat metadata (shelf entries); anything touched in
+        the last day is kept regardless so an active session never loses files."""
+        try:
+            from desktop import sessionfiles
+            sessions = getattr(self, "_sessions", None)
+            valid = set()
+            if sessions is not None:
+                for row in sessions.list_chats():
+                    extra = json.dumps(row.get("extra") or {})
+                    valid.update(re.findall(r"session-files/(chat-[A-Za-z0-9_-]+)", extra))
+            root = sessionfiles.root_dir()
+            if not root.is_dir():
+                return
+            import shutil, time as _time
+            for entry in root.iterdir():
+                if not entry.is_dir() or entry.name in valid:
+                    continue
+                try:
+                    if _time.time() - entry.stat().st_mtime < 86400:
+                        continue
+                except OSError:
+                    continue
+                shutil.rmtree(str(entry), ignore_errors=True)
+        except OSError:
+            pass
 
     # ---- library -----------------------------------------------------------------
     @Slot(result="QVariantList")
@@ -793,6 +885,14 @@ class ChatBridge(QObject):
         sessions = getattr(self, "_sessions", None)
         if sessions is not None:
             sessions.delete_all()
+        try:
+            from desktop import sessionfiles
+            import shutil
+            root = sessionfiles.root_dir()
+            if root.is_dir():
+                shutil.rmtree(str(root), ignore_errors=True)
+        except OSError:
+            pass
 
     @Slot(str, str, result=str)
     def exportChat(self, chat_id, path):
@@ -903,11 +1003,21 @@ class ChatBridge(QObject):
         try:
             candidate = Path(str(path))
             folder = self._documents_grove()
+            inside_output = True
             try:
                 candidate.resolve().relative_to(folder.resolve())
             except (ValueError, OSError):
+                inside_output = False
+            inside_session = False
+            try:
+                from desktop import sessionfiles
+                candidate.resolve().relative_to(sessionfiles.root_dir().resolve())
+                inside_session = True
+            except (ValueError, OSError):
+                inside_session = False
+            if not inside_output and not inside_session:
                 return False
-            if candidate.parent.resolve() != folder.resolve():
+            if inside_output and candidate.parent.resolve() != folder.resolve():
                 return False  # top level of the output folder only, no nesting tricks
             if candidate.is_symlink() or not candidate.is_file():
                 return False
@@ -991,6 +1101,11 @@ class ChatBridge(QObject):
         capture = self._captures.pop(index, None)
         if capture:
             capture.close()
+        try:
+            from desktop import sessionfiles
+            sessionfiles.drop_chat("chat-" + str(index))
+        except OSError:
+            pass
 
     def _start_capture(self, index, provider, model, missing, rule, full=False, think=None):
         """Shared lifecycle for rule captures and memory-agent handoffs: same
@@ -1928,39 +2043,57 @@ class ChatBridge(QObject):
                 if message.get("role") == "user":
                     question = message.get("content", "")
                     break
-            self._course_turn = turn
-            self._course_index = index
-            self._loop_course = course_on
             recent = []
             for message in turn["messages"][:-1][-6:]:
                 if message.get("role") in ("user", "assistant") and message.get("content"):
                     recent.append({"role": message["role"],
                                    "content": str(message["content"])[:1200]})
-            flow = None
-            if mcp_on:
-                if self._mcp_flow is not None:
-                    self._mcp_flow.cancel()
-                flow = McpFlow(self, WORKER)
-                self._mcp_flow = flow
-                flow.changed.connect(self.mcpActivityChanged)
             shelf = []
             for entry in (turn.pop("shelf", None) or []):
+                if isinstance(entry, dict) and entry.get("kind") == "image":
+                    continue  # visual material: the model already saw the picture itself
                 if isinstance(entry, dict) and entry.get("path") and entry.get("id"):
                     shelf.append({"id": str(entry["id"]), "path": str(entry["path"]),
                                   "title": str(entry.get("title") or "")[:120],
                                   "count": int(entry.get("count") or 0),
                                   "kind": "text" if entry.get("kind") == "text" else "pdf",
                                   "outline": entry.get("outline") or []})
-            self._course.route(index, turn["provider"], turn.get("model", ""), question,
-                               lambda session, error: self._course_routed(turn, session, error),
-                               messages=recent, think=turn.get("think"),
-                               images=turn["messages"][-1].get("images"),
-                               course=course_on, mcp=mcp_on, flow=flow,
-                               invocations=self._turn_invocations,
-                               vision=str(turn.get("vision") or "unknown"),
-                               mode=turn.get("mode") or "normal",
-                               shelf=shelf if course_on else [],
-                               viewing=turn.pop("viewing", None) if course_on else None)
+            viewing = turn.pop("viewing", None)
+
+            def run_route(injected_call=None):
+                # a fresh turn state per pass; a re-entered pass (converted native
+                # call in the final answer) repeats validation and approval exactly
+                # like a model-chosen step — discovery fingerprints persist, so
+                # always-allowed tools do not ask twice
+                self._course_turn = turn
+                self._course_index = index
+                self._loop_course = course_on
+                flow = None
+                if mcp_on:
+                    if self._mcp_flow is not None:
+                        self._mcp_flow.cancel()
+                    flow = McpFlow(self, WORKER)
+                    self._mcp_flow = flow
+                    flow.changed.connect(self.mcpActivityChanged)
+                self._course.route(index, turn["provider"], turn.get("model", ""), question,
+                                   lambda session, error: self._course_routed(turn, session, error),
+                                   messages=recent, think=turn.get("think"),
+                                   images=turn["messages"][-1].get("images"),
+                                   course=course_on, mcp=mcp_on, flow=flow,
+                                   invocations=self._turn_invocations,
+                                   vision=str(turn.get("vision") or "unknown"),
+                                   mode=turn.get("mode") or "normal",
+                                   shelf=shelf if course_on else [],
+                                   viewing=viewing if course_on else None,
+                                   injected_call=injected_call,
+                                   keep_thinking=self._mcp_settings().value("ui/keepThinking", "1") == "1",
+                                   interrupted_thinking=(getattr(self, "_interrupted", {}) or {}).pop(index, "")
+                                   if injected_call is None else "")
+
+            self._native_reentered = False
+            self._turn_step_tools = []
+            self._turn_reenter = run_route
+            run_route()
             return
         self._start_turn(turn)
 
@@ -1975,6 +2108,10 @@ class ChatBridge(QObject):
             # the loop is over: discovery/review state must not linger into the answer
             flow = self._mcp_flow
             self._mcp_flow = None
+            if flow.discovered:
+                # kept for one purpose only: converting a native tool call that
+                # surfaces in the final answer back into the step loop
+                self._turn_step_tools = flow.tools_context()
             flow.cancel()
             self.mcpActivityChanged.emit()
         try:
@@ -1992,19 +2129,23 @@ class ChatBridge(QObject):
                 payload = [(img.get("title") or "image", _b64.b64decode(img["data"]))
                            for img in self._turn_images if img.get("data")]
 
-                def import_chosen(items):
+                if payload:
                     try:
-                        from desktop import library as lib
-                        for title, data in items:
+                        from desktop import sessionfiles
+                        chat_key = "chat-" + str(index if isinstance(index, int) and index >= 0 else 0)
+                        for pos, (title, data) in enumerate(payload):
                             try:
-                                lib.import_bytes(data, (title or "image")[:120] + ".png")
-                            except OSError:
+                                stored = sessionfiles.store_bytes(chat_key, data, (title or "image")[:100] + ".png")
+                                if pos < len(self._turn_images):
+                                    self._turn_images[pos]["temporaryPath"] = str(stored)
+                                title_clean = (title or "image")[:100]
+                                QTimer.singleShot(0, self, lambda st=str(stored), t=title_clean: self.tempFileCreated.emit({
+                                    "path": st, "title": t, "count": 1, "kind": "image",
+                                    "outline": [], "temporary": True}))
+                            except (OSError, ValueError):
                                 pass
                     except OSError:
                         pass
-
-                if payload:
-                    threading.Thread(target=import_chosen, args=(payload,), daemon=True).start()
             base["images"] = [{"id": img.get("id", ""), "title": img.get("title", ""),
                                "description": img.get("description", ""),
                                "source": img.get("source", ""), "visible": bool(img.get("visible"))}
@@ -2021,6 +2162,8 @@ class ChatBridge(QObject):
             base["externalRecords"] = list(session["externalRecords"])
         if session and session.get("mcpUnavailable"):
             base["mcpUnavailable"] = session["mcpUnavailable"]
+        if session and session.get("lastThinking"):
+            base["lastThinking"] = str(session["lastThinking"])[:1600]
         if session and session.get("externalToolsAvailable"):
             base["externalTools"] = [
                 {"name": str(t.get("name", ""))[:80], "purpose": str(t.get("purpose", ""))[:140]}
@@ -2123,7 +2266,13 @@ class ChatBridge(QObject):
         turn["context"] = json.dumps(base, ensure_ascii=False)
         # loop failure never blocks tutoring: the ordinary send proceeds. The
         # loop's activity already lives in self._turn_invocations — appended
-        # live, chronological, never double counted.
+        # live, chronological, never double counted. One exception: a context
+        # limit that even the no-thinking retry could not pass is fatal — the
+        # answer would fail the same way, and the learner must act on it.
+        if error and "Context limit reached" in error:
+            self._close_turn_invocation("", error)
+            self.failed.emit(error)
+            return
         self._start_turn(turn)
 
     def cancel_course_route(self):
@@ -2509,6 +2658,7 @@ class ChatBridge(QObject):
         self._turn_ttft = None
         self.result = None
         self.answer = ""
+        self._raw_answer = ""
         self.cancelled = False
         # the memory-agent handoff is offered whenever course memory is
         # consented for this turn's provider/model — regardless of which
@@ -2590,6 +2740,7 @@ class ChatBridge(QObject):
                 self.thinkingDelta.emit(thinking)
             if event["text"]:
                 piece = event["text"]
+                self._raw_answer = getattr(self, "_raw_answer", "") + piece
                 if getattr(self, "_nativefilter", None) is not None:
                     piece = self._nativefilter.feed(piece)
                 if piece and getattr(self, "_memfilter", None) is not None:
@@ -2686,10 +2837,50 @@ class ChatBridge(QObject):
                 chat.suggestion = ""  # the handoff wins; never ask twice
                 self._course.changed.emit()
 
+    def _try_native_final_reentry(self):
+        """The final answer sometimes carries a recognisable native tool call
+        instead of prose (small models fall back to training-time syntax). When
+        it converts cleanly against this turn's discovered tools, act on it:
+        clear the raw reply and re-enter the step loop once with the call as
+        the chosen action — validation, approval and execution identical to a
+        model-chosen step. True when the turn was superseded."""
+        if getattr(self, "_native_reentered", True):
+            return False
+        raw = getattr(self, "_raw_answer", "") or self.answer
+        if not self.result or not raw.strip() or self.cancelled:
+            return False
+        tools = getattr(self, "_turn_step_tools", None) or []
+        reenter = getattr(self, "_turn_reenter", None)
+        if not tools or reenter is None:
+            return False
+        converted = convert_native_call(raw, tools)
+        if converted is None or not isinstance(converted.get("arguments"), dict):
+            return False
+        discovered = {str(t.get("name", "")) for t in tools if isinstance(t, dict)}
+        if converted.get("tool") not in discovered:
+            return False  # not a call to anything real: strip, never re-enter
+        self._native_reentered = True
+        self._turn_mem_request = None  # the discarded reply's handoff dies with it
+        self._close_turn_invocation("Reply carried a tool call; acting on it")
+        self.answer = ""
+        self._turn_ttft = None
+        self.streamReset.emit()
+        reenter({"action": "call", "tool": converted["tool"], "arguments": converted["arguments"]})
+        return True
+
     def complete(self):
         self.read_events()
         self._finish_nativefilter()
         self._finish_memfilter()
+        if not self.cancelled and self.result and self._try_native_final_reentry():
+            return  # the re-entered step loop owns the turn now
+        if (not self.cancelled and self.result and not self.answer.strip()
+                and any(marker in (getattr(self, "_raw_answer", "") or "")
+                        for marker in ("<|tool_call", "<tool_call", "<call:"))):
+            # the whole reply was a native tool-call wrapper that could not be
+            # converted into a real call: never show it raw, never stay blank
+            self.answer = "The model's reply was a tool call that could not be understood."
+            self.delta.emit(self.answer)
         if self.cancelled:
             self._close_turn_invocation("", "Stopped")
             self.failed.emit("Stopped.")
@@ -2734,6 +2925,21 @@ class ChatBridge(QObject):
     def stop(self):
         # cancel whatever the turn is doing — loop, discovery, review, call,
         # summary or the answer itself — then emit exactly one terminal signal
+        thinking = "".join(row.get("thinking", "") for row in self._turn_invocations
+                           if str(row.get("label", "")).startswith(("Step", "Answer"))).strip()
+        partial = (getattr(self, "_raw_answer", "") or "").strip()
+        if thinking or partial:
+            # the learner stopped this reply — maybe because it was going wrong:
+            # the next message hears what was being thought, once, then it is gone
+            capture = thinking[-1800:]
+            if partial:
+                capture = (capture + "\n[partial reply]\n" + partial[-400:]).strip()
+            index = getattr(self, "_course_index", -1)
+            if not isinstance(index, int) or index < 0:
+                index = 0
+            if not hasattr(self, "_interrupted"):
+                self._interrupted = {}
+            self._interrupted[index] = capture[-2000:]
         pending_terminal = False
         if self._mcp_flow is not None:
             flow = self._mcp_flow

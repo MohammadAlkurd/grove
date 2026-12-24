@@ -587,5 +587,51 @@ class McpTest(unittest.TestCase):
         self.assertEqual([l for l in self.log_lines() if l.startswith("tools/call")], [])
 
 
+
+class NoDefaultToolsTest(unittest.TestCase):
+    """A fresh configuration must contain no servers at all: the PDF creator
+    (and every other preset) is added only when the user clicks it."""
+
+    def test_fresh_xdg_has_no_servers_no_latex_no_tools(self):
+        import os as _os
+        import tempfile as _tf
+        from pathlib import Path as _P
+        with _tf.TemporaryDirectory() as directory:
+            root = _P(directory)
+            old = dict(_os.environ)
+            _os.environ["XDG_CONFIG_HOME"] = str(root / "config")
+            _os.environ["XDG_DATA_HOME"] = str(root / "data")
+            _os.environ["HOME"] = str(root / "home")
+            try:
+                from desktop import mcp_config
+                data, error = mcp_config.read_config()
+                self.assertEqual(error, "")
+                self.assertEqual(data["mcpServers"], {}, "fresh config must not pre-add servers")
+                self.assertEqual(mcp_config.local_servers(data), set(), "latex must not auto-add")
+                self.assertFalse(mcp_config.config_path().exists(),
+                                 "no mcp.json may be materialized by reading")
+            finally:
+                _os.environ.clear()
+                _os.environ.update(old)
+
+    def test_latex_only_appears_after_explicit_preset_add(self):
+        import os as _os
+        import tempfile as _tf
+        from pathlib import Path as _P
+        with _tf.TemporaryDirectory() as directory:
+            root = _P(directory)
+            old = dict(_os.environ)
+            _os.environ["XDG_CONFIG_HOME"] = str(root / "config")
+            try:
+                from desktop import mcp_config
+                data, _ = mcp_config.read_config()
+                data["mcpServers"]["latex"] = dict(mcp_config.PRESETS["latex"]["server"])
+                mcp_config.write_config(data)
+                reread, _ = mcp_config.read_config()
+                self.assertEqual(mcp_config.local_servers(reread), {"latex"})
+            finally:
+                _os.environ.clear()
+                _os.environ.update(old)
+
 if __name__ == "__main__":
     unittest.main()

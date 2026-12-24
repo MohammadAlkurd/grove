@@ -225,6 +225,13 @@ Item {
             if (!streamCoalesce.running)
                 streamCoalesce.start()
         }
+        function onStreamReset() {
+            // a converted tool call superseded the streamed reply: the raw
+            // text never stays visible, the re-entered loop answers instead
+            streamCoalesce.stop()
+            pane.partialQueue = ""
+            app.partial = ""
+        }
         function onFinished(usage, parts) {
             if (pane.summarySource >= 0) { pane.finishSummary("", usage); return }
             pane.completeReply("", usage, parts)

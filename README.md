@@ -12,7 +12,8 @@ Grove is a model-independent tutoring harness. It is the part around the model: 
 - **Memory you can see and edit.** Notes and skills live in a graph. The tutor looks up what it needs, and nothing is saved until you press Apply.
 - **Course material.** A side panel holds the PDFs and text files for the current chat. Read them in a PDF viewer with zoom, send a page to the chat, or link one to memory from the page you are on. The tutor sees everything on the panel and decides which pages to read, from more than one file if the question needs it. Slide decks reach vision models as page images.
 - **Textbooks in memory.** Link a PDF or a long text file to a topic at its starting page. Grove writes a short description from a few sample pages, and you approve it before it is saved.
-- **Tools over MCP.** Web search, image search (Wikimedia Commons) and a LaTeX PDF creator are one click each, or connect your own server. Each tool asks before it runs, unless you always allow it.
+- **Tools over MCP.** Web search and image search (Wikimedia Commons and any web page's main picture) are one click each, or connect your own server. Each tool asks before it runs, unless you always allow it.
+- **Temporary files.** Generated documents and fetched pictures stay with the chat as temporary course material until you save them into the Library — or discard them.
 - **A library** of the files you've added and the documents Grove has made, stored as plain files under `~/Documents/Grove/Library`.
 - **Chats are kept** between sessions, with the model and timing of every answer.
 - **Made for comparing models.** Every answer shows its model, time and token count. Every step the model took can be opened and read, and chats export to JSON.
@@ -26,7 +27,7 @@ Grove is a sandbox for testing how different models behave inside a local tutori
 | Where | Options |
 | --- | --- |
 | On your computer | Ollama, or any server with an OpenAI-compatible API |
-| Cloud | Gemini, OpenRouter (free models), Cloudflare Workers AI |
+| Cloud | Gemini, OpenAI, Anthropic, OpenRouter (free models), Cloudflare Workers AI |
 
 ## Install
 
@@ -37,7 +38,7 @@ scripts/setup.sh
 ./Grove
 ```
 
-To create PDFs, also install TeX Live and `bubblewrap`.
+Optional: PDF creation needs TeX Live and `bubblewrap` on Linux; add it from Tools.
 
 ## Privacy
 

@@ -23,7 +23,7 @@ READY = json.dumps({"action": "ready"})
 
 
 def make_loop_server(written, steps=None, summary=SUMMARY_KEEP, answer="tutor answer",
-                     step_delay=0, summary_delay=0, fail_steps=()):
+                     step_delay=0, summary_delay=0, fail_steps=(), overflow_steps=()):
     """Scripted model: successive tutorroute posts pop `steps` (then ready);
     summary posts return `summary`; anything else is the tutor answer."""
     state = {"steps": list(steps or [])}
@@ -54,16 +54,35 @@ def make_loop_server(written, steps=None, summary=SUMMARY_KEEP, answer="tutor an
                     self.wfile.flush()
                     return
                 reply = state["steps"].pop(0) if state["steps"] else READY
-                if step_delay:
-                    time.sleep(step_delay)
+                thinking = ""
+                if isinstance(reply, dict):
+                    thinking = reply.get("thinking", "")
+                    reply = reply.get("reply", READY)
+                delay = state.get("step_delay", step_delay)
+                if delay:
+                    time.sleep(delay)
             elif "memory organizer" in system:
                 reply = json.dumps({"action": "say", "message": "unexpected organizer call"})
             else:
-                reply = answer
+                if isinstance(answer, list):
+                    reply = answer.pop(0) if answer else "tutor answer"
+                else:
+                    reply = answer
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.end_headers()
-            chunk = json.dumps({"choices": [{"delta": {"content": reply}, "finish_reason": "stop"}]})
+            is_step = "tutoring session before the tutor answers" in system
+            if is_step and state.get("step_posts") in overflow_steps:
+                # provider context-overflow as an in-stream error payload — the
+                # shape OpenAI-compatible providers actually emit on a 200
+                err = json.dumps({"error": {"message": "This input exceeds the context length of the model"}})
+                self.wfile.write(("data: " + err + "\n\n").encode())
+                self.wfile.flush()
+                return
+            delta = {"content": reply}
+            if is_step and thinking:
+                delta["reasoning_content"] = thinking
+            chunk = json.dumps({"choices": [{"delta": delta, "finish_reason": "stop"}]})
             self.wfile.write(("data: " + chunk + "\n\n").encode())
             self.wfile.flush()
 

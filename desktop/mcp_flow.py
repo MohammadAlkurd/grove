@@ -390,6 +390,22 @@ class McpFlow(QObject):
         must never push open private notes into an automatic second search."""
         self._exec_done = done
         self._exec_record = None
+        if str(tool).split(".")[-1] == "fetch_image":
+            # injection guard: the address must literally occur in this turn's
+            # search results or the learner's own text — a hostile page can
+            # never make the model fetch an arbitrary address silently
+            url = str((arguments or {}).get("url", "") or "")
+            haystack = ""
+            provider = getattr(self, "guard_haystack", None)
+            if callable(provider):
+                try:
+                    haystack = provider() or ""
+                except Exception:
+                    haystack = ""
+            if not url or url not in haystack:
+                done({"record": None, "tool": tool,
+                      "error": "Use a URL from a search result or the learner's message"})
+                return
         self.pending = {"tool": tool, "arguments": arguments, "reason": reason.strip()[:200],
                         "notesOpen": bool(notes_open)}
         if self._fingerprint_matches(tool) and not notes_open:

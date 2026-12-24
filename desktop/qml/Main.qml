@@ -90,7 +90,8 @@ ApplicationWindow {
                 chats = chats.concat({
                     id: row.id, title: row.title || "Chat", mode: row.mode || "normal",
                     pinned: !!row.pinned, archived: !!row.archived, draft: row.draft || "",
-                    created: row.created || 0, updated: row.updated || 0, extra: row.extra || {}
+                    created: row.created || 0, updated: row.updated || 0, extra: row.extra || {},
+                    messageCount: row.messageCount || 0
                 })
             }
         }

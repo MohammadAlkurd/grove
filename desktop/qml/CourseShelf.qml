@@ -59,24 +59,63 @@ FocusScope {
         localChat.shelfImport([url])
     }
     property bool pendingImport: false
+    // tool-created files arrive live from the bridge: they join the panel as
+    // temporary items without yanking the learner into the reader
+    function addTempEntry(entry) {
+        if (!entry || !entry.path) return
+        const list = items().slice()
+        if (list.some(e => e.path === entry.path)) return
+        entry = Object.assign({id: "sh" + Date.now().toString(36) + Math.floor(Math.random() * 999)},
+                              entry, {temporary: true})
+        list.push(entry)
+        writeItems(list)
+    }
+    Connections {
+        target: typeof localChat !== "undefined" ? localChat : null
+        function onTempFileCreated(info) { shelf.addTempEntry(info) }
+    }
+    function saveTemp(entry) {
+        if (localChat.saveTempToLibrary(entry.path)) {
+            const list = items().slice()
+            const idx = list.findIndex(e => e.id === entry.id)
+            if (idx >= 0) {
+                list[idx] = Object.assign({}, list[idx], {saved: true})
+                writeItems(list)
+            }
+            app.toast("Saved to Library.")
+        } else {
+            app.toast("Could not save that file.")
+        }
+    }
+    function discardTemp(entry) {
+        // one click, no confirmation — the file was never precious
+        localChat.discardTempFile(entry.path)
+        removeItem(entry.id)
+    }
     function removeItem(id) {
         writeItems(items().filter(e => e.id !== id))
         if (current.id === id) backToList()
     }
     property var pdfAspects: []
     property real zoom: 1.0
+    property real imgZoom: 1.0
+    property bool imgError: false
     // settledZoom trails live zoom by the debounce timer: pages re-render at
     // the settled scale only, so a zoom gesture never triggers a render storm
     property real settledZoom: 1.0
     property real pinchStartZoom: 1.0
     function zoomAt(newZoom, fx, fy) {
         // zoom around the point (fx, fy) in flickable viewport coordinates
+        if (pdfFlick) pdfFlick.cancelFlick()  // a ctrl+wheel must never scroll too
         newZoom = Math.max(0.25, Math.min(5.0, newZoom))
         if (Math.abs(newZoom - zoom) < 0.0005 || pdfAspects.length === 0) return
         const ratio = newZoom / zoom
-        const cx = pdfFlick.contentX, cy = pdfFlick.contentY
         zoom = newZoom
         Qt.callLater(() => {
+            // capture inside the deferred pass: the flickable applies its own
+            // wheel scroll after the handler runs, and reading contentX/Y here
+            // makes the anchor math absorb that scroll instead of adding to it
+            const cx = pdfFlick.contentX, cy = pdfFlick.contentY
             pdfFlick.contentX = Math.max(0, (cx + fx) * ratio - fx)
             pdfFlick.contentY = Math.max(0, (cy + fy) * ratio - fy)
         })
@@ -88,6 +127,21 @@ FocusScope {
         const z = Math.max(0.25, Math.min(5.0, (pdfFlick.height * pdfAspects[0]) / Math.max(40, pdfFlick.width)))
         zoomAt(z, pdfFlick.width / 2, pdfFlick.height / 2)
     }
+    Shortcut {
+        sequences: ["Ctrl+=", "Ctrl++"]
+        enabled: shelf.visible && current && current.kind === "pdf"
+        onActivated: shelf.zoomAt(shelf.zoom * 1.15, pdfFlick.width / 2, pdfFlick.height / 2)
+    }
+    Shortcut {
+        sequence: "Ctrl+-"
+        enabled: shelf.visible && current && current.kind === "pdf"
+        onActivated: shelf.zoomAt(shelf.zoom / 1.15, pdfFlick.width / 2, pdfFlick.height / 2)
+    }
+    Shortcut {
+        sequence: "Ctrl+0"
+        enabled: shelf.visible && current && current.kind === "pdf"
+        onActivated: shelf.zoomAt(1.0, pdfFlick.width / 2, pdfFlick.height / 2)
+    }
     function openReader(item) {
         current = item
         page = Math.max(1, Math.min(item.count || 1, 1))
@@ -97,7 +151,9 @@ FocusScope {
         outlineOpen = false
         zoom = 1.0
         settledZoom = 1.0
-        if (item.kind !== "text") {
+        imgZoom = 1.0
+        imgError = false
+        if (item.kind === "pdf") {
             const shape = localChat.pdfShape("file://" + item.path)
             pdfAspects = shape.aspects || []
         } else {
@@ -590,7 +646,8 @@ FocusScope {
                                         color: app.dark ? "#23362C" : "#E3EEE5"
                                         Glyph {
                                             anchors.centerIn: parent
-                                            name: shelfRow.modelData.kind === "text" ? "file-text" : "book-open"
+                                            name: shelfRow.modelData.kind === "text" ? "file-text"
+                                                  : shelfRow.modelData.kind === "image" ? "scan-text" : "book-open"
                                             size: 18; tint: app.green
                                         }
                                     }
@@ -604,10 +661,16 @@ FocusScope {
                                         }
                                         Txt {
                                             textFormat: Text.PlainText
-                                            text: (shelfRow.modelData.kind === "text" ? "Text" : "PDF") + " · "
-                                                  + (shelfRow.modelData.count || 0) + " pages"
+                                            property bool missing: !!shelfRow.modelData.temporary
+                                                && (typeof localChat !== "undefined") && !localChat.tempFileExists(shelfRow.modelData.path)
+                                            text: missing ? "File missing"
+                                                  : (shelfRow.modelData.kind === "text" ? "Text"
+                                                     : shelfRow.modelData.kind === "image" ? "Image" : "PDF")
+                                                  + (shelfRow.modelData.kind === "image" ? "" : " · " + (shelfRow.modelData.count || 0) + " pages")
+                                                  + (shelfRow.modelData.temporary ? (shelfRow.modelData.saved ? " · Saved" : " · Temporary") : "")
                                                   + (shelfRow.modelData.lastPage ? " · Last viewed p." + shelfRow.modelData.lastPage : "")
-                                            size: 11; color: app.muted
+                                            size: 11
+                                            color: missing ? app.sine : app.muted
                                         }
                                     }
                                     Row {
@@ -623,7 +686,22 @@ FocusScope {
                                             onClicked: shelf.openReader(shelfRow.modelData)
                                         }
                                         Btn {
+                                            objectName: "shelfItemSaveToLibrary"
+                                            visible: !!shelfRow.modelData.temporary && !shelfRow.modelData.saved
+                                            symbol: "archive"; iconSize: 13; ink: app.green; width: 26; height: 28
+                                            tip: "Save to Library"
+                                            onClicked: shelf.saveTemp(shelfRow.modelData)
+                                        }
+                                        Btn {
+                                            objectName: "shelfItemDiscard"
+                                            visible: !!shelfRow.modelData.temporary
+                                            symbol: "trash-2"; iconSize: 13; ink: app.sine; width: 26; height: 28
+                                            tip: "Discard"
+                                            onClicked: shelf.discardTemp(shelfRow.modelData)
+                                        }
+                                        Btn {
                                             objectName: "shelfItemSave"
+                                            visible: !shelfRow.modelData.temporary
                                             symbol: "bookmark"; iconSize: 13; ink: app.muted; width: 26; height: 28
                                             tip: "Link to memory"
                                             onClicked: {
@@ -633,6 +711,7 @@ FocusScope {
                                         }
                                         Btn {
                                             objectName: "shelfItemRemove"
+                                            visible: !shelfRow.modelData.temporary
                                             symbol: "x"; iconSize: 13; ink: app.muted; width: 26; height: 28
                                             tip: "Remove from course material"
                                             onClicked: shelf.removeItem(shelfRow.modelData.id)
@@ -730,8 +809,63 @@ FocusScope {
                 // ---------- viewer ----------
                 // PDFs: continuous-scroll rendered pages, zoomable, lazy. Text
                 // files keep their plain single-page text view — that IS their content.
+                // image viewer: fit by default, ctrl+wheel zooms around the cursor
                 Rectangle {
-                    visible: shelf.current.kind !== "text"
+                    visible: shelf.mode === "reader" && shelf.current.kind === "image"
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    color: app.inset; radius: 10; border.color: app.line; clip: true
+                    Flickable {
+                        id: imgFlick
+                        anchors { fill: parent; margins: 6 }
+                        contentWidth: imgItem.width * shelf.imgZoom
+                        contentHeight: imgItem.height * shelf.imgZoom
+                        clip: true; boundsBehavior: Flickable.StopAtBounds
+                        WheelHandler {
+                            acceptedModifiers: Qt.ControlModifier
+                            onWheel: event => {
+                                const dy = event.angleDelta.y !== 0 ? event.angleDelta.y : event.pixelDelta.y * 4
+                                if (dy === 0) { event.accepted = true; return }
+                                const factor = dy > 0 ? 1.15 : 1 / 1.15
+                                const oldZ = shelf.imgZoom
+                                const newZ = Math.max(0.25, Math.min(5.0, oldZ * factor))
+                                if (newZ === oldZ) { event.accepted = true; return }
+                                // zoom around the cursor: handler events arrive in
+                                // content coordinates (the flickable reparents its
+                                // children), so viewport position = event - contentX/Y
+                                const vx = event.x - imgFlick.contentX
+                                const vy = event.y - imgFlick.contentY
+                                const ix = event.x / oldZ
+                                const iy = event.y / oldZ
+                                shelf.imgZoom = newZ
+                                imgFlick.contentX = ix * newZ - vx
+                                imgFlick.contentY = iy * newZ - vy
+                                event.accepted = true
+                            }
+                        }
+                        Image {
+                            id: imgItem
+                            objectName: "shelfImageView"
+                            source: shelf.current.kind === "image" ? "file://" + shelf.current.path : ""
+                            fillMode: Image.PreserveAspectFit
+                            width: shelf.current.kind === "image" ? Math.max(imgFlick.width, implicitWidth) : 0
+                            height: shelf.current.kind === "image" ? Math.max(imgFlick.height, implicitHeight) : 0
+                            scale: shelf.imgZoom
+                            transformOrigin: Item.TopLeft
+                            smooth: true
+                            cache: false
+                            onStatusChanged: if (status === Image.Error) shelf.imgError = true
+                        }
+                    }
+                    Txt {
+                        visible: shelf.imgError
+                        anchors.centerIn: parent
+                        text: "File missing"
+                        size: 13; color: app.sine
+                    }
+                }
+                Rectangle {
+                    visible: shelf.current.kind !== "text" && shelf.current.kind !== "image"
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     color: app.inset; radius: 10; border.color: app.line; clip: true
@@ -750,11 +884,35 @@ FocusScope {
                         boundsBehavior: Flickable.StopAtBounds
                         flickableDirection: shelf.zoom > 1.001 ? Flickable.HorizontalAndVerticalFlick : Flickable.VerticalFlick
                         WheelHandler {
-                            // Ctrl+wheel zooms around the cursor; plain wheel scrolls
+                            // Ctrl+wheel zooms around the cursor. Accepted explicitly
+                            // so the flickable never scrolls on the same gesture, and
+                            // trackpad pixel deltas count as much as angle deltas.
+                            // NOTE: handlers inside a Flickable live in its content item,
+                            // so event.x/y are content coordinates; zoomAt expects
+                            // viewport coordinates, hence the contentX/Y subtraction.
                             acceptedModifiers: Qt.ControlModifier
                             onWheel: event => {
-                                const factor = event.angleDelta.y > 0 ? 1.15 : 1 / 1.15
-                                shelf.zoomAt(shelf.zoom * factor, event.x, event.y)
+                                const dy = event.angleDelta.y !== 0 ? event.angleDelta.y : event.pixelDelta.y * 4
+                                if (dy === 0) { event.accepted = true; return }
+                                const factor = dy > 0 ? 1.15 : 1 / 1.15
+                                shelf.zoomAt(shelf.zoom * factor,
+                                             event.x - pdfFlick.contentX,
+                                             event.y - pdfFlick.contentY)
+                                event.accepted = true
+                            }
+                        }
+                        WheelHandler {
+                            // plain wheel: scroll manually and always accept. The
+                            // flickable must never see the event (it would double
+                            // scroll), and trackpads report pixel-only deltas that
+                            // the flickable does not handle at all
+                            acceptedModifiers: Qt.NoModifier
+                            onWheel: event => {
+                                const dy = event.angleDelta.y !== 0 ? event.angleDelta.y * 0.4 : event.pixelDelta.y
+                                if (dy === 0) { event.accepted = true; return }
+                                const maxY = Math.max(0, pdfFlick.contentHeight - pdfFlick.height)
+                                pdfFlick.contentY = Math.max(0, Math.min(maxY, pdfFlick.contentY - dy))
+                                event.accepted = true
                             }
                         }
                         PinchHandler {
@@ -764,7 +922,8 @@ FocusScope {
                             onActiveScaleChanged: {
                                 if (activeScale > 0.05)
                                     shelf.zoomAt(shelf.pinchStartZoom * activeScale,
-                                                 centroid.position.x, centroid.position.y)
+                                                 centroid.position.x - pdfFlick.contentX,
+                                                 centroid.position.y - pdfFlick.contentY)
                             }
                         }
                         onContentYChanged: {

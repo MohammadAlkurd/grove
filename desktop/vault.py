@@ -10,7 +10,7 @@ try:
 except ImportError:  # optional dependency; vault fails closed without it
     AESGCM = None
 
-CLOUDS = {"gemini", "openrouter", "cloudflare"}
+CLOUDS = {"gemini", "openrouter", "cloudflare", "openai", "anthropic"}
 SERVICE = "org.freedesktop.secrets"
 SECRET_TOOL = "/usr/bin/secret-tool"
 MCP_KEY_ID = re.compile(r"^mcp-[A-Za-z0-9][A-Za-z0-9_-]{0,39}-[A-Za-z_][A-Za-z0-9_]{0,63}$")

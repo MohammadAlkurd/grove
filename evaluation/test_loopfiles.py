@@ -161,11 +161,17 @@ class LoopFilesTest(unittest.TestCase):
         self.send(server)
         self.approve_once()
         self.assertEqual(self.wait_terminal(timeout=60), "finished")
-        folder = self.home / "Documents" / "Grove"
-        pdfs = list(folder.glob("*.pdf")) if folder.is_dir() else []
-        self.assertEqual(len(pdfs), 1, list(folder.iterdir()) if folder.is_dir() else "no folder")
+        # item C: created files are temporary session material, never Library
+        # or ~/Documents files — they land in the chat's session-files area
+        from desktop import sessionfiles
+        session_dir = sessionfiles.chat_dir("chat-0")
+        pdfs = list(session_dir.glob("*.pdf")) if session_dir.is_dir() else []
+        self.assertEqual(len(pdfs), 1, list(session_dir.iterdir()) if session_dir.is_dir() else "no session dir")
         self.assertTrue(pdfs[0].read_bytes().startswith(b"%PDF-"))
-        self.assertEqual(pdfs[0].name, "Notes.pdf")
+        self.assertIn("Notes", pdfs[0].name)
+        folder = self.home / "Documents" / "Grove"
+        stray = list(folder.glob("*.pdf")) if folder.is_dir() else []
+        self.assertEqual(stray, [], "created PDFs never stay in ~/Documents/Grove")
         # no summary model call for file creation
         self.assertEqual(self.summary_posts(written), [])
         # context of the post-call step carries files with name/pages
@@ -222,9 +228,15 @@ class LoopFilesTest(unittest.TestCase):
         final_contexts = [self.context_of(b) for b in final_steps]
         last = final_contexts[-1]
         self.assertNotIn("lastToolError", last)
+        # created PDFs are temporary course material in the per-chat session
+        # area now — never in ~/Documents/Grove
+        from desktop import sessionfiles
+        names = sorted(p.name for p in sessionfiles.root_dir().rglob("*.pdf"))
+        self.assertEqual(len(names), 1, names)
+        self.assertTrue(names[0].startswith("Fixed") and names[0].endswith(".pdf"), names)
         folder = self.home / "Documents" / "Grove"
-        names = sorted(p.name for p in folder.glob("*.pdf"))
-        self.assertEqual(names, ["Fixed.pdf"], names)
+        stray = list(folder.rglob("*.pdf")) if folder.exists() else []
+        self.assertEqual(stray, [], "created PDFs never stay in ~/Documents/Grove")
 
     def test_escaped_source_inside_json_also_works(self):
         """A properly JSON-escaped source inside arguments is tolerated too —
@@ -430,12 +442,26 @@ class LoopFilesTest(unittest.TestCase):
         QTest.qWait(300)
         self.assertFalse(self.bridge.mcpReview(), "local tool must not ask with notes open")
         self.assertEqual(self.wait_terminal(timeout=60), "finished")
-        folder = self.home / "Documents" / "Grove"
-        self.assertTrue(list(folder.glob("*.pdf")), "the local call ran without asking")
+        from desktop import sessionfiles
+        self.assertTrue(list(sessionfiles.root_dir().rglob("*.pdf")),
+                        "the local call ran without asking")
 
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# the XML-ish native shape from the real-model transcript (item A): attribute
+# args, wrong key (content, schema wants source), no title, multi-line LaTeX
+# with \\[ \\] sequences inside a double-quoted attribute value
+XMLISH_PASTE = ('<call:latex.create_pdf content="\\documentclass{article}\n'
+                '\\usepackage{amsmath}\n'
+                '\\begin{document}\n'
+                'A multiplexer selects one of $2^n$ inputs.\n'
+                '\\[ y = \\sum_i s_i x_i \\]\n'
+                'Rows in truth tables end with \\\\\n'
+                '\\end{document}\n'
+                '"> </call>')
 
 
 class NativeToolCallTest(LoopFilesTest):
@@ -449,22 +475,20 @@ class NativeToolCallTest(LoopFilesTest):
         return pieces
 
     def test_native_wrapper_paste_recovered_through_schema_feedback(self):
-        """The exact user paste converts to a normal call — but it has no
-        title, so validation rejects it with the exact schema feedback; the
-        model's corrected retry then reaches approval. Conversion (tool
-        resolved, 'code' remapped to 'source') is what makes the recovery
-        possible instead of a dead unparsed reply."""
+        """The exact user paste converts to a normal call and validates
+        immediately: conversion resolves the tool and remaps 'code' to
+        'source', and the missing title is fine because the schema makes it
+        optional — the approval card carries the verbatim LaTeX on the first
+        pass, no corrective round trip needed."""
         written = []
-        server = make_loop_server(written, steps=[NATIVE_PASTE, latex_call(GOOD_DOC), READY])
+        server = make_loop_server(written, steps=[NATIVE_PASTE, READY])
         self.addCleanup(server.shutdown)
         self.send(server)
-        # the first converted call is validated and rejected: missing title
-        self.wait_for(lambda: len(self.step_posts(written)) >= 2 or None, "second step")
-        notes = " ".join(self.context_of(self.step_posts(written)[1]).get("steps") or [])
-        self.assertIn("External call rejected", notes)
-        self.assertIn("title", notes)
         review = self.wait_for(lambda: self.bridge.mcpReview() or None, "review")
         self.assertEqual(review["tool"], "latex.create_pdf")
+        long_args = review.get("longArguments") or []
+        source_text = next((a["text"] for a in long_args if a["name"] == "source"), "")
+        self.assertIn("\\documentclass{article}", source_text)
         self.bridge.decideMcp("skip")
         self.assertEqual(self.wait_terminal(), "finished")
 
@@ -544,10 +568,83 @@ class NativeToolCallTest(LoopFilesTest):
         self.assertNotIn("<|tool_call", visible)
         self.assertNotIn("garbage", visible)
 
+# ---- item A: final-answer native call re-enters the step loop -------------
+
+    def test_final_answer_xmlish_call_reenters_step_loop(self):
+        """The step loop finishes clean, but the FINAL answer is the XML-ish
+        paste. It must never stay visible: converted (content -> source, no
+        title needed — the schema makes it optional), re-entered once through
+        the normal approval path, then answered for real."""
+        written = []
+        server = make_loop_server(written, steps=[READY],
+                                  answer=[XMLISH_PASTE, "Here is your PDF summary."])
+        self.addCleanup(server.shutdown)
+        self.send(server)
+        review = self.wait_for(lambda: self.bridge.mcpReview() or None, "review")
+        self.assertEqual(review["tool"], "latex.create_pdf")
+        long_args = review.get("longArguments") or []
+        source_text = next((a["text"] for a in long_args if a["name"] == "source"), "")
+        self.assertIn("\\documentclass{article}", source_text)
+        self.assertIn("\\[ y = \\sum_i s_i x_i \\]".replace("\\\\", "\\"), source_text[:4000])
+        self.assertNotIn("content", [a["name"] for a in long_args])
+        # the raw paste is not the visible answer while the review waits
+        self.assertNotIn("<call:", self.bridge.answer)
+        self.bridge.decideMcp("skip")
+        self.assertEqual(self.wait_terminal(), "finished")
+        self.assertIn("PDF summary", self.bridge.answer)
+        self.assertNotIn("<call:", self.bridge.answer)
+        # a visible activity row carried the conversion, not silent magic
+        labels = " ".join(str(i.get("summary", "")) + " " + str(i.get("label", ""))
+                          for i in self.bridge.turnInvocations())
+        self.assertIn("tool call", labels)
+
+    def test_final_answer_reentry_happens_only_once(self):
+        """The second final answer still containing a call is NOT re-entered
+        again — it is stripped and the turn finishes normally."""
+        written = []
+        server = make_loop_server(written, steps=[READY],
+                                  answer=[XMLISH_PASTE, XMLISH_PASTE])
+        self.addCleanup(server.shutdown)
+        self.send(server)
+        self.wait_for(lambda: self.bridge.mcpReview() or None, "review")
+        self.bridge.decideMcp("skip")
+        self.assertEqual(self.wait_terminal(), "finished")
+        # exactly one re-entry: the step model was asked twice in total
+        # (first pass ready + re-entered pass ready); no third pass
+        self.assertEqual(len(self.step_posts(written)), 2)
+        self.assertNotIn("<call:", self.bridge.answer)
+
+    def test_final_answer_unknown_tool_not_reentered(self):
+        """A wrapper naming a tool that was never discovered cannot convert:
+        no review card, no re-entry, nothing raw visible, turn finishes."""
+        written = []
+        junk = '<call:latex.nonexistent content="abc"> </call>'
+        server = make_loop_server(written, steps=[READY], answer=junk)
+        self.addCleanup(server.shutdown)
+        self.send(server)
+        self.assertEqual(self.wait_terminal(), "finished")
+        self.assertEqual(len(self.step_posts(written)), 1)  # no re-entry pass
+        self.assertFalse(self.bridge.mcpReview())
+        self.assertNotIn("<call:", self.bridge.answer)
+
+    def test_streamed_deltas_never_contain_xmlish_wrapper(self):
+        pieces = self.collect_deltas()
+        written = []
+        server = make_loop_server(written, steps=[READY],
+                                  answer=[XMLISH_PASTE, "done."])
+        self.addCleanup(server.shutdown)
+        self.send(server)
+        self.wait_for(lambda: self.bridge.mcpReview() or None, "review")
+        self.bridge.decideMcp("skip")
+        self.assertEqual(self.wait_terminal(), "finished")
+        streamed = "".join(pieces)
+        self.assertNotIn("<call:", streamed)
+        self.assertNotIn("</call>", streamed)
+
     def test_final_answer_native_wrapper_is_stripped(self):
         """A native wrapper inside the tutor's final answer never reaches the
         bubble: the surrounding text streams, the wrapper is dropped."""
-        answer = 'Here is the summary.<|tool_call>call:latex.create_pdf{code: "x"}<tool_call|>'
+        answer = 'Here is the summary.<|tool_call>call:latex.bogus_tool{code: "x"}<tool_call|>'
         written = []
         server = make_loop_server(written, steps=[READY], answer=answer)
         self.addCleanup(server.shutdown)
@@ -560,7 +657,9 @@ class NativeToolCallTest(LoopFilesTest):
         self.assertNotIn("call:latex", visible)
 
     def test_final_answer_all_wrapper_shows_no_raw_syntax(self):
-        answer = '<|tool_call>call:latex.create_pdf{code: "x"}<tool_call|>'
+        # an all-wrapper reply that cannot convert (unknown tool) never shows
+        # raw syntax: stripped entirely, a short error stands in its place
+        answer = '<|tool_call>call:latex.bogus_tool{code: "x"}<tool_call|>'
         written = []
         server = make_loop_server(written, steps=[READY], answer=answer)
         self.addCleanup(server.shutdown)
@@ -571,3 +670,127 @@ class NativeToolCallTest(LoopFilesTest):
         self.assertNotIn("<|tool_call", visible)
         self.assertNotIn("call:", visible)
         self.assertNotIn("documentclass", visible)
+        self.assertIn("could not be understood", self.bridge.answer)
+class ThinkingContinuityTest(LoopFilesTest):
+    """Item B: the model's own thinking carries within one request only,
+    interrupted thinking is heard once by the next message, context overflow
+    drops carried thinking and retries once, and the setting gates it all."""
+
+    def call_with_thinking(self, thinking):
+        return {"thinking": thinking,
+                "reply": json.dumps({"action": "call", "tool": "latex.create_pdf",
+                                     "arguments": {"title": "T", "source": "abc"},
+                                     "reason": "need the pdf"})}
+
+    def step_contexts(self, written):
+        return [self.context_of(b) for b in self.step_posts(written)]
+
+    def test_thinking_carries_tail_kept_into_next_step(self):
+        marker_head = "HEAD" + "x" * 1600
+        thinking = marker_head + "TAIL-CONCLUSION"
+        written = []
+        server = make_loop_server(written, steps=[self.call_with_thinking(thinking), READY])
+        self.addCleanup(server.shutdown)
+        self.send(server)
+        self.wait_for(lambda: self.bridge.mcpReview() or None, "review")
+        self.bridge.decideMcp("skip")
+        self.wait_for(lambda: len(self.step_posts(written)) >= 2 or None, "second step")
+        ctx = self.step_contexts(written)[1]
+        carried = ctx.get("earlierThinking") or []
+        self.assertTrue(carried, "step 2 must hear step 1's thinking")
+        text = carried[-1]["text"]
+        self.assertIn("TAIL-CONCLUSION", text)
+        self.assertNotIn("HEADxxxx", text)  # the head is dropped: tail kept, capped
+        self.assertLessEqual(len(text), 1500)
+        self.assertEqual(self.wait_terminal(), "finished")
+
+    def test_thinking_cleared_on_next_user_message(self):
+        written = []
+        server = make_loop_server(written, steps=[self.call_with_thinking("turn one thinking"), READY])
+        self.addCleanup(server.shutdown)
+        self.send(server)
+        self.wait_for(lambda: self.bridge.mcpReview() or None, "review")
+        self.bridge.decideMcp("skip")
+        self.assertEqual(self.wait_terminal(), "finished")
+        # a new user message starts a new request: the first step hears nothing
+        server.state["steps"][:] = [READY]
+        before = len(self.step_posts(written))
+        self.send(server, question="a fresh question")
+        self.assertEqual(self.wait_terminal(), "finished")
+        posts = self.step_posts(written)[before:]
+        self.assertTrue(posts)
+        ctx = self.context_of(posts[0])
+        self.assertNotIn("earlierThinking", ctx)
+
+    def test_interrupted_thinking_heard_once_then_gone(self):
+        written = []
+        server = make_loop_server(written, steps=[self.call_with_thinking("was comparing multiplexers"), READY])
+        self.addCleanup(server.shutdown)
+        self.send(server)
+        self.wait_for(lambda: self.bridge.mcpReview() or None, "review")
+        self.bridge.decideMcp("skip")
+        # the second step hangs: the stop lands while the loop is still busy
+        self.wait_for(lambda: len(self.step_posts(written)) >= 1 or None, "first step")
+        server.state["step_delay"] = 3
+        server.state["steps"][:] = [READY]
+        self.wait_for(lambda: len(self.step_posts(written)) >= 2 or server.state.get("step_posts", 0) >= 2 or None, "second step started")
+        self.bridge.stop()
+        self.wait_terminal()
+        self.assertTrue(self.bridge._interrupted.get(0), "interrupted thinking captured")
+        self.assertIn("multiplexers", self.bridge._interrupted[0])
+        # the next message's first step hears it once
+        server.state["step_delay"] = 0
+        server.state["steps"][:] = [READY, READY]
+        before = len(self.step_posts(written))
+        self.send(server, question="actually, just explain simply")
+        self.assertEqual(self.wait_terminal(), "finished")
+        posts = self.step_posts(written)[before:]
+        self.assertTrue(posts)
+        ctx = self.context_of(posts[0])
+        self.assertIn("interruptedThinking", ctx)
+        self.assertIn("multiplexers", ctx["interruptedThinking"])
+        self.assertFalse(self.bridge._interrupted.get(0), "capture discarded after one use")
+        # and the message after that hears nothing
+        server.state["steps"][:] = [READY]
+        before = len(self.step_posts(written))
+        self.send(server, question="and once more")
+        self.assertEqual(self.wait_terminal(), "finished")
+        posts = self.step_posts(written)[before:]
+        self.assertNotIn("interruptedThinking", self.context_of(posts[0]))
+
+    def test_overflow_drops_thinking_retries_once_then_user_message(self):
+        written = []
+        steps = [self.call_with_thinking("deep thinking here"), READY, READY]
+        server = make_loop_server(written, steps=steps, overflow_steps={2, 3})
+        self.addCleanup(server.shutdown)
+        self.send(server)
+        self.wait_for(lambda: self.bridge.mcpReview() or None, "review")
+        self.bridge.decideMcp("skip")
+        self.assertEqual(self.wait_terminal(), "failed")
+        # three step posts: the call, the overflowing step, the retried step
+        posts = self.step_posts(written)
+        self.assertEqual(len(posts), 3)
+        # the retry carried no earlier thinking
+        retry_ctx = self.context_of(posts[2])
+        self.assertNotIn("earlierThinking", retry_ctx)
+        # the muted activity note is visible
+        notes = " ".join(str(n) for ctx in self.step_contexts(written) for n in (ctx.get("steps") or []))
+        self.assertIn("Context was full; retried without earlier thinking", notes)
+        # the second failure surfaces the user-facing limit message
+        errors = " ".join(str(i.get("error", "")) for i in self.bridge.turnInvocations())
+        self.assertIn("Context limit reached", errors)
+
+    def test_setting_off_carries_nothing(self):
+        self.bridge.setKeepThinking(False)
+        self.addCleanup(lambda: self.bridge.setKeepThinking(True))
+        written = []
+        server = make_loop_server(written, steps=[self.call_with_thinking("some thinking"), READY])
+        self.addCleanup(server.shutdown)
+        self.send(server)
+        self.wait_for(lambda: self.bridge.mcpReview() or None, "review")
+        self.bridge.decideMcp("skip")
+        self.wait_for(lambda: len(self.step_posts(written)) >= 2 or None, "second step")
+        ctx = self.step_contexts(written)[1]
+        self.assertNotIn("earlierThinking", ctx)
+        self.bridge.decideMcp("skip") if self.bridge.mcpReview() else None
+        self.wait_terminal()

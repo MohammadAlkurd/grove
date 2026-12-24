@@ -126,6 +126,22 @@ class PersistenceTest(unittest.TestCase):
         # the startup path in Main.qml sorts by the same field — contract pinned
         self.assertTrue(all("id" in c and "updated" in c for c in listed))
 
+    def test_restored_chats_are_listed_in_sidebar_after_restart(self):
+        """Regression: rows load without bodies, so the sidebar must count
+        stored messages or every restored chat is hidden."""
+        window, bridge = self.build()
+        cid = bridge.newChatId()
+        bridge.saveChatMeta({"id": cid, "title": "Saved chat", "mode": "normal", "created": 1, "updated": 2})
+        bridge.saveMessages(cid, 0, [{"mine": True, "body": "hello"}])
+        window2, bridge2 = self.build()
+        window2.setWidth(1440)
+        window2.setHeight(900)
+        window2.show()
+        QTest.qWait(600)
+        from evaluation.shot_polish import find
+        self.assertIsNotNone(find(window2.contentItem(), "Saved chat"),
+                             "restored chat must have a sidebar row")
+
 
 if __name__ == "__main__":
     unittest.main()

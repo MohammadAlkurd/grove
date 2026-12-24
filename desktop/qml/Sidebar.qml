@@ -68,7 +68,7 @@ Rectangle {
                         property var indices: {
                             let ids = app.chats.map((chat,i) => i).filter(i =>
                                 !app.chats[i].deleted && !app.chats[i].archived
-                                && ((app.chats[i].messages || []).length > 0 || app.chats[i].pinned)
+                                && ((app.chats[i].messages !== undefined ? app.chats[i].messages.length : (app.chats[i].messageCount || 0)) > 0 || app.chats[i].pinned)
                                 && Boolean(app.chats[i].pinned) === (index === 0))
                             // newest activity first
                             return ids.sort((a,b) => (app.chats[b].updated || 0) - (app.chats[a].updated || 0))

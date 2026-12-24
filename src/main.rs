@@ -100,8 +100,62 @@ fn request(turn: &Turn) -> Value {
                 body["reasoning_effort"] = turn.think.clone();
             }
         }
+        Api::Anthropic => {
+            // native Messages API: system is a top-level field, images ride as
+            // base64 content blocks, max_tokens is mandatory
+            let mut system: Vec<&str> = vec![];
+            let mut messages = vec![];
+            for message in &turn.messages {
+                if message.role == "system" {
+                    system.push(message.content.as_str());
+                    continue;
+                }
+                if message.images.is_empty() {
+                    messages.push(json!({"role":message.role,"content":message.content}));
+                } else {
+                    let mut parts = vec![json!({"type":"text","text":message.content})];
+                    for image in &message.images {
+                        parts.push(json!({
+                            "type":"image",
+                            "source":{"type":"base64","media_type":"image/png","data":image}
+                        }));
+                    }
+                    messages.push(json!({"role":message.role,"content":parts}));
+                }
+            }
+            body["messages"] = Value::Array(messages);
+            body["system"] = system.join("
+").into();
+            body["max_tokens"] = 4096.into();
+        }
     }
     body
+}
+
+// Convert one Anthropic SSE data payload into the chunk shape the stream loop
+// already understands (message/done/done_reason/eval_count).
+fn anthropic_chunk(payload: &Value) -> Value {
+    match payload["type"].as_str().unwrap_or("") {
+        "content_block_delta" => {
+            let delta = &payload["delta"];
+            match delta["type"].as_str().unwrap_or("") {
+                "text_delta" => json!({"message":{"content":delta["text"]}}),
+                "thinking_delta" => json!({"message":{"reasoning_content":delta["thinking"]}}),
+                _ => json!({}),
+            }
+        }
+        "message_delta" => {
+            let reason = &payload["delta"]["stop_reason"];
+            json!({
+                "done": reason.is_string(),
+                "done_reason": if reason.as_str() == Some("max_tokens") { json!("length") } else { reason.clone() },
+                "eval_count": payload["usage"]["output_tokens"]
+            })
+        }
+        "message_stop" => json!({"done":true}),
+        "error" => json!({"error":payload["error"]["message"]}),
+        _ => json!({}),
+    }
 }
 
 fn stream_json(line: &str, cloud: bool) -> Result<Value> {
@@ -346,7 +400,22 @@ fn chat(mut turn: Turn) -> Result<()> {
         format!(
             "{}\n{}",
             prompt,
-            "The context lists externalTools available to you right now, each with a one-line purpose. Never claim you cannot do something a listed tool covers, such as searching online or creating a document. If the learner asked for it and the context does not show it done, say the attempt did not finish and offer to try again."
+            "The context lists externalTools available to you right now, each with a one-line purpose. Never claim you cannot do something a listed tool covers, such as searching online, showing a picture or creating a document. If the learner asked for it and the context does not show it done, say the attempt did not finish and offer to try again. If the learner asked for a picture and no image tool is listed, say pictures need the Image search tool (the learner can add it under Tools) rather than claiming you cannot show images."
+        )
+    } else {
+        prompt
+    };
+    let has_last_thinking = serde_json::from_str::<Value>(&turn.context)
+        .ok()
+        .and_then(|ctx| ctx.get("lastThinking").cloned())
+        .and_then(|text| text.as_str().map(str::to_owned))
+        .map(|text| !text.trim().is_empty())
+        .unwrap_or(false);
+    let prompt = if has_last_thinking && matches!(turn.mode, Mode::Normal | Mode::Teach | Mode::Guide) {
+        format!(
+            "{}\n{}",
+            prompt,
+            "lastThinking is your own thinking from the lookup steps of this request. Treat it as a hint only: facts come from the results and records, and you never mention the thinking itself."
         )
     } else {
         prompt
@@ -418,6 +487,13 @@ fn chat(mut turn: Turn) -> Result<()> {
                     )
                 }
             }
+            Api::Anthropic => {
+                let Some(data) = line.strip_prefix("data:") else {
+                    continue;
+                };
+                let payload: Value = stream_json(data, cloud)?;
+                anthropic_chunk(&payload)
+            }
         };
         if !chunk["error"].is_null() {
             if cloud {
@@ -430,7 +506,7 @@ fn chat(mut turn: Turn) -> Result<()> {
         // Keep provider-supplied thinking separate from answers and chat history.
         let thinking = match turn.provider.api {
             Api::Ollama => message["thinking"].as_str(),
-            Api::OpenAi => message["reasoning_content"]
+            Api::OpenAi | Api::Anthropic => message["reasoning_content"]
                 .as_str()
                 .or_else(|| message["reasoning"].as_str()),
         }
@@ -625,4 +701,179 @@ mod main_tests {
         openai_chunk(&early, false, &mut not_captured);
         assert_eq!(not_captured, None);
     }
+
+    fn anthropic_turn() -> Turn {
+        serde_json::from_value(json!({
+            "provider": {"api":"anthropic","cloud":"anthropic","port":0,"token":"sk-test"},
+            "model": "claude-opus-4-1",
+            "context": "{}",
+            "messages": [
+                {"role":"user","content":"look","images":["aW1hZ2U="]}
+            ]
+        }))
+        .expect("turn")
+    }
+
+    #[test]
+    fn anthropic_request_shape_system_images_maxtokens() {
+        let mut turn = anthropic_turn();
+        turn.messages.insert(0, Message {
+            role: "system".into(), content: "the prompt".into(), images: vec![],
+        });
+        let body = request(&turn);
+        assert_eq!(body["system"], "the prompt");
+        assert_eq!(body["max_tokens"], 4096);
+        assert_eq!(body["stream"], true);
+        let messages = body["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 1, "system must leave the messages array");
+        let parts = messages[0]["content"].as_array().unwrap();
+        assert_eq!(parts[0], json!({"type":"text","text":"look"}));
+        assert_eq!(parts[1], json!({
+            "type":"image",
+            "source":{"type":"base64","media_type":"image/png","data":"aW1hZ2U="}
+        }));
+    }
+
+    #[test]
+    fn anthropic_sse_deltas_map_to_chunks() {
+        let text = anthropic_chunk(&json!({
+            "type":"content_block_delta","index":0,
+            "delta":{"type":"text_delta","text":"Hello"}
+        }));
+        assert_eq!(text["message"]["content"], "Hello");
+        let thinking = anthropic_chunk(&json!({
+            "type":"content_block_delta","index":0,
+            "delta":{"type":"thinking_delta","thinking":"hmm"}
+        }));
+        assert_eq!(thinking["message"]["reasoning_content"], "hmm");
+        let end = anthropic_chunk(&json!({
+            "type":"message_delta",
+            "delta":{"stop_reason":"end_turn"},
+            "usage":{"output_tokens":17}
+        }));
+        assert_eq!(end["done"], true);
+        assert_eq!(end["eval_count"], 17);
+        let limited = anthropic_chunk(&json!({
+            "type":"message_delta",
+            "delta":{"stop_reason":"max_tokens"},
+            "usage":{"output_tokens":5}
+        }));
+        assert_eq!(limited["done_reason"], "length");
+        let error = anthropic_chunk(&json!({
+            "type":"error","error":{"type":"overloaded_error","message":"Overloaded"}
+        }));
+        assert_eq!(error["error"], "Overloaded");
+        assert!(anthropic_chunk(&json!({"type":"ping"})).as_object().unwrap().is_empty());
+    }
+
+    // A one-shot local HTTP mock: captures the raw request head+body, answers
+    // with the given SSE bytes, and reports what arrived through a channel.
+    struct Mock {
+        base: String,
+        received: std::sync::mpsc::Receiver<String>,
+    }
+
+    fn mock_http(response: &'static str) -> Mock {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::mpsc;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket
+                .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                .unwrap();
+            let mut raw = Vec::new();
+            let mut buffer = [0u8; 4096];
+            let mut header_end = None;
+            let mut length = 0usize;
+            loop {
+                let read = socket.read(&mut buffer).unwrap_or(0);
+                if read == 0 {
+                    break;
+                }
+                raw.extend_from_slice(&buffer[..read]);
+                if header_end.is_none() {
+                    if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                        header_end = Some(pos + 4);
+                        let head = String::from_utf8_lossy(&raw[..pos]).to_string();
+                        length = head
+                            .lines()
+                            .find_map(|line| {
+                                line.to_ascii_lowercase()
+                                    .strip_prefix("content-length:")
+                                    .and_then(|v| v.trim().parse().ok())
+                            })
+                            .unwrap_or(0);
+                    }
+                }
+                if let Some(end) = header_end {
+                    if raw.len() >= end + length {
+                        break;
+                    }
+                }
+            }
+            tx.send(String::from_utf8_lossy(&raw).to_string()).unwrap();
+            let body = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                response.len(),
+                response
+            );
+            socket.write_all(body.as_bytes()).unwrap();
+            socket.flush().unwrap();
+        });
+        Mock {
+            base: format!("http://127.0.0.1:{port}/v1"),
+            received: rx,
+        }
+    }
+
+    fn chat_turn(provider: Value) -> Turn {
+        serde_json::from_value(json!({
+            "provider": provider,
+            "model": if provider["cloud"] == "openai" { "gpt-4o" } else { "claude-opus-4-1" },
+            "context": "{}",
+            "messages": [{"role":"user","content":"hi"}]
+        }))
+        .expect("turn")
+    }
+
+    #[test]
+    fn openai_cloud_request_and_stream_against_mock() {
+        let _guard = crate::provider::tests::ENV_LOCK.lock().unwrap();
+        let mock = mock_http(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"Hi\"}}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"completion_tokens\":3}}\n\ndata: [DONE]\n\n",
+        );
+        std::env::set_var("GROVE_TEST_OPENAI_BASE", &mock.base);
+        let turn = chat_turn(json!({"api":"openai","cloud":"openai","port":0,"token":"sk-test"}));
+        chat(turn).expect("openai chat must complete");
+        let raw = mock.received.recv_timeout(std::time::Duration::from_secs(3)).unwrap();
+        assert!(raw.starts_with("POST /v1/chat/completions"), "{raw}");
+        assert!(raw.contains("authorization: Bearer sk-test") || raw.contains("Authorization: Bearer sk-test"), "{raw}");
+        let compact: String = raw.split_whitespace().collect();
+        assert!(compact.contains("\"stream\":true"), "{raw}");
+        assert!(!compact.contains("max_tokens"), "openai-compatible path sends no token cap: {raw}");
+    }
+
+    #[test]
+    fn anthropic_cloud_request_and_stream_against_mock() {
+        let _guard = crate::provider::tests::ENV_LOCK.lock().unwrap();
+        let mock = mock_http(
+            "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Hi\"}}\n\nevent: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":4}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+        );
+        std::env::set_var("GROVE_TEST_ANTHROPIC_BASE", &mock.base);
+        let turn = chat_turn(json!({"api":"anthropic","cloud":"anthropic","port":0,"token":"sk-ant"}));
+        chat(turn).expect("anthropic chat must complete");
+        let raw = mock.received.recv_timeout(std::time::Duration::from_secs(3)).unwrap();
+        assert!(raw.starts_with("POST /v1/messages"), "{raw}");
+        assert!(raw.contains("x-api-key: sk-ant") || raw.contains("X-Api-Key: sk-ant"), "{raw}");
+        assert!(raw.contains("anthropic-version: 2023-06-01"), "{raw}");
+        let compact: String = raw.split_whitespace().collect();
+        assert!(compact.contains("\"max_tokens\":4096"), "{raw}");
+        assert!(compact.contains("\"system\":"), "{raw}");
+    }
+
+
 }

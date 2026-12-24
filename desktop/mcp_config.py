@@ -263,7 +263,7 @@ PRESETS = {
         "name": "images",
         "server": images_spec(),
         "title": "Image search",
-        "text": "Finds pictures on Wikimedia Commons. No account needed.",
+        "text": "Finds pictures on Wikimedia Commons and on any web page. No account needed.",
     },
 }
 
