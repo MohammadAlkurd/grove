@@ -43,6 +43,19 @@ def latex_call(doc, title="Notes", raw=True):
                        "arguments": {"title": title, "source": doc}, "reason": "make the pdf"})
 
 
+# the exact paste shape from the user's transcript: gemma-style native wrapper,
+# wrong argument key (schema wants "source"), unquoted key, multi-line quoted
+# string with verbatim backslashes (\\[ \\] \\ forms included)
+NATIVE_PASTE = ('<|tool_call>call:latex.create_pdf{code: "\\documentclass{article}\n'
+                '\\usepackage{amsmath}\n'
+                '\\begin{document}\n'
+                'Multiplexer summary: a mux selects one of $2^n$ inputs.\n'
+                '\\[ y = \\sum_i s_i x_i \\]\n'
+                'Rows in truth tables end with \\\\\\n'
+                '\\end{document}\n'
+                '"}<tool_call|>')
+
+
 class LoopFilesTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -90,8 +103,8 @@ class LoopFilesTest(unittest.TestCase):
         return {"api": "openai", "port": server.server_port}
 
     def send(self, server, question="make a pdf of the fraction notes", mcp=True, consent=False, mode="normal"):
-        if consent:
-            self.bridge.setCourseEnabled(0, True, self.provider(server), "demo")
+        # course memory defaults ON: tests that don't opt in opt out explicitly
+        self.bridge.setCourseEnabled(0, bool(consent), self.provider(server), "demo")
         self.terminal.clear()
         self.bridge.send({"provider": self.provider(server), "model": "demo", "mode": mode,
                           "context": "{}", "files": [], "mcp": mcp,
@@ -300,6 +313,50 @@ class LoopFilesTest(unittest.TestCase):
         self.assertIn("Your reply was cut off; make it shorter", notes, notes)
         self.assertEqual(state["step_posts"], 2, "one redispatch only, then ready")
 
+    def test_final_context_lists_available_tools(self):
+        """The final answer must know which tools exist even when the step
+        loop never calls one — otherwise it denies abilities it has."""
+        written = []
+        server = make_loop_server(written, steps=[READY])
+        self.addCleanup(server.shutdown)
+        self.send(server, question="make me a PDF summary of multiplexers")
+        self.assertEqual(self.wait_terminal(), "finished")
+        final_context = self.context_of(self.tutor_posts(written)[0])
+        tools = final_context.get("externalTools") or []
+        self.assertTrue(tools, "connected tools must reach the final answer context")
+        names = [t["name"] for t in tools]
+        self.assertIn("latex.create_pdf", names)
+        for tool in tools:
+            self.assertTrue(tool.get("purpose"), "every tool carries a one-line purpose")
+            self.assertNotIn("input_schema", tool, "schemas never reach the final context")
+        system = next(m["content"] for m in self.tutor_posts(written)[0]["messages"]
+                      if m["role"] == "system")
+        self.assertIn("never say you cannot do what one of them covers", system)
+
+    def test_garbage_step_reply_retried_once(self):
+        """One malformed step reply gets a corrective note and a second chance
+        instead of killing the turn outright."""
+        written = []
+        server = make_loop_server(written, steps=["this is not json at all", READY])
+        self.addCleanup(server.shutdown)
+        self.send(server)
+        self.assertEqual(self.wait_terminal(), "finished")
+        steps = self.step_posts(written)
+        self.assertEqual(len(steps), 2, "one corrective redispatch, then ready")
+        notes = self.context_of(steps[1]).get("steps") or []
+        self.assertIn("not a valid step", json.dumps(notes), notes)
+        chat = self.bridge._course.chat(0)
+        self.assertEqual(chat.route_error, "", "a recovered reply must not surface as an error")
+
+    def test_repeated_garbage_step_replies_end_the_loop(self):
+        written = []
+        server = make_loop_server(written, steps=["garbage one", "garbage two"])
+        self.addCleanup(server.shutdown)
+        self.send(server)
+        self.assertEqual(self.wait_terminal(), "finished")
+        steps = self.step_posts(written)
+        self.assertEqual(len(steps), 2, "the retry is bounded: two posts, no third")
+
     def test_unavailable_reaches_final_prompt_with_zero_opens(self):
         """Web request with only course memory: the scripted unavailable reply
         opens nothing and the final answer context carries unavailableRequest."""
@@ -379,3 +436,138 @@ class LoopFilesTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NativeToolCallTest(LoopFilesTest):
+    """Native tool-call forms the small local models actually emit must be
+    converted, validated and executed through the normal approval path —
+    or, when unconvertible, corrected without ever reaching the user."""
+
+    def collect_deltas(self):
+        pieces = []
+        self.bridge.delta.connect(lambda text: pieces.append(text))
+        return pieces
+
+    def test_native_wrapper_paste_recovered_through_schema_feedback(self):
+        """The exact user paste converts to a normal call — but it has no
+        title, so validation rejects it with the exact schema feedback; the
+        model's corrected retry then reaches approval. Conversion (tool
+        resolved, 'code' remapped to 'source') is what makes the recovery
+        possible instead of a dead unparsed reply."""
+        written = []
+        server = make_loop_server(written, steps=[NATIVE_PASTE, latex_call(GOOD_DOC), READY])
+        self.addCleanup(server.shutdown)
+        self.send(server)
+        # the first converted call is validated and rejected: missing title
+        self.wait_for(lambda: len(self.step_posts(written)) >= 2 or None, "second step")
+        notes = " ".join(self.context_of(self.step_posts(written)[1]).get("steps") or [])
+        self.assertIn("External call rejected", notes)
+        self.assertIn("title", notes)
+        review = self.wait_for(lambda: self.bridge.mcpReview() or None, "review")
+        self.assertEqual(review["tool"], "latex.create_pdf")
+        self.bridge.decideMcp("skip")
+        self.assertEqual(self.wait_terminal(), "finished")
+
+    def test_native_wrapper_with_title_dispatches_call(self):
+        """The same native shape with the title present validates immediately:
+        approval shows the source verbatim — backslashes intact."""
+        paste = NATIVE_PASTE.replace("call:latex.create_pdf{code:",
+                                     'call:latex.create_pdf{title: "Mux notes", code:')
+        written = []
+        server = make_loop_server(written, steps=[paste, READY])
+        self.addCleanup(server.shutdown)
+        self.send(server)
+        review = self.wait_for(lambda: self.bridge.mcpReview() or None, "review")
+        self.assertEqual(review["tool"], "latex.create_pdf")
+        long_args = review.get("longArguments") or []
+        self.assertTrue(any(a["name"] == "source" for a in long_args), review.keys())
+        source_text = next(a["text"] for a in long_args if a["name"] == "source")
+        self.assertIn("\\documentclass{article}", source_text)
+        self.assertIn("\\[ y = \\sum_i s_i x_i \\]", source_text)
+        self.assertIn("\\\\", source_text)  # verbatim, never re-escaped or eaten
+        self.bridge.decideMcp("skip")
+        self.assertEqual(self.wait_terminal(), "finished")
+
+    def test_native_unprefixed_name_resolves(self):
+        paste = '<|tool_call>call:create_pdf{title: "T", code: "abc"}<tool_call|>'
+        written = []
+        server = make_loop_server(written, steps=[paste, READY])
+        self.addCleanup(server.shutdown)
+        self.send(server)
+        review = self.wait_for(lambda: self.bridge.mcpReview() or None, "review")
+        self.assertEqual(review["tool"], "latex.create_pdf")
+        self.bridge.decideMcp("skip")
+        self.assertEqual(self.wait_terminal(), "finished")
+
+    def test_native_json_wrapper_shape(self):
+        paste = ('<tool_call>{"name": "latex.create_pdf", "arguments": '
+                 '{"title": "T", "source": "abc"}}</tool_call>')
+        written = []
+        server = make_loop_server(written, steps=[paste, READY])
+        self.addCleanup(server.shutdown)
+        self.send(server)
+        review = self.wait_for(lambda: self.bridge.mcpReview() or None, "review")
+        self.assertEqual(review["tool"], "latex.create_pdf")
+        self.bridge.decideMcp("skip")
+        self.assertEqual(self.wait_terminal(), "finished")
+
+    def test_bare_json_name_arguments_shape(self):
+        paste = json.dumps({"name": "create_pdf", "arguments": {"title": "T", "code": "abc"}})
+        written = []
+        server = make_loop_server(written, steps=[paste, READY])
+        self.addCleanup(server.shutdown)
+        self.send(server)
+        review = self.wait_for(lambda: self.bridge.mcpReview() or None, "review")
+        self.assertEqual(review["tool"], "latex.create_pdf")
+        self.bridge.decideMcp("skip")
+        self.assertEqual(self.wait_terminal(), "finished")
+
+    def test_unconvertible_native_reply_gets_format_note_never_approval(self):
+        """Native wrapper junk that cannot be converted is a malformed step:
+        one retry carrying the exact format instruction, never an approval —
+        and the raw model syntax never becomes a user-visible reply."""
+        junk = '<|tool_call>total garbage with no valid call form at all'
+        written = []
+        server = make_loop_server(written, steps=[junk, READY])
+        self.addCleanup(server.shutdown)
+        pieces = self.collect_deltas()
+        self.send(server)
+        self.assertEqual(self.wait_terminal(timeout=30), "finished")
+        steps = self.step_posts(written)
+        self.assertGreaterEqual(len(steps), 2, "a corrective redispatch must happen")
+        notes = self.context_of(steps[1]).get("steps") or []
+        joined = " ".join(notes)
+        self.assertIn("Use the JSON action format shown in the instructions", joined)
+        self.assertIn('"action":"call"', joined)
+        self.assertFalse(self.bridge.mcpReview())
+        visible = "".join(pieces)
+        self.assertNotIn("<|tool_call", visible)
+        self.assertNotIn("garbage", visible)
+
+    def test_final_answer_native_wrapper_is_stripped(self):
+        """A native wrapper inside the tutor's final answer never reaches the
+        bubble: the surrounding text streams, the wrapper is dropped."""
+        answer = 'Here is the summary.<|tool_call>call:latex.create_pdf{code: "x"}<tool_call|>'
+        written = []
+        server = make_loop_server(written, steps=[READY], answer=answer)
+        self.addCleanup(server.shutdown)
+        pieces = self.collect_deltas()
+        self.send(server)
+        self.assertEqual(self.wait_terminal(), "finished")
+        visible = "".join(pieces)
+        self.assertIn("Here is the summary.", visible)
+        self.assertNotIn("<|tool_call", visible)
+        self.assertNotIn("call:latex", visible)
+
+    def test_final_answer_all_wrapper_shows_no_raw_syntax(self):
+        answer = '<|tool_call>call:latex.create_pdf{code: "x"}<tool_call|>'
+        written = []
+        server = make_loop_server(written, steps=[READY], answer=answer)
+        self.addCleanup(server.shutdown)
+        pieces = self.collect_deltas()
+        self.send(server)
+        self.assertEqual(self.wait_terminal(), "finished")
+        visible = "".join(pieces)
+        self.assertNotIn("<|tool_call", visible)
+        self.assertNotIn("call:", visible)
+        self.assertNotIn("documentclass", visible)

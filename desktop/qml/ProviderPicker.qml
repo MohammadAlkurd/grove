@@ -15,8 +15,6 @@ Column {
     property var entries: []
     property bool keyConnected: false
     property int credentialsVersion: 0
-    readonly property bool canResume: store.resumeCase > 0 && store.runKey === store.checkKey
-    signal revealChecks()
     spacing: 10
 
 
@@ -99,7 +97,8 @@ Column {
             if (id !== picker.requestId) return
             picker.requestId = -1
             picker.entries = items
-            picker.problem = error ? "Cannot list models. Check the server and port. " + error
+            picker.problem = error ? (item.api === "ollama" ? "Start Ollama, then refresh."
+                                    : "Cannot list models. Check the server and port. ") + (item.api === "ollama" ? "" : error)
                                     : items.length ? "" : "This server has no models."
         }
         function onCredentialsChanged(cloud, safeError) {
@@ -130,111 +129,6 @@ Column {
         placeholderTextColor: app.muted
         background: Rectangle { color: app.inset; border.color: parent.activeFocus ? app.green : app.line; radius: 9 }
     }
-    Column {
-        width: parent.width; spacing: 6
-        Txt { text: "Prompt checks"; weight: Font.DemiBold; size: 15 }
-        Txt {
-            objectName: "promptCheckStatus"
-            width: parent.width; elide: Text.ElideRight; textFormat: Text.PlainText
-            text: store.checkStatus; visible: text.length > 0
-            color: store.checksRunning ? app.green : app.muted; size: 13
-        }
-        Txt {
-            width: parent.width; elide: Text.ElideRight
-            text: store.model + "  ·  " + store.provider.name + "  ·  Effort: " + store.label(store.effort)
-            color: app.muted; size: 13
-        }
-        Note { text: "Six synthetic requests only; no chat, personal data or memory store." }
-        Row {
-            spacing: 8
-            Btn {
-                objectName: "resumePromptChecks"
-                text: "Resume from case " + store.resumeCase
-                visible: picker.canResume
-                enabled: app.pendingChat === -1 && !store.checksRunning && store.ready
-                implicitHeight: 32; size: 13; ink: app.green
-                onClicked: {
-                    store.checkStatus = "Running..."
-                    store.checksRunning = true
-                    picker.revealChecks()
-                    localChat.resumeChecks(store.provider, store.model, store.effort)
-                }
-            }
-            Btn {
-                objectName: "runPromptChecks"
-                text: store.checksRunning ? (store.checkStatus || "Running...") : picker.canResume ? "Start over" : "Run 6 prompt checks"
-                symbol: "check-check"; fill: app.green; ink: app.accentText; over: app.pressedGreen
-                implicitHeight: 32; size: 13
-                enabled: app.pendingChat === -1 && !store.checksRunning && store.ready
-                onClicked: {
-                    store.checkReport = ""
-                    store.checkStatus = "Running..."
-                    store.checksRunning = true
-                    picker.revealChecks()
-                    store.runKey = store.checkKey
-                    localChat.startChecks(store.provider, store.model, store.effort)
-                }
-            }
-            Btn {
-                objectName: "copyPromptChecks"
-                text: "Copy results"; visible: store.checkReport.length > 0; ink: app.green
-                implicitHeight: 32; size: 13
-                onClicked: {
-                    checkOutput.selectAll()
-                    checkOutput.copy()
-                    checkOutput.deselect()
-                    app.toast("Prompt check results copied")
-                }
-            }
-            Btn {
-                objectName: "stopPromptChecks"
-                text: "Stop"; visible: store.checksRunning; ink: app.sine
-                implicitHeight: 32; size: 13
-                onClicked: localChat.stopChecks()
-            }
-        }
-        ScrollView {
-            id: checksScroll
-            objectName: "promptCheckScroll"
-            width: parent.width; height: 190; clip: true
-            visible: store.checksRunning || store.checkReport.length > 0
-            TextArea {
-                id: checkOutput
-                objectName: "promptCheckOutput"
-                width: checksScroll.availableWidth
-                text: store.checkReport
-                readOnly: true; selectByMouse: true
-                wrapMode: TextEdit.Wrap; textFormat: TextEdit.PlainText
-                color: app.ink; font.family: app.sans; font.pixelSize: 13
-                background: Rectangle { color: app.inset; border.color: app.line; radius: 9 }
-            }
-        }
-    }
-    Rectangle { width: parent.width; height: 1; color: app.line }
-
-    Note { text: "Local servers run separately; Grove never starts or stops them. Cloud keys are optional and manual." }
-    Btn {
-        width: parent.width; height: 40; start: true
-        text: "Use the chat model for memory"; symbol: "layers-3"; trailing: store.prefs.shared ? "check" : ""
-        fill: store.prefs.shared ? app.mint : app.hover; ink: app.green
-        onClicked: {
-            store.prefs.shared = !store.prefs.shared
-            picker.editingMemory = !store.prefs.shared
-            picker.browse(picker.selection.index)
-        }
-    }
-    Row {
-        spacing: 5; visible: !store.prefs.shared
-        Btn {
-            text: "Chat"; fill: !picker.editingMemory ? app.mint : "transparent"
-            onClicked: { picker.editingMemory = false; picker.browse(picker.selection.index) }
-        }
-        Btn {
-            text: "Memory agent"; fill: picker.editingMemory ? app.mint : "transparent"
-            onClicked: { picker.editingMemory = true; picker.browse(picker.selection.index) }
-        }
-    }
-    Note { visible: picker.editingMemory; text: "The memory selection is used only for memory-chat proposals; nothing is saved without Apply." }
     RowLayout {
         width: parent.width
         Txt { Layout.fillWidth: true; text: "Provider"; weight: Font.DemiBold; size: 15 }
@@ -342,12 +236,11 @@ Column {
             inputMethodHints: Qt.ImhSensitiveData | Qt.ImhNoPredictiveText
             onAccepted: picker.connectKey()
         }
-        CheckBox {
+        Check {
             id: remember
             objectName: "saveProvider"
             checked: true
             text: "Save on this device"
-            font.family: app.sans; font.pixelSize: 13
         }
         Note {
             visible: remember.checked && typeof localChat !== "undefined" && localChat.vaultUsesFileBackend()
@@ -415,4 +308,27 @@ Column {
             }
         }
     }
+    Check {
+        objectName: "shareChatModel"
+        text: "Use the chat model for memory"
+        checked: store.prefs.shared
+        onClicked: {
+            store.prefs.shared = checked
+            picker.editingMemory = !store.prefs.shared
+            picker.browse(picker.selection.index)
+        }
+    }
+    Row {
+        spacing: 5; visible: !store.prefs.shared
+        Btn {
+            text: "Chat"; fill: !picker.editingMemory ? app.mint : "transparent"
+            onClicked: { picker.editingMemory = false; picker.browse(picker.selection.index) }
+        }
+        Btn {
+            text: "Memory agent"; fill: picker.editingMemory ? app.mint : "transparent"
+            onClicked: { picker.editingMemory = true; picker.browse(picker.selection.index) }
+        }
+    }
+    Note { visible: picker.editingMemory; text: "The memory selection is used only for memory-chat proposals; nothing is saved without Apply." }
+    Rectangle { width: parent.width; height: 1; color: app.line }
 }

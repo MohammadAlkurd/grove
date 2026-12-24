@@ -221,31 +221,38 @@ Column {
     }
 
     Row {
+        id: controlsRow
         spacing: 6
         width: parent.width
+        height: 30
         Btn {
             objectName: "graphBack"; size: 12; text: "Back"; symbol: "arrow-left"
+            anchors.verticalCenter: parent.verticalCenter
             enabled: graph.backStack.length > 0
             onClicked: graph.goBack()
         }
         Btn {
             objectName: "graphRootBtn"; size: 12; text: "Root"
+            anchors.verticalCenter: parent.verticalCenter
             enabled: graph.selected !== "root"
             onClicked: graph.goRoot()
         }
         Btn {
             objectName: "graphToggleFull"; size: 12; symbol: graph.full ? "focus" : "expand"; iconSize: 14; gap: 5
+            anchors.verticalCenter: parent.verticalCenter
             text: graph.full ? "Focus" : "Full graph"
             onClicked: graph.full = !graph.full
         }
         Btn {
             objectName: "graphZoomIn"; size: 12; symbol: "zoom-in"; iconSize: 15
+            anchors.verticalCenter: parent.verticalCenter
             visible: graph.full
             tip: "Zoom in"
             onClicked: graph.zoom = Math.min(2.5, graph.zoom * 1.25)
         }
         Btn {
             objectName: "graphZoomOut"; size: 12; symbol: "zoom-out"; iconSize: 15
+            anchors.verticalCenter: parent.verticalCenter
             visible: graph.full
             tip: "Zoom out"
             onClicked: graph.zoom = Math.max(0.4, graph.zoom / 1.25)
@@ -256,7 +263,8 @@ Column {
             onClicked: { graph.zoom = 1.0; graph.panOffset = Qt.point(0, 0) }
         }
         Txt {
-            height: 30; elide: Text.ElideRight; textFormat: Text.PlainText
+            anchors.verticalCenter: parent.verticalCenter
+            elide: Text.ElideRight; textFormat: Text.PlainText
             width: Math.min(parent.width - 330, implicitWidth)
             text: (graph.nodeById[graph.selected] || {title: ""}).title
             weight: Font.DemiBold; size: 13
@@ -266,7 +274,7 @@ Column {
     Rectangle {
         objectName: "graphViewport"
         width: parent.width
-        height: graph.full ? Math.min(560, graph.viewportHeight) : Math.min(430, graph.viewportHeight)
+        height: Math.max(200, graph.viewportHeight - controlsRow.height - graph.detailsH - 24)
         radius: 12; clip: true
         color: app.dark ? "#161D1A" : "#F4F6F1"
         border.color: app.line
@@ -465,8 +473,17 @@ Column {
         }
     }
 
-    // ---- selected node details ----
+    // ---- selected node details: a panel under the canvas, at most 30% of the height ----
+    property real detailsH: Math.min(detailsPanel.implicitHeight, graph.viewportHeight * 0.3)
+    Flickable {
+        width: parent.width
+        height: graph.detailsH
+        contentHeight: detailsPanel.implicitHeight
+        clip: true
+        boundsBehavior: Flickable.StopAtBounds
+        flickableDirection: Flickable.VerticalFlick
     Column {
+        id: detailsPanel
         width: parent.width; spacing: 3
         Row {
             spacing: 7
@@ -491,5 +508,6 @@ Column {
             wrapMode: TextEdit.Wrap; textFormat: TextEdit.PlainText
             font.family: app.sans; font.pixelSize: 12; color: app.ink
         }
+    }
     }
 }

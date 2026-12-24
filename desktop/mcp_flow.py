@@ -1,3 +1,4 @@
+from PySide6.QtCore import Qt as _Qt
 """MCP machinery for one tutor turn, split into two halves the step loop drives:
 
 discover(done) — once per turn, before the first model dispatch: finds the
@@ -24,10 +25,13 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, QProcess, QSettings, QTimer, Signal
 
-from desktop.tools import Tool, ToolRegistry
+from desktop.tools import ToolError, Tool, ToolRegistry
+from desktop.qtutil import delete_later
 from desktop.tutor import _sanitize
 from desktop import mcp_config
 from desktop.mcp_client import normalize_schema
+
+
 
 TIMEOUT_MS = 90_000
 CALL_BUDGET_S = 40
@@ -80,6 +84,95 @@ def _settings():
     return QSettings(str(Path(root) / "grove" / "mcp-approvals.ini"), QSettings.IniFormat)
 
 
+
+def sanitize_image(item):
+    """Decode through QImageReader (allocation limit), drop anything that is
+    not a real still image, scale the longest side to 1280 and re-encode PNG.
+    SVG never arrives (the client filters it); animated input collapses to
+    its first frame because only frame 0 is read."""
+    import base64
+    from PySide6.QtCore import QBuffer, QByteArray, QIODevice
+    from PySide6.QtGui import QImage, QImageReader
+    try:
+        raw = base64.b64decode(item.get("data", "") or "")
+    except Exception:
+        return None
+    if not raw or raw[:1] == b"<":
+        return None
+    reader = QImageReader()
+    reader.setAllocationLimit(256)  # MB of decoded pixels, never more
+    buffer = QBuffer()
+    buffer.setData(QByteArray(raw))
+    buffer.open(QIODevice.ReadOnly)
+    reader.setDevice(buffer)
+    image = reader.read()  # first frame only
+    buffer.close()
+    if image.isNull():
+        return None
+    longest = max(image.width(), image.height())
+    if longest > 1280:
+        image = image.scaled(1280, 1280, _Qt.KeepAspectRatio, _Qt.SmoothTransformation)
+    out_buffer = QBuffer()
+    out_buffer.open(QIODevice.WriteOnly)
+    if not image.save(out_buffer, "PNG"):
+        out_buffer.close()
+        return None
+    png = bytes(out_buffer.data())
+    out_buffer.close()
+    if len(png) > 8 * 1024 * 1024:
+        return None
+    clean = {"data": base64.b64encode(png).decode(), "mime": "image/png"}
+    for key in ("title", "description"):
+        if isinstance(item.get(key), str) and item[key].strip():
+            clean[key] = item[key][:300]
+    if isinstance(item.get("credit"), dict):
+        credit = {k: str(v)[:160] for k, v in item["credit"].items()
+                  if k in ("author", "license") and isinstance(v, str) and v.strip()}
+        if credit:
+            clean["credit"] = credit
+    source = item.get("source")
+    if isinstance(source, str) and source.startswith(("http://", "https://")):
+        clean["source"] = source[:500]
+    return clean
+
+
+
+TOOL_TITLES = {
+    "create_pdf": "Create PDF",
+    "web_search_exa": "Search the web",
+    "web_fetch_exa": "Read a web page",
+    "find_images": "Find pictures",
+    "fetch_image": "Fetch a picture",
+}
+TOOL_ACTIVITIES = {
+    "create_pdf": "Created a PDF",
+    "web_search_exa": "Searched the web",
+    "web_fetch_exa": "Read a web page",
+    "find_images": "Found pictures",
+    "fetch_image": "Fetched a picture",
+}
+SERVER_TITLES = {"web": "Web search", "latex": "PDF creator", "images": "Image search"}
+
+
+def tool_title(name):
+    """Human label for one tool: known names special-cased, otherwise
+    underscores to spaces with a capital first letter."""
+    bare = str(name).partition(".")[2] or str(name)
+    if bare in TOOL_TITLES:
+        return TOOL_TITLES[bare]
+    words = bare.replace("_", " ")
+    return words[:1].upper() + words[1:] if words else bare
+
+
+def tool_activity(name):
+    bare = str(name).partition(".")[2] or str(name)
+    return TOOL_ACTIVITIES.get(bare) or "Used " + tool_title(name)
+
+
+def server_title(name):
+    return SERVER_TITLES.get(str(name), str(name))
+
+
 class McpFlow(QObject):
     """Per-turn MCP state: one discovery plus any number of bounded executions.
     Every public callback fires exactly once on the UI thread unless cancel()ed."""
@@ -111,7 +204,8 @@ class McpFlow(QObject):
 
     # ---- invocation helpers -------------------------------------------------
     def _open(self, label, summary):
-        entry = {"label": label, "running": True, "thinking": "", "summary": summary, "error": ""}
+        entry = {"label": label, "running": True, "thinking": "", "summary": summary, "error": "",
+                 "t0": time.monotonic()}
         self.invocations.append(entry)
         self.changed.emit()
         return entry
@@ -120,6 +214,7 @@ class McpFlow(QObject):
         if entry is None or not entry.get("running"):
             return
         entry["running"] = False
+        entry["ms"] = int((time.monotonic() - entry.get("t0", time.monotonic())) * 1000)
         if error:
             entry["error"] = error
             entry["summary"] = summary or "Failed"
@@ -136,7 +231,7 @@ class McpFlow(QObject):
         self._discover_done = done
         self._generation += 1
         generation = self._generation
-        entry = self._open("MCP discovery", "Checking configured MCP servers…")
+        entry = self._open("Checked tools", "Checking configured MCP servers…")
 
         def work_and_post():
             python = str(VENV_PYTHON) if VENV_PYTHON.exists() else sys.executable
@@ -298,7 +393,7 @@ class McpFlow(QObject):
         self.pending = {"tool": tool, "arguments": arguments, "reason": reason.strip()[:200],
                         "notesOpen": bool(notes_open)}
         if self._fingerprint_matches(tool) and not notes_open:
-            entry = self._open("MCP call", "Calling " + tool + "… — auto-approved as always-allowed")
+            entry = self._open(tool_activity(tool), "Calling " + tool_title(tool) + "… — auto-approved as always-allowed")
             self._call(entry=entry)
             return
         self.phase = "awaiting_approval"
@@ -323,11 +418,13 @@ class McpFlow(QObject):
                 if isinstance(detail, str) and detail.strip():
                     # the tool's own redacted explanation travels with the failure
                     # so the model can correct its input and try again
-                    raise RuntimeError(payload["error"] + " " + detail.strip()[:MAX_ERROR_DETAIL])
-                raise RuntimeError(payload["error"])
+                    raise ToolError(payload["error"] + " " + detail.strip()[:MAX_ERROR_DETAIL])
+                raise ToolError(payload["error"])
             out = {"text": payload.get("text", "")}
             if isinstance(payload.get("files"), list) and payload["files"]:
                 out["files"] = payload["files"]
+            if isinstance(payload.get("images"), list) and payload["images"]:
+                out["images"] = payload["images"]
             return out
         return execute
 
@@ -339,7 +436,7 @@ class McpFlow(QObject):
         self.pending = None
         self._exec_frozen = frozen
         if entry is None:
-            entry = self._open("MCP call", "Calling " + frozen["tool"] + "…")
+            entry = self._open(tool_activity(frozen["tool"]), "Calling " + tool_title(frozen["tool"]) + "…")
         generation = self._generation
 
         def work_and_post():
@@ -357,8 +454,8 @@ class McpFlow(QObject):
         if payload["generation"] != self._generation or self._exec_done is None:
             return
         if not payload["ok"]:
-            self._close(entry, "Call failed", str(payload["result"])[:200])
-            self._exec_finish(None, str(payload["result"])[:200])
+            self._close(entry, "Call failed", str(payload["result"])[:300])
+            self._exec_finish(None, str(payload["result"])[:1200])
             return
         result = payload["result"] or {}
         files = result.get("files") if isinstance(result.get("files"), list) else []
@@ -382,7 +479,19 @@ class McpFlow(QObject):
                     for f in files[:2]]
             self._exec_finish_files(records, kept)
             return
+        images = []
+        for item in (result.get("images") or [])[:4]:
+            clean = sanitize_image(item)
+            if clean:
+                images.append(clean)
+        frozen["images"] = images
         text = str(result.get("text", ""))[:MAX_RESULT_FOR_SUMMARY]
+        if images and not text.strip():
+            # image-only results need no condensing model pass
+            titles = [img.get("title", "")[:40] for img in images if img.get("title")]
+            self._close(entry, frozen["tool"] + " fetched " + str(len(images)) + " image(s)")
+            self._exec_finish(None, "", images=images)
+            return
         self._close(entry, frozen["tool"] + " returned %d chars" % len(text))
         self._summarize(frozen, text)
 
@@ -402,7 +511,7 @@ class McpFlow(QObject):
         }
         if self.turn.get("think") is not None:
             wire["think"] = self.turn["think"]
-        entry = self._open("MCP summary", "Condensing result into evidence…")
+        entry = self._open("Read results", "Condensing result into evidence…")
         self._run_model(wire, entry, lambda e, reply, error: self._summary_ready(e, reply, error, frozen, text))
 
     def _summary_ready(self, entry, reply, error, frozen, text):
@@ -448,13 +557,16 @@ class McpFlow(QObject):
         self._close(entry, "Kept: " + title)
         self._exec_finish(record, "")
 
-    def _exec_finish(self, record, error, declined=""):
+    def _exec_finish(self, record, error, declined="", images=None):
         done, self._exec_done = self._exec_done, None
         self.phase = ""
         self.changed.emit()
         if done is not None:
+            if images is None:
+                images = (self._exec_frozen or {}).get("images") or []
             done({"record": record, "error": error, "declined": declined,
-                  "tool": (self._exec_frozen or {}).get("tool", "")})
+                  "tool": (self._exec_frozen or {}).get("tool", ""),
+                  "images": images})
 
     def _exec_finish_files(self, records, files):
         done, self._exec_done = self._exec_done, None
@@ -495,7 +607,7 @@ class McpFlow(QObject):
         def complete():
             drain()
             if generation != self._generation or self._process is not process:
-                process.deleteLater()
+                delete_later(process)
                 return
             self._process = None
             self._timer.stop()
@@ -503,7 +615,7 @@ class McpFlow(QObject):
             failed_start = process.error() == QProcess.FailedToStart
             exit_code = process.exitCode()
             stderr = bytes(process.readAllStandardError()).decode(errors="replace")
-            process.deleteLater()
+            delete_later(process)
             if failed_start or exit_code != 0 or not events or not events[-1].get("done"):
                 cloud = bool((self.turn.get("provider") or {}).get("cloud"))
                 ready(entry, "", _sanitize(stderr or "worker failed", cloud))

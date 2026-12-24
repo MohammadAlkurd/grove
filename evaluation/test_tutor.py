@@ -13,6 +13,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+try:
+    from evaluation.isotest import isolate_env
+except ImportError:
+    from isotest import isolate_env
+
 from desktop.memory import PinnedMemory
 from desktop.tutor import course_ops_allowed
 
@@ -121,6 +126,9 @@ def make_thinking_server(script, written, thinkings):
 
 
 class TutorRouteTest(unittest.TestCase):
+    def setUp(self):
+        isolate_env(self)
+
     @classmethod
     def setUpClass(cls):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -502,7 +510,8 @@ class TutorRouteTest(unittest.TestCase):
             self.addCleanup(bridge.close)
             self.seed_mica(memory)
             provider = self.provider(server)
-            # never enabled: zero provider traffic, zero records
+            # explicitly off (the default is on): zero provider traffic, zero records
+            bridge.setCourseEnabled(0, False, provider, "demo")
             turn = self.send_turn(bridge, 0, provider, "demo", "report on MICA-17 readings")
             self.assertEqual(written, [])
             self.assertNotIn("session", json.loads(turn["context"] or "{}") or {})
@@ -688,7 +697,8 @@ class TutorRouteTest(unittest.TestCase):
             self.enable_course(bridge, 0, provider, "demo")
             for question in ("teach me node analysis", "how do nodes analysis work", "explain nodal analysis"):
                 turn = self.send_turn(bridge, 0, provider, "demo", question)
-                records = {r["id"] for r in (json.loads(turn["context"]).get("session") or {}).get("records") or []}
+                session = (json.loads(turn["context"]).get("session") or {})
+                records = {r["id"] for r in session.get("records") or []}
                 self.assertIn(nodal, records, question)
             # topicMatches reach the router with ids/titles of opened matches
             first_wire = json.dumps(written[0]["messages"])
@@ -761,17 +771,17 @@ class TutorRouteTest(unittest.TestCase):
             while time.time() < deadline:
                 QTest.qWait(40)
                 entries = bridge.turnInvocations()
-                if any(e["label"] == "Tutor answer" and not e["running"] for e in entries):
+                if any(e["label"] == "Answer" and not e["running"] for e in entries):
                     break
             entries = bridge.turnInvocations()
             labels = [entry["label"] for entry in entries]
             # deterministic match is a factual entry, the tutor answer its own
             # separate invocation, ordered after the lookup activity
-            self.assertIn("Tutor answer", labels)
-            local = [entry for entry in entries if entry["label"] == "Local match"]
+            self.assertIn("Answer", labels)
+            local = [entry for entry in entries if entry["label"] == "Found in notes"]
             self.assertTrue(local)
             self.assertIn("Deterministic lookup opened:", local[0]["summary"])
-            self.assertLess(labels.index("Local match"), labels.index("Tutor answer"))
+            self.assertLess(labels.index("Found in notes"), labels.index("Answer"))
             # nothing fabricated: no entry claims model thinking that never happened
             for entry in entries:
                 self.assertFalse(entry["running"])
@@ -789,7 +799,7 @@ class TutorRouteTest(unittest.TestCase):
             while time.time() < deadline and "turn" not in captured:
                 QTest.qWait(40)
             labels2 = [entry["label"] for entry in bridge.turnInvocations()]
-            self.assertNotIn("Local match", labels2)
+            self.assertNotIn("Found in notes", labels2)
 
     def test_live_thinking_arrives_before_finish(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -1,6 +1,15 @@
 """Offscreen smoke for the PRODUCTION staged organizer workflow and the course
 memory opt-in strip — complementing check_providers, which pins the legacy
 organizer baseline. Disposable mock server, temporary memory, no real providers."""
+# GROVE_HARNESS_ISOLATION: never touch the real ~/.config/grove or ~/Documents
+import os as _os, tempfile as _tf, pathlib as _pl
+_iso = _pl.Path(_tf.mkdtemp(prefix="grove-harness-"))
+_os.environ["XDG_CONFIG_HOME"] = str(_iso / "config")
+_os.environ["XDG_DATA_HOME"] = str(_iso / "data")
+_os.environ["HOME"] = str(_iso / "home")
+(_iso / "config" / "grove").mkdir(parents=True, exist_ok=True)
+(_iso / "home" / "Documents").mkdir(parents=True, exist_ok=True)
+
 import json
 import sys
 import tempfile
@@ -124,27 +133,45 @@ def main():
         control("Save and list models").click()
         control("model-demo/plain").click()
 
-        # --- course memory: default off means no preflight at all ---
+        # the send gate refuses while the readiness probe is still running
+        wait_for(lambda: window.property("modelsReadyProbe"), "model ready")
+
+        # --- course memory is ON by default: the first question already routes ---
         editor = control("composer")
         editor.setProperty("text", "first question")
         editor.forceActiveFocus()
         QTest.keyClick(window, Qt.Key_Return)
         wait_for(lambda: window.property("pendingChat") == -1, "first answer")
-        assert not any("tutoring session before the tutor answers" in json.dumps(r) for r in server.requests), \
-            "route ran while course memory was off"
-        assert not find(window.contentItem(), "coursePanelToggle"), "strip visible while off"
+        assert any("tutoring session before the tutor answers" in json.dumps(r) for r in server.requests), \
+            "no preflight with course memory on by default"
+        control("coursePanelToggle")  # strip visible while on
 
-        # --- opt in via the composer toggle: preflight runs, strip appears ---
+        # --- explicit opt-out: no preflight, no strip ---
         control("courseToggle").click()
         QApplication.processEvents()
-        assert bridge.courseState(window.property("current")).get("enabled") is True or \
-            bridge.courseState(window.property("current")).get("enabled") == True, "toggle did not enable"
+        assert bridge.courseState(window.property("current")).get("enabled") in (False, 0), "toggle did not disable"
+        routed_before = len([r for r in server.requests if "tutoring session before the tutor answers" in json.dumps(r)])
+        editor = control("composer")
+        editor.setProperty("text", "off question")
+        editor.forceActiveFocus()
+        QTest.keyClick(window, Qt.Key_Return)
+        wait_for(lambda: window.property("pendingChat") == -1, "off answer")
+        assert len([r for r in server.requests if "tutoring session before the tutor answers" in json.dumps(r)]) == routed_before, \
+            "route ran while course memory was off"
+        QTest.qWait(400)
+        QApplication.processEvents()
+        assert not find(window.contentItem(), "coursePanelToggle"), "strip visible while off"
+
+        # --- opt back in via the composer toggle: preflight resumes, strip appears ---
+        control("courseToggle").click()
+        QApplication.processEvents()
+        assert bridge.courseState(window.property("current")).get("enabled") in (True, 1), "toggle did not enable"
         editor = control("composer")
         editor.setProperty("text", "second question")
         editor.forceActiveFocus()
         QTest.keyClick(window, Qt.Key_Return)
         wait_for(lambda: window.property("pendingChat") == -1, "second answer")
-        assert any("tutoring session before the tutor answers" in json.dumps(r) for r in server.requests), \
+        assert len([r for r in server.requests if "tutoring session before the tutor answers" in json.dumps(r)]) > routed_before, \
             "no tutorroute preflight after opt-in"
         strip_toggle = control("coursePanelToggle")
         assert "record" in (strip_toggle.property("text") or ""), "strip missing record count"
@@ -172,6 +199,12 @@ def main():
         QApplication.processEvents()
 
         # --- per-invocation expandable activity on the completed answer ---
+        # finished steps fold into one summary row: expand it first
+        group = find(window.contentItem(), "invocationGroupToggle")
+        if group:
+            group.click()
+            QApplication.processEvents()
+            QTest.qWait(150)
         toggles = []
         def collect_toggles(item, out):
             if item.isVisible() and item.objectName() == "invocationToggle":
@@ -180,7 +213,7 @@ def main():
                 collect_toggles(child, out)
         collect_toggles(window.contentItem(), toggles)
         labels = [t.property("text") or "" for t in toggles]
-        assert any("Lookup" in text or "Tutor answer" in text or "Local match" in text or "Cache" in text
+        assert any("Lookup" in text or "Answer" in text or "Found in notes" in text or "Reused notes" in text
                    for text in labels), ("no invocation entries on the answer", labels)
         # expanding an entry reveals its factual detail line
         before = len([t for t in toggles if t.isVisible()])
@@ -196,14 +229,17 @@ def main():
         QTest.qWait(200)
         narrow_toggle = control("courseToggle")
         assert narrow_toggle.isVisible(), "course toggle hidden at narrow width"
-        assert (narrow_toggle.property("text") or "") in ("On", "Off"),             ("narrow toggle not explicit", narrow_toggle.property("text"))
+        # narrow hides the label; the tooltip then names the toggle plus its state
+        assert (narrow_toggle.property("text") or "") == "",             ("narrow toggle should hide the label", narrow_toggle.property("text"))
+        narrow_tip = narrow_toggle.property("tip") or ""
+        assert "Course memory" in narrow_tip and ("on" in narrow_tip or "off" in narrow_tip),             ("narrow tooltip not explicit", narrow_tip)
         send_button = control("sendButton")
         assert send_button.isVisible(), "send button hidden at narrow width"
         window.setWidth(900)
         QApplication.processEvents()
         QTest.qWait(200)
         wide_text = control("courseToggle").property("text") or ""
-        assert wide_text.startswith("Course memory: "), ("wide toggle not explicit", wide_text)
+        assert wide_text == "Course memory", ("wide toggle label", wide_text)
         window.setWidth(original_width)
 
         # --- production staged organizer through the real memory chat UI ---

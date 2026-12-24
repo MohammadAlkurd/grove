@@ -203,6 +203,10 @@ class McpTest(unittest.TestCase):
         raise AssertionError("timed out: " + label)
 
     def send_question(self, bridge, server, question="what are the amber readings?", model="demo"):
+        # course memory defaults ON now: tests opt out unless they opted in
+        # explicitly (enable_course) before calling this
+        if not bridge._course.chat(0).consent_key:
+            bridge.setCourseEnabled(0, False, self.provider(server), model)
         bridge.send({"provider": self.provider(server), "model": model, "mode": "normal",
                      "context": "{}", "files": [], "mcp": True,
                      "messages": [{"role": "user", "content": question}], "chatIndex": 0})
@@ -291,8 +295,9 @@ class McpTest(unittest.TestCase):
         self.assertEqual(memory.history(), [])
         # invocation trail shows the discovery, the approved call and the summary
         labels = [e["label"] for e in bridge.turnInvocations()]
-        for expected in ("MCP discovery", "MCP call", "MCP summary", "Tutor answer"):
+        for expected in ("Checked tools", "Read results", "Answer"):
             self.assertIn(expected, labels)
+        self.assertTrue(any(l.startswith("Used ") for l in labels))
         self.assertTrue(any(l.startswith("Step") for l in labels))
 
     def test_invented_url_rejected(self):
@@ -451,7 +456,7 @@ class McpTest(unittest.TestCase):
         context = self.context_of(body)
         self.assertNotIn("externalRecords", context)
         self.assertIn("malformed", context.get("mcpUnavailable", "").lower())
-        summaries = [e for e in bridge.turnInvocations() if e["label"] == "MCP summary"]
+        summaries = [e for e in bridge.turnInvocations() if e["label"] == "Read results"]
         self.assertTrue(summaries and summaries[-1].get("error"), "malformed summary not a visible failure")
 
     def test_neither_source_when_model_answers_immediately(self):
@@ -555,8 +560,9 @@ class McpTest(unittest.TestCase):
         self.assertGreaterEqual(kinds.count("step"), 2)
         # invocations are chronological, no duplicated dispatch labels
         labels = [e["label"] for e in bridge.turnInvocations()]
-        self.assertLess(labels.index("MCP call"), labels.index("MCP summary"))
-        self.assertLess(labels.index("MCP summary"), labels.index("Tutor answer"))
+        used = next(l for l in labels if l.startswith("Used "))
+        self.assertLess(labels.index(used), labels.index("Read results"))
+        self.assertLess(labels.index("Read results"), labels.index("Answer"))
         self.assertEqual(len(labels), len(set(labels)),
                          "no invocation label may appear twice in one turn: %r" % (labels,))
 

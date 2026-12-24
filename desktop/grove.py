@@ -2,6 +2,8 @@ import base64
 import json
 import re
 import sys
+import threading
+import time
 from itertools import count
 from pathlib import Path
 
@@ -13,10 +15,14 @@ from PySide6.QtWidgets import QApplication
 from evaluation.check_modes import CASES, make_turn
 
 from desktop.memory import PinnedMemory
+from desktop.qtutil import delete_later, _safe_emit
 from desktop.tutor import _sanitize as _sanitize_error
+from desktop.tutor import NativeCallStripper
 from desktop.mcp_flow import McpFlow, mcp_configured
 from desktop import mcp_config
 from desktop.vault import Vault, VaultError
+
+
 
 DESKTOP = Path(__file__).resolve().parent
 ROOT = DESKTOP.parent
@@ -41,6 +47,17 @@ def read_image(path):
     if image.isNull():
         raise ValueError("Could not read the selected image.")
     return encode_png(image)
+
+
+def local_paths(urls):
+    """Local file paths from QUrl objects, URL strings or plain paths."""
+    paths = []
+    for url in urls:
+        qurl = url if isinstance(url, QUrl) else QUrl(str(url))
+        path = qurl.toLocalFile() if qurl.isLocalFile() else (str(url) if isinstance(url, str) else "")
+        if path:
+            paths.append(path)
+    return paths
 
 
 def add_files(message, files):
@@ -79,6 +96,11 @@ class ChatBridge(QObject):
     credentialsChanged = Signal(str, str)
     pinProposal = Signal(str, str)
     memoryChanged = Signal()
+    notice = Signal(str)  # one-line toast text for the UI
+    bookLinkDone = Signal("QVariantMap")
+    bookLinkPlanned = Signal("QVariantMap")  # description pass finished; review rows ready
+    libraryImported = Signal("QVariantMap")
+    shelfImported = Signal("QVariantMap")
     vaultTaskDone = Signal()
     vaultBusyChanged = Signal()
 
@@ -93,11 +115,15 @@ class ChatBridge(QObject):
         self._turn_records = []
         self._turn_invocations = []
         self._turn_files = []
+        from desktop.sessions import Sessions
+        self._sessions = Sessions()
+        self._sessions.write_error_callback = lambda: self.notice.emit(
+            "Couldn't save this chat. It will be lost when you close Grove.")
         self._known_file_paths = set()
         self._mcp_cache = None       # {"key": str, "at": float, "tools": list}
         self._inspect_process = None
         self._inspect_context = None
-        self._pending_secrets = {}   # paste flow: key name -> value, never shown again
+        self._pending_secrets = {}   # paste flow: (server, key name) -> value, never shown again
         self._mcp_flow = None
         self._book_plan = None
         if memory is not None:
@@ -263,7 +289,7 @@ class ChatBridge(QObject):
             self.stopChecks()
         if self.paused_checks and self.paused_checks["provider"].get("cloud") == cloud:
             self.paused_checks = None
-            self.checkResume.emit(0)
+            _safe_emit(self.checkResume, 0)
         organizer = getattr(self, "_organizer", None)
         if organizer is not None and getattr(organizer, "_session_cloud", "") == cloud:
             organizer.stop()
@@ -415,14 +441,24 @@ class ChatBridge(QObject):
             if capture:
                 capture.close()
         self._course.set_enabled(index, enabled, key)
+        # the toggle decides this chat explicitly (an off survives provider and
+        # model switches) and becomes the default for new chats
+        self._course.chat(index).explicit_off = not enabled
+        settings = self._mcp_settings()
+        settings.setValue("ui/courseOn", "1" if enabled else "0")
+        settings.sync()
 
     @Slot(int, "QVariantMap", str, result=bool)
     def courseEnabledFor(self, index, provider, model):
-        """Whether course memory is consented for THIS provider/model right now —
-        consent never carries across provider or model changes."""
+        """Whether a turn sent now would use course memory: on by default,
+        off only when the learner explicitly turned it off for this chat.
+        Consent-derived state is still keyed and reset internally at send."""
         if not self._course:
             return False
-        return self._course.enabled(index, self._provider_key(self._provider(dict(provider)), model))
+        chat = self._course.chat(index)
+        if chat.explicit_off:
+            return False
+        return self._mcp_settings().value("ui/courseOn", "1") == "1"
 
     @Slot(result="QVariantList")
     def turnInvocations(self):
@@ -451,6 +487,396 @@ class ChatBridge(QObject):
         self._turn_files.append(entry)
         self._known_file_paths.add(entry["path"])
         self.filesChanged.emit()
+
+    # ---- library -----------------------------------------------------------------
+    @Slot(result="QVariantList")
+    def libraryItems(self):
+        try:
+            from desktop import library as lib
+            return lib.list_items()
+        except OSError:
+            return []
+
+    @Slot("QVariantList", result="QVariantMap")
+    def libraryImport(self, urls):
+        """Import files chosen in the dialog or dropped onto the page. Copies
+        run off the UI thread; the result arrives as libraryImported."""
+        paths = local_paths(urls)
+
+        def work():
+            from desktop import library as lib
+            imported, errors = 0, []
+            for path in paths:
+                try:
+                    lib.import_file(path)
+                    imported += 1
+                except OSError as error:
+                    errors.append(str(error)[:120])
+            result = {"imported": imported, "errors": errors}
+            QTimer.singleShot(0, self, lambda: self.libraryImported.emit(result))
+
+        threading.Thread(target=work, daemon=True).start()
+        return {"busy": True}
+
+    @Slot("QVariantList", result="QVariantMap")
+    def shelfImport(self, urls):
+        """Import shelf files into the library off the UI thread, then describe
+        each as a shelf item (title/count/outline/kind) via shelfImported."""
+        paths = local_paths(urls)
+
+        def work():
+            from desktop import library as lib
+            from desktop import books as bookmod
+            items, errors = [], []
+            for path in paths:
+                try:
+                    copied, _dup = lib.import_file(path)
+                    info = bookmod.load_info(str(copied))
+                    items.append({"path": str(Path(str(copied)).resolve()),
+                                  "title": info["title"], "count": info["count"],
+                                  "outline": info["outline"][:12],
+                                  "kind": "text" if info.get("kind") == "text" else "pdf"})
+                except (OSError, bookmod.BookError) as error:
+                    errors.append(str(error)[:120])
+            result = {"items": items, "errors": errors}
+            QTimer.singleShot(0, self, lambda: self.shelfImported.emit(result))
+
+        threading.Thread(target=work, daemon=True).start()
+        return {"busy": True}
+
+    @Slot(str, result="QVariantMap")
+    def pdfShape(self, url):
+        """Page count and per-page aspect ratios for the shelf PDF viewer."""
+        from desktop import books as bookmod
+        path = QUrl(str(url)).toLocalFile() if QUrl(str(url)).isLocalFile() else str(url)
+        try:
+            return bookmod.page_aspects(path)
+        except bookmod.BookError as error:
+            return {"error": str(error)}
+
+    @Slot(str, int, int, result=str)
+    def pdfPagePng(self, url, page, width):
+        """One PDF page rendered at the given width as base64 png ('' on error).
+        Viewer-only: the shelf renders its own library files, never arbitrary paths."""
+        from desktop import books as bookmod
+        path = QUrl(str(url)).toLocalFile() if QUrl(str(url)).isLocalFile() else str(url)
+        try:
+            if isinstance(page, bool):
+                raise bookmod.BookError("That page is outside this book.")
+            return bookmod.render_page_png(path, int(page), int(width))
+        except (bookmod.BookError, TypeError, ValueError):
+            return ""
+
+    @Slot(str, result="QVariantMap")
+    def shelfInfo(self, path):
+        """Describe a library file as a shelf item without importing it."""
+        from desktop import books as bookmod
+        try:
+            info = bookmod.load_info(path)
+            return {"path": str(Path(path).resolve()), "title": info["title"],
+                    "count": info["count"], "outline": info["outline"][:12],
+                    "kind": "text" if info.get("kind") == "text" else "pdf"}
+        except bookmod.BookError as error:
+            return {"error": str(error)}
+
+    @Slot(str, result="QVariantMap")
+    def libraryRemove(self, path):
+        """Move an item to the trash — never unlink. PDFs linked in memory
+        report how many notes reference them."""
+        from desktop import library as lib
+        real = lib.path_inside(path)
+        if real is None:
+            return {"error": "That file is not inside the library."}
+        linked = 0
+        if self.memory and str(real).lower().endswith(".pdf"):
+            linked = self.memory.count_book_refs(str(real))
+        try:
+            from PySide6.QtCore import QFile
+            if not QFile.moveToTrash(str(real)):
+                return {"error": "Could not move the file to the trash."}
+        except Exception as error:
+            return {"error": str(error)[:120]}
+        return {"ok": True, "linked": linked}
+
+    @Slot(str, result=int)
+    def libraryLinkCount(self, path):
+        if not self.memory:
+            return 0
+        from desktop import library as lib
+        real = lib.path_inside(path)
+        return self.memory.count_book_refs(str(real)) if real else 0
+
+    @Slot(str, result=bool)
+    def libraryOpen(self, path):
+        from desktop import library as lib
+        real = lib.path_inside(path)
+        if real is None:
+            return False
+        return QDesktopServices.openUrl(QUrl.fromLocalFile(str(real)))
+
+    @Slot(str, result=bool)
+    def libraryShowInFolder(self, path):
+        from desktop import library as lib
+        real = lib.path_inside(path)
+        if real is None:
+            return False
+        folder = str(real.parent)
+        # highlight the file where the platform supports it
+        import sys as _sys
+        if _sys.platform == "darwin":
+            import subprocess
+            subprocess.Popen(["open", "-R", str(real)])
+            return True
+        if _sys.platform.startswith("win"):
+            import subprocess
+            subprocess.Popen(["explorer", "/select,", str(real)])
+            return True
+        return QDesktopServices.openUrl(QUrl.fromLocalFile(folder))
+
+    # ---- saved chats (sessions) -------------------------------------------------
+    def _sessions_ready(self):
+        return getattr(self, "_sessions", None) is not None
+
+    @Slot(result="QVariantMap")
+    def sessionsInfo(self):
+        sessions = getattr(self, "_sessions", None)
+        return {"memoryOnly": bool(sessions is None or sessions.memory_only),
+                "error": sessions.error if sessions is not None else ""}
+
+    @Slot(result="QVariantList")
+    def sessionsList(self):
+        sessions = getattr(self, "_sessions", None)
+        return sessions.list_chats() if sessions is not None else []
+
+    @Slot(result=str)
+    def newChatId(self):
+        sessions = getattr(self, "_sessions", None)
+        if sessions is not None:
+            return sessions.new_id()
+        import uuid
+        return uuid.uuid4().hex
+
+    @Slot("QVariantMap")
+    def saveChatMeta(self, chat):
+        sessions = getattr(self, "_sessions", None)
+        if sessions is not None:
+            sessions.save_chat(dict(chat))
+
+    @Slot(str, result="QVariantList")
+    def searchChats(self, query):
+        sessions = getattr(self, "_sessions", None)
+        if sessions is None:
+            return []
+        return sessions.search(query)
+
+    @Slot(str, result="QVariantList")
+    def loadChatMessages(self, chat_id):
+        """Messages of one chat, lazily. A trailing user message with no answer
+        gets a synthetic interrupted assistant row — persisted once so the
+        alternation the UI relies on survives reloads."""
+        sessions = getattr(self, "_sessions", None)
+        if sessions is None:
+            return []
+        messages = sessions.load_messages(chat_id)
+        for message in messages:
+            self._rehydrate_pictures(sessions, message)
+        if messages and messages[-1].get("role") == "user" or messages and messages[-1].get("mine"):
+            row = {"mine": False, "body": "", "error": "This answer was interrupted.",
+                   "interrupted": True, "invocations": [], "parts": [], "files": [],
+                   "courseRecords": [], "usage": {}}
+            messages.append(row)
+            sessions.save_messages(chat_id, len(messages) - 1, [self._persistable(row)])
+        return messages
+
+    @staticmethod
+    def _persistable(message):
+        """Strip live-only state before writing; keep body, caption, pictures,
+        parts, thinking, invocations, usage, error, files, courseRecords,
+        activeImages — never retryTurn or provider data."""
+        keep = ("mine", "body", "caption", "pictures", "parts", "thinking", "expanded",
+                "error", "usage", "files", "courseRecords", "activeImages", "invocations",
+                "interrupted", "replyImages")
+        out = {key: message[key] for key in keep if key in message and message[key] not in (None, "", [], {})}
+        if "mine" in message:
+            out["mine"] = bool(message["mine"])
+        return out
+
+    @staticmethod
+    def _extract_pictures(sessions, message, blob_list=None):
+        """Pictures travel as data: URLs inside the UI; in the database the png
+        bytes live once in the blobs table and the row keeps only the hash."""
+        import base64, hashlib
+        reply_images = message.get("replyImages")
+        if reply_images:
+            stored_images = []
+            for image in reply_images:
+                item = dict(image) if isinstance(image, dict) else {}
+                data64 = item.pop("data", "")
+                if data64:
+                    try:
+                        data = base64.b64decode(data64)
+                    except ValueError:
+                        data = b""
+                    if data:
+                        digest = hashlib.sha256(data).hexdigest()
+                        if blob_list is not None:
+                            blob_list.append((digest, data))
+                        else:
+                            sessions.save_blob(digest, data)
+                        item["blob"] = digest
+                stored_images.append(item)
+            message["replyImages"] = stored_images
+        pictures = message.get("pictures")
+        if not pictures:
+            return
+        stored = []
+        for pic in pictures:
+            item = dict(pic) if isinstance(pic, dict) else {"name": "", "source": str(pic)}
+            source = item.get("source", "")
+            if source.startswith("data:image/png;base64,"):
+                try:
+                    data = base64.b64decode(source.split(",", 1)[1])
+                except ValueError:
+                    data = b""
+                if data:
+                    digest = hashlib.sha256(data).hexdigest()
+                    if blob_list is not None:
+                        blob_list.append((digest, data))
+                    else:
+                        sessions.save_blob(digest, data)
+                    item["source"] = "blob:" + digest
+            stored.append(item)
+        message["pictures"] = stored
+
+    @staticmethod
+    def _rehydrate_pictures(sessions, message):
+        import base64
+        for image in message.get("replyImages") or []:
+            digest = image.get("blob", "") if isinstance(image, dict) else ""
+            if digest:
+                data = sessions.load_blob(digest)
+                if data:
+                    image["data"] = base64.b64encode(data).decode()
+        pictures = message.get("pictures")
+        if not pictures:
+            return
+        for pic in pictures:
+            source = pic.get("source", "") if isinstance(pic, dict) else ""
+            if source.startswith("blob:"):
+                data = sessions.load_blob(source[5:])
+                if data:
+                    pic["source"] = "data:image/png;base64," + base64.b64encode(data).decode()
+
+    @Slot(str, int, "QVariantList")
+    def saveMessages(self, chat_id, position, messages):
+        """Append-or-replace message rows in one transaction. Also upserts the
+        chat's own updated timestamp when metadata is passed along separately."""
+        sessions = getattr(self, "_sessions", None)
+        if sessions is None:
+            return
+        rows = []
+        blob_list = []
+        for message in messages:
+            row = self._persistable(dict(message))
+            self._extract_pictures(sessions, row, blob_list)
+            rows.append(row)
+        sessions.save_bundle(chat_id, position, rows, blobs=blob_list)
+
+    @Slot(str)
+    def deleteChatRecord(self, chat_id):
+        sessions = getattr(self, "_sessions", None)
+        if sessions is not None:
+            sessions.delete_chat(chat_id)
+
+    @Slot()
+    def deleteAllChats(self):
+        sessions = getattr(self, "_sessions", None)
+        if sessions is not None:
+            sessions.delete_all()
+
+    @Slot(str, str, result=str)
+    def exportChat(self, chat_id, path):
+        """Write one chat as Markdown or JSON, chosen by the file extension.
+        JSON carries model/timings/invocations for model comparison; local
+        paths never leave the machine."""
+        sessions = getattr(self, "_sessions", None)
+        if sessions is None:
+            return "Saved chats are unavailable."
+        messages = sessions.load_messages(chat_id)
+        meta = {}
+        for row in sessions.list_chats():
+            if row["id"] == chat_id:
+                meta = row
+                break
+        try:
+            if path.lower().endswith(".json"):
+                out = {"title": meta.get("title", ""), "mode": meta.get("mode", "normal"),
+                       "created": meta.get("created", 0), "exported": "grove", "messages": []}
+                for message in messages:
+                    entry = {"role": "user" if message.get("mine") else "assistant",
+                             "body": message.get("body", "") or message.get("caption", "")}
+                    usage = message.get("usage") or {}
+                    for key in ("model", "provider", "elapsedMs", "ttftMs"):
+                        if usage.get(key) is not None:
+                            entry[key] = usage[key]
+                    for key in ("eval_count", "completion_tokens", "output_tokens"):
+                        if usage.get(key) is not None:
+                            entry["outputTokens"] = usage[key]
+                            break
+                    if message.get("error"):
+                        entry["error"] = message["error"]
+                    if message.get("invocations"):
+                        entry["invocations"] = [
+                            {k: v for k, v in inv.items() if k in ("label", "summary", "error", "ms", "detail", "thinking", "usage")}
+                            for inv in message["invocations"]]
+                    if message.get("thinking"):
+                        entry["thinking"] = message["thinking"]
+                    out["messages"].append(entry)
+                text = json.dumps(out, ensure_ascii=False, indent=2)
+            else:
+                lines = ["# " + (meta.get("title") or "Chat"), ""]
+                for message in messages:
+                    if message.get("mine"):
+                        lines.append("**You:** " + (message.get("body") or message.get("caption") or ""))
+                    else:
+                        if message.get("error") and not message.get("body"):
+                            lines.append("**Grove:** _(error: " + str(message["error"]) + ")_")
+                        else:
+                            lines.append("**Grove:** " + (message.get("body") or ""))
+                        usage = message.get("usage") or {}
+                        for image in message.get("replyImages") or []:
+                            title = str(image.get("title", ""))[:120] or "Picture"
+                            source = str(image.get("source", ""))
+                            if source.startswith(("http://", "https://")):
+                                lines.append("_Picture: [%s](%s)_" % (title, source))
+                            else:
+                                lines.append("_Picture: %s_" % title)
+                        if usage.get("model"):
+                            bits = [str(usage["model"])]
+                            if usage.get("elapsedMs"):
+                                bits.append("%.1f s" % (usage["elapsedMs"] / 1000))
+                            lines.append("")
+                            lines.append("_" + " · ".join(bits) + "_")
+                    lines.append("")
+                text = "\n".join(lines)
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write(text)
+            return ""
+        except OSError as error:
+            return str(error)
+
+    @Slot(result="QVariantList")
+    def turnImages(self):
+        """Pictures chosen for the in-flight/last answer: data-url ready for
+        the UI, with captions, source links and credit."""
+        out = []
+        for image in getattr(self, "_turn_images", []) or []:
+            item = {key: image.get(key, "") for key in ("id", "title", "description", "source")}
+            if isinstance(image.get("credit"), dict):
+                item["credit"] = dict(image["credit"])
+            item["data"] = image.get("data", "")
+            out.append(item)
+        return out
 
     @Slot(result="QVariantList")
     def turnFiles(self):
@@ -542,7 +968,9 @@ class ChatBridge(QObject):
         chat = self._course.chat(index)
         capture = self._captures.get(index)
         return {
-            "enabled": chat.enabled,
+            # display state follows the default-on rule: the first send adopts
+            # the consent key internally, but the toggle already shows reality
+            "enabled": not chat.explicit_off,
             "routing": self._course.is_routing(index),
             "records": [{"id": n["id"], "title": n["title"], "text": n.get("text", "")}
                         for n in chat.selected.values() if n["id"] != "root"],
@@ -669,6 +1097,16 @@ class ChatBridge(QObject):
         except bookmod.BookError as error:
             return {"error": str(error)}
 
+    @Slot(str, result=bool)
+    def textBookEligible(self, url):
+        """True when a .txt/.md file is large enough to be used as a paged book."""
+        path = QUrl(str(url)).toLocalFile() if QUrl(str(url)).isLocalFile() else str(url)
+        try:
+            p = Path(path)
+            return p.is_file() and p.suffix.lower() in {".txt", ".md"} and p.stat().st_size > 6000
+        except OSError:
+            return False
+
     @Slot(str, int, bool, result="QVariantMap")
     def bookPage(self, url, page, visual):
         """One physical page preview for the dialog or a one-off attachment."""
@@ -683,11 +1121,16 @@ class ChatBridge(QObject):
         except (TypeError, ValueError):
             return {"error": "That page is outside this book."}
 
-    @Slot(str, str, str, str, int, bool, result="QVariantMap")
-    def planBookLink(self, url, parent, title, topic, page, visual):
-        """Deterministic user-selected single-create plan for a textbook link.
-        Preview-only: memory.prepare validates without committing. The note text
-        carries the topic, starting page and bounded outline — never the path."""
+    @Slot(str, str, str, str, int, bool, "QVariantMap", str, str, result="QVariantMap")
+    def planBookLink(self, url, parent, title, topic, page, visual,
+                     provider=None, model="", vision="unknown"):
+        """Single-create plan for a textbook link. When the chat's provider and
+        model are supplied, one bounded model call describes the book from
+        sampled pages and the description becomes the note body; the review
+        rows then arrive through bookLinkPlanned (this call returns pending).
+        Without a model the deterministic outline text is used immediately.
+        Preview-only either way: memory.prepare validates without committing,
+        and paths never enter prompts."""
         from desktop import books as bookmod
         if not self.memory:
             return {"error": "Pinned memory is not available."}
@@ -709,10 +1152,10 @@ class ChatBridge(QObject):
         target = self.memory.inspect_node(parent)
         if not target or target.get("kind") != "folder" or parent.startswith("pin:") or parent == "pinned":
             return {"error": "Choose a memory folder outside the pinned branch."}
-        outline_lines = ["- {} (PDF page {})".format(entry["title"], entry["page"])
+        outline_lines = ["- {} (page {})".format(entry["title"], entry["page"])
                          for entry in info["outline"][:30]]
         text = topic if topic else "Linked textbook reference."
-        text += "\n\nPDF starts at page " + str(page) + "."
+        text += "\n\nStarts at page " + str(page) + "."
         if outline_lines:
             text += "\n\nOutline:\n" + "\n".join(outline_lines)
         text = text[:2800]  # stays inside the memory content limit regardless of outline size
@@ -721,21 +1164,211 @@ class ChatBridge(QObject):
         preview = self.memory.prepare(ops, [parent], head)
         if preview.get("error"):
             return {"error": preview["error"]}
+        # nothing is copied at plan time: the Apply step copies into the
+        # library off the UI thread. Until then the original's own stat is
+        # the change detector.
         try:
             stat = bookmod.stat_of(path)
         except bookmod.BookError as error:
             return {"error": str(error)}
+        is_text = info.get("kind") == "text"
+        # sample up to 4 pages: page 1, the start page, two spread across the
+        # book — they drive both the description call and the visual decision
+        count = int(info.get("count") or 1)
+        spread = []
+        for cand in (1, page, round(count / 3), round(2 * count / 3)):
+            cand = max(1, min(count, int(cand)))
+            if cand not in spread:
+                spread.append(cand)
+        spread = spread[:4]
+        samples = []
+        sparse_votes = 0
+        vision_yes = str(vision) == "yes"
+        for physical in spread:
+            try:
+                read = bookmod.read_page(path, physical, visual=False)
+            except bookmod.BookError:
+                continue
+            text_now = (read.get("text") or "")[:1500]
+            sparse = len(text_now.strip()) < 150
+            if sparse:
+                sparse_votes += 1
+            entry = {"page": physical, "text": text_now}
+            # a vision-capable model gets text-sparse pages as images instead
+            if sparse and vision_yes and not is_text:
+                try:
+                    rendered = bookmod.read_page(path, physical, visual=True)
+                    if rendered.get("png"):
+                        entry["png"] = rendered["png"]
+                        entry["image"] = True
+                except bookmod.BookError:
+                    pass
+            samples.append(entry)
+        # slides and scan-like books are visual by nature: decide from the
+        # samples, never from a checkbox. Text books are never visual.
+        auto_visual = bool(samples) and sparse_votes * 2 >= len(samples) and vision_yes
+        book_visual = (bool(visual) or auto_visual) and not is_text
         self._book_plan = {
             "ops": ops, "head": preview.get("head", head), "parent": parent, "title": title,
-            "book": {"path": str(Path(path).resolve()), "mtime_ns": stat["mtime_ns"],
-                     "size": stat["size"], "start": page, "visual": bool(visual)},
+            "source": str(Path(path).resolve()), "source_stat": stat,
+            "book": {"start": page, "visual": book_visual},
+            "topic": topic, "outline_lines": outline_lines, "page": page,
+            "samples": samples, "count": count, "is_text": is_text,
         }
-        return {"review": preview.get("review", []), "head": self._book_plan["head"],
-                "plan": "Create '{}' under '{}', starting at PDF page {}".format(title, target["title"], page)}
+        plan_label = "Create '{}' under '{}', starting at page {}".format(title, target["title"], page)
+        if not provider or not model:
+            # no model given: deterministic text at once (the fallback body)
+            return {"review": preview.get("review", []), "head": self._book_plan["head"],
+                    "plan": plan_label}
+        started = self._describe_book(provider, model)
+        if not started:
+            return {"review": preview.get("review", []), "head": self._book_plan["head"],
+                    "plan": plan_label, "fallback": True}
+        return {"pending": True, "plan": plan_label}
+
+    def _kill_book_describe(self):
+        state = getattr(self, "_book_describe", None)
+        self._book_describe = None
+        if not state:
+            return
+        timer = state.get("timer")
+        if timer:
+            timer.stop()
+            timer.deleteLater()
+        proc = state.get("process")
+        if proc:
+            if proc.state() != QProcess.NotRunning:
+                proc.kill()
+            proc.deleteLater()
+
+    def _book_note_text(self, plan, description="", keywords=None):
+        """Note body: optional learner topic first, then the model description
+        and topic keywords, then the start page and outline — capped as before."""
+        topic = plan.get("topic") or ""
+        parts = []
+        if topic:
+            parts.append(topic)
+        if description:
+            parts.append(description)
+        elif not topic:
+            parts.append("Linked textbook reference.")
+        if keywords:
+            parts.append("Topics: " + ", ".join(keywords))
+        parts.append("Starts at page " + str(plan.get("page") or 1) + ".")
+        text = "\n\n".join(parts)
+        if plan.get("outline_lines"):
+            text += "\n\nOutline:\n" + "\n".join(plan["outline_lines"])
+        return text[:2800]
+
+    def _describe_book(self, provider, model):
+        """One bounded model call describing the planned book from its sampled
+        pages — same worker plumbing as a turn, never a path in the prompt.
+        The result rebuilds the note body and emits bookLinkPlanned exactly
+        once; any failure falls back to the deterministic outline text."""
+        plan = getattr(self, "_book_plan", None)
+        if not plan or not plan.get("samples"):
+            return False
+        self._kill_book_describe()  # a new plan supersedes a running pass
+        pages_payload = []
+        images = []
+        for entry in plan["samples"]:
+            if entry.get("image") and entry.get("png"):
+                pages_payload.append({"page": entry["page"], "note": "this page is attached as an image"})
+                images.append(entry["png"])
+            else:
+                pages_payload.append({"page": entry["page"], "text": entry.get("text", "")})
+        payload = {"title": plan["title"], "pages": plan["count"],
+                   "outline": plan.get("outline_lines", [])[:30],
+                   "samplePages": pages_payload}
+        message = {"role": "user",
+                   "content": "Describe this document. The data as JSON:\n" + json.dumps(payload, ensure_ascii=False)}
+        if images:
+            message["images"] = images
+        turn = {"provider": self._provider(dict(provider)), "model": str(model),
+                "mode": "describebook", "context": "{}", "messages": [message]}
+        process = QProcess(self)
+        state = {"process": process, "text": "", "done": False}
+        self._book_describe = state
+        timer = QTimer(self)
+        timer.setSingleShot(True)
+        state["timer"] = timer
+
+        def finish(description="", keywords=None, fallback=True):
+            if getattr(self, "_book_describe", None) is not state or state.get("done"):
+                return
+            state["done"] = True
+            self._kill_book_describe()
+            current = getattr(self, "_book_plan", None)
+            if current is not plan or not self.memory:
+                return  # superseded or cancelled while the call ran
+            text = self._book_note_text(plan, description, keywords)
+            ops = [{"op": "create", "id": "new1", "kind": "note",
+                    "parent": plan["parent"], "title": plan["title"], "text": text}]
+            preview = self.memory.prepare(ops, [plan["parent"]], plan["head"])
+            if preview.get("error"):
+                self.bookLinkPlanned.emit({"error": preview["error"]})
+                return
+            plan["ops"] = ops
+            self.bookLinkPlanned.emit({"review": preview.get("review", []),
+                                       "fallback": bool(fallback),
+                                       "description": description})
+
+        def drain():
+            if getattr(self, "_book_describe", None) is not state:
+                return
+            while process.canReadLine():
+                try:
+                    event = json.loads(bytes(process.readLine()))
+                except ValueError:
+                    continue
+                state["text"] += str(event.get("text") or "")
+                if event.get("done"):
+                    pass
+
+        def completed():
+            if getattr(self, "_book_describe", None) is not state or state.get("done"):
+                return
+            raw = state["text"].strip()
+            description, keywords = "", None
+            start = raw.find("{")
+            end = raw.rfind("}")
+            if start >= 0 and end > start:
+                try:
+                    parsed = json.loads(raw[start:end + 1])
+                    if isinstance(parsed.get("description"), str) and parsed["description"].strip():
+                        description = " ".join(parsed["description"].split())[:900]
+                    if isinstance(parsed.get("keywords"), list):
+                        keys = [str(k).strip()[:40] for k in parsed["keywords"]
+                                if isinstance(k, str) and k.strip()][:8]
+                        if keys:
+                            keywords = keys
+                except ValueError:
+                    pass
+            if description:
+                finish(description, keywords, fallback=False)
+            else:
+                finish()
+
+        def failed(*_args):
+            finish()
+
+        process.readyReadStandardOutput.connect(drain)
+        process.finished.connect(lambda *_a: (drain(), completed()))
+        process.errorOccurred.connect(lambda *_a: failed())
+        timer.timeout.connect(failed)
+        timer.start(120000)
+        process.start(str(WORKER), [])
+        if not process.waitForStarted(3000):
+            finish()
+            return True
+        process.write(json.dumps(turn, ensure_ascii=False).encode("utf-8"))
+        process.closeWriteChannel()
+        return True
 
     @Slot()
     def cancelBookLink(self):
         """Closing the dialog without Apply discards any staged link plan."""
+        self._kill_book_describe()
         self._book_plan = None
 
     @Slot(result="QVariantMap")
@@ -747,15 +1380,46 @@ class ChatBridge(QObject):
         plan = getattr(self, "_book_plan", None)
         if not plan or not self.memory:
             return {"error": "There is no textbook link to apply."}
-        book = dict(plan["book"])
-        if not bookmod.unchanged(book["path"], {"mtime_ns": book["mtime_ns"], "size": book["size"]}):
+        if getattr(self, "_book_busy", False):
+            return {"busy": True}
+        if not bookmod.unchanged(plan["source"], plan["source_stat"]):
             return {"error": "The PDF changed since the link was planned. Plan it again."}
-        error = self.memory.apply(plan["ops"], [plan["parent"]], plan["head"], author="user-approved", book=book)
-        if error:
-            return {"error": error}
-        self._book_plan = None
-        self.memoryChanged.emit()
-        return {"ok": True}
+        # copy + commit off the UI thread: large books never freeze the dialog
+        self._book_busy = True
+
+        def work():
+            # the slow part — copying the book — happens here off the UI
+            # thread; the quick memory commit then runs back on the UI thread
+            # like every other write, so no sqlite lock crosses threads
+            from desktop import library as lib
+            copied = {}
+            try:
+                copy_path, _duplicate = lib.import_file(plan["source"])
+                copied["path"] = copy_path
+            except (OSError, bookmod.BookError) as error:
+                copied["error"] = "Could not copy the PDF into the library: " + str(error)[:140]
+
+            def finish():
+                self._book_busy = False
+                if "error" in copied:
+                    self.bookLinkDone.emit({"error": copied["error"]})
+                    return
+                stat = bookmod.stat_of(str(copied["path"]))
+                book = dict(plan["book"])
+                book.update({"path": str(Path(str(copied["path"])).resolve()),
+                             "mtime_ns": stat["mtime_ns"], "size": stat["size"]})
+                error = self.memory.apply(plan["ops"], [plan["parent"]], plan["head"],
+                                          author="user-approved", book=book)
+                if error:
+                    self.bookLinkDone.emit({"error": error})
+                    return
+                self._book_plan = None
+                self.memoryChanged.emit()
+                self.bookLinkDone.emit({"ok": True})
+            QTimer.singleShot(0, self, finish)
+
+        threading.Thread(target=work, daemon=True).start()
+        return {"busy": True}
 
     @Slot(str, result="QVariantMap")
     def pinnedContext(self, mode):
@@ -781,7 +1445,7 @@ class ChatBridge(QObject):
             "messages": [{"role": "user", "content": str(request)}],
         }
         if turn["provider"].get("cloud") and not turn["provider"].get("token"):
-            self.pinProposal.emit("", "Connect the cloud provider before asking the memory agent.")
+            self.pinProposal.emit("", "Connect the cloud provider before asking for a change.")
             return
         self.pin_generation += 1
         generation = self.pin_generation
@@ -791,7 +1455,7 @@ class ChatBridge(QObject):
 
         def done():
             if generation != self.pin_generation or process is not self.pin_process:
-                process.deleteLater()
+                delete_later(process)
                 return
             self.pin_process = None
             failure = ""
@@ -840,7 +1504,7 @@ class ChatBridge(QObject):
                         except ValueError:
                             failure = "The model did not return a valid proposal. Nothing was changed."
             self.pinProposal.emit(proposal, failure)
-            process.deleteLater()
+            delete_later(process)
 
         process.finished.connect(done)
         process.errorOccurred.connect(lambda error: done() if error == QProcess.FailedToStart else None)
@@ -936,14 +1600,17 @@ class ChatBridge(QObject):
         def done():
             self.lookups.discard(process)
             self.lookup_clouds.pop(process, None)
-            error = bytes(process.readAllStandardError()).decode(errors="replace").strip()
             try:
-                models = json.loads(bytes(process.readAllStandardOutput()))
-            except ValueError:
-                models = []
-                error = error or "Could not read model information."
+                error = bytes(process.readAllStandardError()).decode(errors="replace").strip()
+                try:
+                    models = json.loads(bytes(process.readAllStandardOutput()))
+                except ValueError:
+                    models = []
+                    error = error or "Could not read model information."
+            except RuntimeError:
+                return  # teardown already destroyed the process object
             self.catalogReady.emit(key, models, error[:200])
-            process.deleteLater()
+            delete_later(process)
 
         process.finished.connect(done)
         process.errorOccurred.connect(lambda error: done() if error == QProcess.FailedToStart else None)
@@ -971,12 +1638,12 @@ class ChatBridge(QObject):
     def _finish_checks(self, status, process=None):
         if not self.checks:
             return
-        self.checkStatus.emit(status)
+        _safe_emit(self.checkStatus, status)
         text = self._check_text(status)
-        self.checkUpdate.emit(text, True)
+        _safe_emit(self.checkUpdate, text, True)
         self.checks = None
         if process:
-            process.deleteLater()
+            delete_later(process)
 
     def _start_check_case(self):
         state = self.checks
@@ -997,7 +1664,7 @@ class ChatBridge(QObject):
             process.finished.connect(lambda *_args, p=process: self._check_case_done(p))
             process.errorOccurred.connect(
                 lambda error, p=process: self._check_case_done(p) if error == QProcess.FailedToStart else None)
-            self.checkStatus.emit(f"Running {index + 1}/{len(CASES)}: {CASES[index][0]}")
+            _safe_emit(self.checkStatus, f"Running {index + 1}/{len(CASES)}: {CASES[index][0]}")
             process.start(str(WORKER), [])
             process.write(json.dumps(turn, ensure_ascii=False).encode("utf-8"))
             process.closeWriteChannel()
@@ -1009,7 +1676,7 @@ class ChatBridge(QObject):
     def _check_case_done(self, process):
         state = self.checks
         if not state or process is not state.get("process"):
-            process.deleteLater()
+            delete_later(process)
             return
         state["process"] = None
         if state["cancelled"]:
@@ -1041,7 +1708,7 @@ class ChatBridge(QObject):
                 snapshot["sections"] = list(snapshot["sections"])
                 snapshot["process"] = None
                 self.paused_checks = snapshot
-                self.checkResume.emit(case_number)
+                _safe_emit(self.checkResume, case_number)
             self._finish_checks(
                 f"failed at case {case_number}/{len(CASES)} ({mode}, {detail}); "
                 f"{advice} Remaining checks skipped", process)
@@ -1068,8 +1735,8 @@ class ChatBridge(QObject):
             + "Case status: complete")
         state["history"] = state.pop("case_messages") + [{"role": "assistant", "content": reply}]
         state["index"] += 1
-        process.deleteLater()
-        self.checkUpdate.emit(self._check_text(), False)
+        delete_later(process)
+        _safe_emit(self.checkUpdate, self._check_text(), False)
         self._start_check_case()
 
     @Slot("QVariantMap", str, "QVariant")
@@ -1079,7 +1746,7 @@ class ChatBridge(QObject):
         if not isinstance(think, (bool, str)):
             think = None
         self.paused_checks = None
-        self.checkResume.emit(0)
+        _safe_emit(self.checkResume, 0)
         try:
             provider = dict(provider)
             provider.pop("token", None)
@@ -1118,7 +1785,7 @@ class ChatBridge(QObject):
             return
         self.checks = snapshot
         self.paused_checks = None
-        self.checkResume.emit(0)
+        _safe_emit(self.checkResume, 0)
         self._start_check_case()
 
     @Slot()
@@ -1154,15 +1821,62 @@ class ChatBridge(QObject):
                 process.kill()
                 process.waitForFinished(2000)
 
+    def _library_import_attachments(self, snapshot):
+        """Images and text/markdown attachments join the library when the
+        message is actually sent. Import failure never blocks sending."""
+        # turn["files"] is the list Conversation.qml builds (snapshot.items);
+        # tolerate the {items: [...]} shape too
+        if isinstance(snapshot, dict):
+            items = snapshot.get("items")
+        else:
+            items = snapshot
+        if not items:
+            return
+        threading.Thread(target=self._import_attachment_items,
+                         args=(list(items),), daemon=True).start()
+
+    def _import_attachment_items(self, items):
+        from desktop import library as lib
+        imported = 0
+        for item in items:
+            try:
+                name = str(item.get("name", ""))
+                lower = name.lower()
+                path = QUrl(str(item.get("url", ""))).toLocalFile() if item.get("url") else str(item.get("path", ""))
+                if path.lower().endswith(".pdf") and path and Path(path).is_file():
+                    # a textbook page attachment imports the PDF itself
+                    lib.import_file(path)
+                    imported += 1
+                    continue
+                if not lower.endswith((".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".txt", ".md")):
+                    continue
+                if path and Path(path).is_file():
+                    lib.import_file(path, name)
+                    imported += 1
+                elif item.get("png"):
+                    import base64
+                    lib.import_bytes(base64.b64decode(item["png"]), name or "image.png")
+                    imported += 1
+                elif item.get("text") is not None and lower.endswith((".txt", ".md")):
+                    lib.import_bytes(str(item["text"]).encode("utf-8"), name or "notes.txt")
+                    imported += 1
+            except (OSError, ValueError) as error:
+                text = "Could not add a file to the library: " + str(error)[:100]
+                QTimer.singleShot(0, self, lambda line=text: self.notice.emit(line))
+
     @Slot("QVariantMap")
     def send(self, turn):
         turn = dict(turn)
         turn["provider"] = self._provider(turn["provider"])
+        self._turn_provider = dict(turn["provider"] or {})
+        self._turn_model = str(turn.get("model", ""))
         turn["mcp"] = bool(turn.get("mcp"))  # popped below before any worker wire
         self._turn_invocations = []  # chat switches never leak another turn's activity
         self._turn_files = []
         try:
-            add_files(turn["messages"][-1], turn.pop("files"))
+            snapshot_files = turn.pop("files")
+            self._library_import_attachments(snapshot_files)
+            add_files(turn["messages"][-1], snapshot_files)
         except (OSError, ValueError) as error:
             self.failed.emit(str(error))
             return
@@ -1174,6 +1888,21 @@ class ChatBridge(QObject):
         if (self._course and isinstance(index, int) and index >= 0
                 and turn.get("mode") in ("normal", "teach", "guide") and self.memory):
             key = self._provider_key(turn["provider"], turn.get("model", ""))
+            # course memory is on by default: adopt this turn's provider/model
+            # key (resetting consent-derived state on a switch) unless the
+            # learner explicitly turned it off for this chat
+            chat_now = self._course.chat(index)
+            if chat_now.explicit_off:
+                course_wanted = False
+            else:
+                course_wanted = self._mcp_settings().value("ui/courseOn", "1") == "1"
+            if chat_now.consent_key and chat_now.consent_key != key:
+                # a model/provider switch closes running captures exactly like
+                # the toggle path does — consent-derived state never crosses over
+                capture = self._captures.pop(index, None)
+                if capture:
+                    capture.close()
+            self._course.set_enabled(index, course_wanted, key)
             if self._course.enabled(index, key):
                 self._turn_memory = {"index": index, "provider": dict(turn["provider"]),
                                      "model": turn.get("model", ""), "key": key}
@@ -1214,13 +1943,24 @@ class ChatBridge(QObject):
                 flow = McpFlow(self, WORKER)
                 self._mcp_flow = flow
                 flow.changed.connect(self.mcpActivityChanged)
+            shelf = []
+            for entry in (turn.pop("shelf", None) or []):
+                if isinstance(entry, dict) and entry.get("path") and entry.get("id"):
+                    shelf.append({"id": str(entry["id"]), "path": str(entry["path"]),
+                                  "title": str(entry.get("title") or "")[:120],
+                                  "count": int(entry.get("count") or 0),
+                                  "kind": "text" if entry.get("kind") == "text" else "pdf",
+                                  "outline": entry.get("outline") or []})
             self._course.route(index, turn["provider"], turn.get("model", ""), question,
                                lambda session, error: self._course_routed(turn, session, error),
                                messages=recent, think=turn.get("think"),
                                images=turn["messages"][-1].get("images"),
                                course=course_on, mcp=mcp_on, flow=flow,
                                invocations=self._turn_invocations,
-                               mode=turn.get("mode") or "normal")
+                               vision=str(turn.get("vision") or "unknown"),
+                               mode=turn.get("mode") or "normal",
+                               shelf=shelf if course_on else [],
+                               viewing=turn.pop("viewing", None) if course_on else None)
             return
         self._start_turn(turn)
 
@@ -1241,6 +1981,39 @@ class ChatBridge(QObject):
             base = json.loads(turn.get("context") or "{}")
         except ValueError:
             base = {}
+        self._turn_images = []
+        if session and session.get("images"):
+            # chosen pictures: metadata into context, png bytes onto the wire
+            # copy only when the model can see them (visible), never history
+            chosen = [img for img in session["images"] if isinstance(img, dict) and img.get("data")]
+            self._turn_images = chosen[:3]
+            if self._turn_images:
+                import base64 as _b64
+                payload = [(img.get("title") or "image", _b64.b64decode(img["data"]))
+                           for img in self._turn_images if img.get("data")]
+
+                def import_chosen(items):
+                    try:
+                        from desktop import library as lib
+                        for title, data in items:
+                            try:
+                                lib.import_bytes(data, (title or "image")[:120] + ".png")
+                            except OSError:
+                                pass
+                    except OSError:
+                        pass
+
+                if payload:
+                    threading.Thread(target=import_chosen, args=(payload,), daemon=True).start()
+            base["images"] = [{"id": img.get("id", ""), "title": img.get("title", ""),
+                               "description": img.get("description", ""),
+                               "source": img.get("source", ""), "visible": bool(img.get("visible"))}
+                              for img in self._turn_images]
+            visible_pngs = [img["data"] for img in self._turn_images if img.get("visible")]
+            if visible_pngs and turn.get("messages"):
+                final = dict(turn["messages"][-1])
+                final["images"] = list(final.get("images") or []) + visible_pngs
+                turn["messages"] = list(turn["messages"][:-1]) + [final]
         if session and session.get("externalRecords"):
             # every piece of kept evidence reaches the final answer — even when
             # a later step failed: the failure is visible on the step entry and
@@ -1248,6 +2021,11 @@ class ChatBridge(QObject):
             base["externalRecords"] = list(session["externalRecords"])
         if session and session.get("mcpUnavailable"):
             base["mcpUnavailable"] = session["mcpUnavailable"]
+        if session and session.get("externalToolsAvailable"):
+            base["externalTools"] = [
+                {"name": str(t.get("name", ""))[:80], "purpose": str(t.get("purpose", ""))[:140]}
+                for t in session["externalToolsAvailable"]
+                if isinstance(t, dict) and t.get("name")]
         if session and session.get("unavailableRequest"):
             base["unavailableRequest"] = str(session["unavailableRequest"])[:80]
         if session and session.get("files"):
@@ -1295,7 +2073,12 @@ class ChatBridge(QObject):
                      "label": str(pg.get("label", "")), "text": str(pg.get("text", ""))[:3500]}
                     for pg in session["bookPages"] if isinstance(pg, dict)]
             if session.get("bookImages"):
-                turn["bookImages"] = [img for img in session["bookImages"] if isinstance(img, str)]
+                images_now = [img for img in session["bookImages"] if isinstance(img, str)]
+                turn["bookImages"] = images_now
+                if images_now:
+                    # the final answer must know the attachments are page images:
+                    # without this it denies ever seeing the page content
+                    session_data["bookPageImages"] = len(images_now)
             if isinstance(session.get("suggestion"), str) and chat is not None:
                 chat.suggestion = session["suggestion"]
                 self._course.changed.emit()  # the suggestion card appears live
@@ -1370,13 +2153,30 @@ class ChatBridge(QObject):
         arguments = pending["arguments"] if isinstance(pending["arguments"], dict) else {}
         long_args = []
         rest = {}
+        short_args = []
         for key, value in arguments.items():
             if isinstance(value, str) and (len(value) > 160 or "\n" in value):
                 long_args.append({"name": str(key), "text": value})
+            elif isinstance(value, str):
+                short_args.append({"name": str(key), "text": value})
             else:
                 rest[key] = value
-        return {"tool": pending["tool"], "reason": pending.get("reason", ""),
+        from desktop.mcp_flow import tool_title, server_title
+        tool = str(pending["tool"])
+        server, _, bare = tool.partition(".")
+        reason = str(pending.get("reason", "") or "")
+        if reason:
+            reason = reason[:1].upper() + reason[1:]
+        # known servers introduce themselves by their human title; a custom
+        # server names both itself and the tool
+        if server in ("web", "latex", "images"):
+            title = server_title(server)
+        else:
+            title = server + ": " + tool_title(bare) if server else tool_title(bare)
+        return {"tool": tool, "reason": reason,
+                "title": title,
                 "arguments": json.dumps(rest, ensure_ascii=False, indent=1),
+                "shortArguments": short_args,
                 "longArguments": long_args,
                 "notesOpen": bool(pending.get("notesOpen"))}
 
@@ -1402,7 +2202,7 @@ class ChatBridge(QObject):
 
     @Slot(result=bool)
     def mcpEnabled(self):
-        return self._mcp_settings().value("ui/mcpOn", "0") == "1"
+        return self._mcp_settings().value("ui/mcpOn", "1") == "1"
 
     @Slot(bool)
     def setMcpEnabled(self, on):
@@ -1560,7 +2360,8 @@ class ChatBridge(QObject):
         if error:
             return {"error": error, "entries": []}
         for entry in entries:
-            self._pending_secrets.update(entry.pop("secrets", {}) or {})
+            for key, value in (entry.pop("secrets", {}) or {}).items():
+                self._pending_secrets[(str(entry.get("name", "")), key)] = value
         return {"error": "", "entries": [
             {"name": e["name"], "server": e["server"],
              "keyNames": sorted(set((e["server"].get("envKeys") or [])
@@ -1579,25 +2380,26 @@ class ChatBridge(QObject):
             self.mcpInspectResult.emit(purpose, {
                 "error": "MCP support is not installed. Run: python3 -m venv .venv-mcp && .venv-mcp/bin/pip install mcp fastmcp"})
             return False
+        server_name = str(entry.get("name", ""))
         env_keys = list(entry.get("envKeys") or []) + list((entry.get("headerKeys") or {}).values())
         from PySide6.QtCore import QProcessEnvironment
         environment = QProcessEnvironment.systemEnvironment()
         for key in env_keys:
             value = ""
-            if key in self._pending_secrets:
-                value = self._pending_secrets[key]
+            if (server_name, key) in self._pending_secrets:
+                value = self._pending_secrets[(server_name, key)]
             elif self.vault is not None:
                 try:
                     # vault first, per key order — inspect never writes anything
                     value = self.vault.load(
-                        mcp_config.key_id(str(entry.get("name", "")), key)).get("token", "")
+                        mcp_config.key_id(server_name, key)).get("token", "")
                 except Exception:
                     value = ""
             if not value:
                 import os as _os
                 value = _os.environ.get(key, "")
             if value:
-                environment.insert(key, value)
+                environment.insert(mcp_config.env_var_name(server_name, key), value)
         process = QProcess(self)
         process.setProcessEnvironment(environment)
         self._inspect_process = process
@@ -1624,7 +2426,7 @@ class ChatBridge(QObject):
             purpose_now = self._inspect_context or purpose
             self._inspect_process = None
             self._inspect_context = None
-            process.deleteLater()
+            delete_later(process)
             self.mcpInspectResult.emit(purpose_now, payload)
 
         process.finished.connect(finished)
@@ -1679,8 +2481,8 @@ class ChatBridge(QObject):
         for key in named:
             if key in secrets_in and str(secrets_in[key]):
                 merged[key] = str(secrets_in[key])
-            elif key in self._pending_secrets:
-                merged[key] = self._pending_secrets[key]
+            elif (name, key) in self._pending_secrets:
+                merged[key] = self._pending_secrets[(name, key)]
         for key, value in merged.items():
             if not value:
                 continue
@@ -1688,7 +2490,7 @@ class ChatBridge(QObject):
                 self.vault.save(mcp_config.key_id(name, key), value, "")
             except Exception as vault_error:
                 return "Could not store the key in the vault: " + str(vault_error)[:120]
-            self._pending_secrets.pop(key, None)
+            self._pending_secrets.pop((name, key), None)
         data["mcpServers"][name] = server
         try:
             self._write_tools_config(data)
@@ -1703,6 +2505,8 @@ class ChatBridge(QObject):
         return "python3 -m venv .venv-mcp && .venv-mcp/bin/pip install mcp fastmcp"
 
     def _start_turn(self, turn):
+        self._turn_t0 = time.monotonic()
+        self._turn_ttft = None
         self.result = None
         self.answer = ""
         self.cancelled = False
@@ -1727,6 +2531,7 @@ class ChatBridge(QObject):
             base_ctx["memoryAgent"] = agent
             turn["context"] = json.dumps(base_ctx, ensure_ascii=False)
         self._memfilter = MemoryRequestFilter(agent_available)
+        self._nativefilter = NativeCallStripper()
         self._turn_mem_request = None
         records = []
         try:
@@ -1766,7 +2571,7 @@ class ChatBridge(QObject):
             final = dict(turn["messages"][-1])
             final["images"] = list(final.get("images") or []) + list(book_images)
             turn["messages"] = list(turn["messages"][:-1]) + [final]
-        self._turn_invocations.append({"label": "Tutor answer", "running": True,
+        self._turn_invocations.append({"label": "Answer", "running": True,
                                        "thinking": "", "summary": "Answering…", "error": ""})
         self.worker.start(str(WORKER), [])
         self.worker.write(json.dumps(turn, ensure_ascii=False).encode("utf-8"))
@@ -1785,12 +2590,25 @@ class ChatBridge(QObject):
                 self.thinkingDelta.emit(thinking)
             if event["text"]:
                 piece = event["text"]
-                if getattr(self, "_memfilter", None) is not None:
+                if getattr(self, "_nativefilter", None) is not None:
+                    piece = self._nativefilter.feed(piece)
+                if piece and getattr(self, "_memfilter", None) is not None:
                     piece = self._memfilter.feed(piece)
                 if piece:
+                    if getattr(self, "_turn_ttft", None) is None:
+                        self._turn_ttft = time.monotonic() - getattr(self, "_turn_t0", time.monotonic())
                     self.answer += piece
                     self.delta.emit(piece)
             if event["done"]:
+                event["elapsedMs"] = int((time.monotonic() - getattr(self, "_turn_t0", time.monotonic())) * 1000)
+                ttft = getattr(self, "_turn_ttft", None)
+                if ttft is not None:
+                    event["ttftMs"] = int(ttft * 1000)
+                if getattr(self, "_turn_model", ""):
+                    event["model"] = self._turn_model
+                pname = (getattr(self, "_turn_provider", None) or {}).get("name", "")
+                if pname:
+                    event["provider"] = pname
                 self.result = event
 
     def _close_turn_invocation(self, summary="", error=""):
@@ -1799,9 +2617,29 @@ class ChatBridge(QObject):
         current = self._turn_invocations[-1]
         if current.get("running"):
             current["running"] = False
+            import time
+            if "t0" in current:
+                current["ms"] = int((time.monotonic() - current["t0"]) * 1000)
+            elif getattr(self, "_turn_t0", None) is not None:
+                current["ms"] = int((time.monotonic() - self._turn_t0) * 1000)
             if error:
                 current["error"] = error
             current["summary"] = error or summary or "Done"
+
+    def _finish_nativefilter(self):
+        """Flush the native tool-call stripper: held-back text that never
+        became a wrapper is still visible answer and must be emitted."""
+        filter_ = getattr(self, "_nativefilter", None)
+        if filter_ is None:
+            return
+        tail, _stripped = filter_.finish()
+        if tail:
+            if getattr(self, "_memfilter", None) is not None:
+                tail = self._memfilter.feed(tail)
+            if tail:
+                self.answer += tail
+                self.delta.emit(tail)
+        self._nativefilter = None
 
     def _finish_memfilter(self):
         """Drain the stream filter: emit any held-back non-tag text, capture a
@@ -1850,6 +2688,7 @@ class ChatBridge(QObject):
 
     def complete(self):
         self.read_events()
+        self._finish_nativefilter()
         self._finish_memfilter()
         if self.cancelled:
             self._close_turn_invocation("", "Stopped")

@@ -26,7 +26,8 @@ ListView {
             const url = file.toString()
             // PDFs are textbooks, not plain attachments: the book dialog asks
             // how Grove should use them before anything is sent or written
-            if (/\.pdf$/i.test(url) && pdfHandler) { pdfHandler(url); continue }
+            const bigText = /\.(txt|md)$/i.test(url) && typeof localChat !== "undefined" && localChat.textBookEligible(url)
+            if ((/\.pdf$/i.test(url) || bigText) && pdfHandler) { pdfHandler(url); continue }
             if (!updated.some(f => f.url === url))
                 updated.push({ url, name: decodeURIComponent(url.split("/").pop()) })
         }

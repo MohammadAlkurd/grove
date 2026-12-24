@@ -4,19 +4,25 @@ import QtQuick.Layouts
 
 Item {
     id: pane
+    objectName: "conversationPane"
     readonly property int columnWidth: Math.min(800, Math.max(340, width - (width > 810 ? 110 : 60)))
-    readonly property bool unit: app.current === 0
-    property bool alternative: false
     property string thinkingText: ""
     property var pendingTurn: null
-    readonly property string explanation: alternative
-        ? "Picture a clock hand of length 1, starting at three o’clock. As it turns counterclockwise, its tip traces the unit circle. The tip’s " + highlight("x-coordinate", app.cosine) + " is cos θ, and its " + highlight("y-coordinate", app.sine) + " is sin θ."
-        : "Imagine a point moving around a circle with a radius of 1. Its horizontal position is " + highlight("cosine", app.cosine) + ", and its vertical position is " + highlight("sine", app.sine) + "."
-    function highlight(label, color) { return "<font color='" + color + "'><b>" + label + "</b></font>" }
-    property string followup: "Drag the point to <b>90°</b>. What do you notice about the cosine?"
     function saveState() {
         pane.userScrolled()
         app.updateChat({ draft: editor.text, attachments: files.items, scroll: thread.contentY })
+        // drafts survive restarts once the chat is real
+        if (app.chat.id && (app.chat.messages || []).length) app.persistMeta(app.current)
+    }
+    function attachFiles(urls) {
+        files.attach(urls)
+    }
+    function attachShelfPage(item) {
+        files.items = files.items.concat([item])
+    }
+    function addToShelf(url) {
+        app.shelfOpen = true
+        if (app.shelfPanel) app.shelfPanel.addUrl(url)
     }
     function restoreState() {
         pane.userScrolled()
@@ -73,7 +79,10 @@ Item {
     // keep the legacy single thinking panel and no list
     function useInvocationList(entries) {
         if (!entries || entries.length === 0) return false
-        return !(entries.length === 1 && entries[0].label === "Tutor answer")
+        // omit the row when the only entry is the answer itself with no thinking
+        if (entries.length === 1 && entries[0].label === "Answer" && !entries[0].thinking)
+            return false
+        return true
     }
     function courseEnabled() {
         return !!(courseInfo && courseInfo.enabled)
@@ -128,7 +137,29 @@ Item {
         duration: 180
         easing.type: Easing.OutCubic
     }
+    property string partialQueue: ""
+    Timer {
+        id: streamCoalesce
+        interval: 83
+        repeat: true
+        onTriggered: {
+            if (pane.partialQueue) {
+                app.partial += pane.partialQueue
+                pane.partialQueue = ""
+            } else {
+                stop()
+            }
+        }
+    }
+    function flushPartial() {
+        streamCoalesce.stop()
+        if (pane.partialQueue) {
+            app.partial += pane.partialQueue
+            pane.partialQueue = ""
+        }
+    }
     function completeReply(error, usage, parts = []) {
+        pane.flushPartial()
         const i = app.pendingChat
         if (i < 0) return
         const messages = app.chats[i].messages.slice()
@@ -147,7 +178,9 @@ Item {
         } else if (!error && empty) {
             error = "The model stopped without returning an answer."
         }
+        const turnPics = app.live && typeof localChat !== "undefined" ? localChat.turnImages() : []
         messages.push({mine: false, body: app.partial, thinking: thinkingText,
+                       replyImages: turnPics,
                        expanded: liveThinking.expanded, error, usage, parts,
                        courseRecords: (app.live ? localChat.turnRecords() : [])
                            .map(r => ({id: r.id, title: r.title, text: r.text})),
@@ -157,6 +190,10 @@ Item {
         app.lastError = error
         app.lastUsage = usage
         app.updateChat({messages, retryTurn}, i)
+        if (app.chats[i] && app.chats[i].id && typeof localChat !== "undefined") {
+            localChat.saveMessages(app.chats[i].id, messages.length - 1, [messages[messages.length - 1]])
+            app.touchChat(i)
+        }
         app.pendingChat = -1
         app.partial = ""
         pendingTurn = null
@@ -165,6 +202,15 @@ Item {
         if (app.current === i && thread.autoFollow) {
             Qt.callLater(pane.updateFollow)
             pane.endFollow()
+        } else if (app.current === i) {
+            // not following: completion replaces the whole message model, so
+            // rows recreate and the flickable can clamp contentY mid-reflow.
+            // Pin the user's scroll position back once the layout settles.
+            const keepY = thread.contentY
+            Qt.callLater(() => {
+                if (!thread.autoFollow) thread.contentY = keepY
+                Qt.callLater(() => { if (!thread.autoFollow) thread.contentY = keepY })
+            })
         }
     }
     Connections {
@@ -175,7 +221,9 @@ Item {
         }
         function onDelta(text) {
             if (pane.summarySource >= 0) { pane.summaryText += text; return }
-            app.partial += text
+            pane.partialQueue += text
+            if (!streamCoalesce.running)
+                streamCoalesce.start()
         }
         function onFinished(usage, parts) {
             if (pane.summarySource >= 0) { pane.finishSummary("", usage); return }
@@ -250,14 +298,14 @@ Item {
             return
         }
         if (error || !text || usage.done_reason === "length") {
-            app.toast("Summarizing didn't finish — the original chat is unchanged.")
+            app.toast("Summarizing didn't finish. The original chat is unchanged.")
             return
         }
         const mode = app.chats[source].mode || "normal"
         app.newChat()
         app.updateChat({mode: mode, draft: text})
         pane.restoreState()
-        app.toast("Handoff draft ready — review and edit it before sending.")
+        app.toast("Handoff draft ready. Review and edit it before sending.")
     }
     function modelTurn(input, question, messages) {
         const snapshot = localChat.snapshotFiles(files.items)
@@ -271,10 +319,6 @@ Item {
             && (messages[active.index].pictures || []).length
         let activeHistoryPos = -1
         const history = []
-        if (app.chat.question) {
-            history.push({role: "user", content: app.chat.question},
-                         {role: "assistant", content: app.chat.reply || (explanation.replace(/<[^>]*>/g,"") + " " + followup.replace(/<[^>]*>/g,""))})
-        }
         // Never turn a cancelled answer or a scripted preview into model history.
         for (let i = 1; i < messages.length; i += 2) {
             if (messages[i].usage && !messages[i].error) {
@@ -292,13 +336,7 @@ Item {
             if (activeHistoryPos >= 0 && adjusted >= 0 && adjusted < tail.length) tail[adjusted] = carried
             else tail.unshift(carried)
         }
-        const context = app.chat.question ? {
-            studyGoal: "Trig fundamentals",
-            completed: app.goals.filter((_,i) => app.done[i]),
-            remaining: app.goals.filter((_,i) => !app.done[i]),
-            topics: app.topics.map(t => t[0])
-        } : {}
-        if (app.chat.question && unit) context.diagramAngleDegrees = app.angle
+        const context = {}
         const pins = localChat.pinnedContext(app.mode.key)
         if (Object.keys(pins).length) context.pinnedPreferences = pins
         const turn = {
@@ -311,12 +349,27 @@ Item {
             messages: tail.concat({role: "user", content: input}),
             files: snapshot.items,
             chatIndex: app.current,
-            mcp: pane.mcpOn
+            mcp: pane.mcpOn,
+            vision: app.modelSettings.vision
+        }
+        if (pane.courseEnabled()) {
+            const shelfExtra = ((app.chat && app.chat.extra) || {}).shelf || []
+            if (shelfExtra.length) turn.shelf = shelfExtra
+            // the page open in the shelf viewer right now is the model's
+            // default starting point for questions about course material
+            const panel = app.shelfPanel
+            if (shelfExtra.length && panel && panel.mode === "reader" && panel.current && panel.current.id)
+                turn.viewing = {id: panel.current.id, page: panel.page}
         }
         const updates = {messages, retryTurn: null, draft: "", attachments: [], title: app.chat.title === "New chat" ? (input || files.items[0].name).slice(0,42) : app.chat.title}
         if (pictures.length) updates.activeImages = {index: messages.length, key: modelKey}
         messages.push({mine: true, body: question, caption, pictures})
         app.updateChat(updates)
+        // a crash after this point loses at most the running answer
+        if (app.chat.id) {
+            localChat.saveMessages(app.chat.id, messages.length - 1, [messages[messages.length - 1]])
+            app.touchChat(app.current)
+        }
         editor.clear(); files.items = []
         startTurn(turn)
     }
@@ -327,6 +380,7 @@ Item {
         app.pendingChat = app.current
         app.lastError = ""
         app.partial = ""
+        pane.partialQueue = ""
         thinkingText = ""
         beginFollow()
         localChat.send(turn)
@@ -351,23 +405,6 @@ Item {
             modelTurn(input, question, messages)
             return
         }
-        messages.push({ mine: true, body: question })
-        let reply = "This is a UI preview. Your message stays in this window and hasn’t been sent to a model."
-        if (!files.count && /what do you remember|my study goal/i.test(input)) {
-            reply = "Your study goal is Trig fundamentals. You’ve completed " + app.completed + " of 5 items. Your memory map links the unit circle to sine and cosine."
-        } else if (unit && !files.count && /zero|cos|^0\b|90|hint|^1$|sin|quiz/i.test(input)) {
-            const answer = "At 90°, P is directly above the origin at (0, 1). So cosine is 0 and sine is 1."
-            if (app.mode.key === "guide")
-                reply = "Look at the horizontal distance from the vertical axis. As P moves to the very top, does any horizontal distance remain?"
-            else if (app.mode.key === "teach")
-                reply = answer + " Now try 180°: which coordinate changes sign as you pass it?"
-            else
-                reply = answer
-        }
-        messages.push({ mine: false, body: reply })
-        app.updateChat({messages, retryTurn: null, draft: "", attachments: [], title: app.chat.title === "New chat" ? (input || files.items[0].name).slice(0,42) : app.chat.title})
-        editor.clear(); files.items = []
-        Qt.callLater(() => thread.contentY = Math.max(0, thread.contentHeight-thread.height))
     }
     component Paragraph: TextEdit {
         width: parent.width
@@ -384,7 +421,7 @@ Item {
         objectName: "studentBubble"
         property string message
         property var pictures: []
-        width: Math.min(parent.width * 0.88, Math.max(student.pictures.length ? 416 : 0, label.implicitWidth + 36))
+        width: Math.min(parent.width * 0.88, Math.max(student.pictures.length ? 240 : 0, label.implicitWidth + 36))
         height: bubbleContent.height + 24
         anchors.right: parent.right
         radius: 17; bottomRightRadius: 5
@@ -393,27 +430,42 @@ Item {
             id: bubbleContent
             x: 18; y: 12; width: parent.width - 36
             spacing: 10
-            Repeater {
-                model: student.pictures
-                delegate: Item {
-                    required property var modelData
-                    width: sentPicture.width
-                    height: sentPicture.height
-                    Image {
-                        id: sentPicture
-                        objectName: "sentImage"
-                        readonly property real aspect: implicitWidth > 0 && implicitHeight > 0 ? implicitWidth / implicitHeight : 1
-                        readonly property real limit: Math.min(380, bubbleContent.width)
-                        width: implicitWidth ? Math.min(limit, implicitWidth, 260 * aspect) : 0
-                        height: width / aspect
-                        readonly property bool imageReady: status === Image.Ready
-                        source: modelData.source
-                        fillMode: Image.PreserveAspectFit
-                        sourceSize: Qt.size(760, 760)
-                        smooth: true
-                        cache: false
-                        asynchronous: true
-                        Accessible.name: modelData.name
+            Flow {
+                width: parent.width
+                spacing: 6
+                visible: student.pictures.length > 0
+                Repeater {
+                    model: student.pictures
+                    delegate: Rectangle {
+                        required property var modelData
+                        width: Math.min(220, chipRow.implicitWidth + 16)
+                        height: 36; radius: 9
+                        color: app.dark ? "#38443E" : "#E4E8E2"
+                        Row {
+                            id: chipRow
+                            anchors { verticalCenter: parent.verticalCenter; left: parent.left; leftMargin: 5 }
+                            spacing: 7
+                            Image {
+                                objectName: "sentImage"
+                                width: 26; height: 26
+                                anchors.verticalCenter: parent.verticalCenter
+                                source: modelData.source
+                                fillMode: Image.PreserveAspectCrop
+                                sourceSize: Qt.size(52, 52)
+                                smooth: true
+                                cache: false
+                                asynchronous: true
+                                clip: true
+                                Accessible.name: modelData.name
+                            }
+                            Txt {
+                                text: modelData.name || "image"
+                                size: 12
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: Math.min(160, implicitWidth)
+                                elide: Text.ElideMiddle
+                            }
+                        }
                         MouseArea {
                             anchors.fill: parent
                             cursorShape: Qt.PointingHandCursor
@@ -515,6 +567,10 @@ Item {
         }
         onDraggingChanged: if (dragging) pane.userScrolled()
         onFlickingChanged: if (flicking) pane.userScrolled()
+        // wheel-driven scrolling never trips dragging/flicking, and child
+        // wheel handling order is unreliable — but it always sets moving,
+        // which programmatic follow animation never does
+        onMovingChanged: if (moving) pane.userScrolled()
         ScrollBar.vertical: ScrollBar {
             width: 7
             onPressedChanged: if (pressed) pane.userScrolled()
@@ -524,48 +580,6 @@ Item {
             topPadding: app.height > 910 ? 41 : app.height < 820 ? 15 : 24
             width: pane.columnWidth; anchors.horizontalCenter: parent.horizontalCenter
             spacing: app.height < 820 ? 15 : 24
-            Student { visible: !!app.chat.question; message: app.chat.question || "" }
-            Column {
-                visible: !!app.chat.question
-                width: parent.width
-                spacing: app.height > 870 ? 17 : app.height < 820 ? 9 : 12
-                Row {
-                    spacing: 10
-                    TutorLabel {}
-                    Btn {
-                        visible: pane.unit
-                        symbol: "book-open"; iconSize: 14; text: "2 sources"; size: 12; gap: 5
-                        height: 27; pad: 9; curve: 12; anchors.verticalCenter: parent.verticalCenter
-                        fill: app.dark ? app.mint : "#EFF5F1"; ink: app.green; over: app.mint
-                        onClicked: app.dialog = "library"
-                    }
-                }
-                Paragraph { text: pane.unit ? pane.explanation : app.chat.reply || ""; textFormat: pane.unit ? TextEdit.RichText : TextEdit.PlainText }
-                UnitCircle { visible: pane.unit; width: parent.width }
-                Paragraph { visible: pane.unit; text: pane.followup; textFormat: TextEdit.RichText }
-                Row {
-                    spacing: 3
-                    Btn {
-                        symbol: "copy"; iconSize: 16; ink: app.muted; width: 30; height: 30; tip: "Copy answer"
-                        onClicked: {
-                            clipboard.text = pane.unit ? (pane.explanation + "\n\n" + pane.followup).replace(/<[^>]*>/g,"") : app.chat.reply
-                            clipboard.selectAll(); clipboard.copy(); app.toast("Answer copied")
-                        }
-                    }
-                    Btn {
-                        symbol: app.chat.pinned ? "bookmark-check" : "bookmark"; iconSize: 17; ink: app.muted; width: 30; height: 30
-                        tip: app.chat.pinned ? "Unpin chat" : "Pin chat"
-                        onClicked: app.updateChat({pinned: !app.chat.pinned})
-                    }
-                    Btn {
-                        visible: pane.unit; symbol: "refresh-cw"; iconSize: 16; ink: app.muted; width: 30; height: 30; tip: "Try another explanation"
-                        onClicked: {
-                            pane.alternative = true
-                            pane.followup = "Set the angle to <b>180°</b>. Where does the tip of the hand point?"
-                        }
-                    }
-                }
-            }
             Repeater {
                 id: messageRows
                 model: app.chat.messages || []
@@ -579,6 +593,7 @@ Item {
                         visible: pane.useInvocationList(modelData.invocations || [])
                         width: parent.width
                         entries: modelData.invocations || []
+                        collapseCompleted: true
                     }
                     ThinkingPanel {
                         visible: (modelData.thinking || "").length > 0
@@ -588,14 +603,79 @@ Item {
                         expanded: !!modelData.expanded
                     }
                     MathReply {
+                        id: replyBody
                         visible: !modelData.mine && !!modelData.body.trim()
                         width: parent.width
                         sourceText: modelData.body
                         parts: modelData.parts || []
-                        size: pane.width > 700 ? 17 : 16
+                        size: pane.width > 700 ? 16 : 15
+                        showFooter: false
                         onCopyRequested: {
                             clipboard.text = sourceText
                             clipboard.selectAll(); clipboard.copy(); app.toast("Reply copied")
+                        }
+                    }
+                    Repeater {
+                        width: parent.width
+                        model: !modelData.mine ? (modelData.replyImages || []) : []
+                        delegate: Column {
+                            required property var modelData
+                            width: parent.width
+                            spacing: 3
+                            Rectangle {
+                                width: replyPic.width + 2; height: replyPic.height + 2
+                                radius: 10; color: app.inset; border.color: app.line
+                                clip: true
+                                Image {
+                                    id: replyPic
+                                    objectName: "replyImage"
+                                    x: 1; y: 1
+                                    readonly property real aspect: implicitWidth > 0 && implicitHeight > 0 ? implicitWidth / implicitHeight : 1.4
+                                    readonly property real limit: Math.min(440, parent.parent.width - 2)
+                                    width: implicitWidth ? Math.min(limit, Math.max(160, implicitWidth)) : 0
+                                    height: width / aspect
+                                    source: modelData.data ? "data:image/png;base64," + modelData.data : ""
+                                    fillMode: Image.PreserveAspectFit
+                                    smooth: true
+                                    asynchronous: true
+                                    Accessible.name: modelData.title || "picture"
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: sentImagePopup.show({source: replyPic.source, name: modelData.title || ""})
+                                    }
+                                }
+                            }
+                            Row {
+                                spacing: 6
+                                Txt {
+                                    text: modelData.title || ""
+                                    size: 12; color: app.muted
+                                    maximumLineCount: 1; elide: Text.ElideRight
+                                    width: Math.min(implicitWidth, 300)
+                                }
+                                Txt {
+                                    objectName: "replyImageSource"
+                                    visible: /^https?:\/\//.test(modelData.source || "")
+                                    text: "Source"
+                                    size: 12; color: app.green
+                                    font.underline: sourceLinkMouse.containsMouse
+                                    MouseArea {
+                                        id: sourceLinkMouse
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: Qt.openUrlExternally(modelData.source)
+                                    }
+                                }
+                                Txt {
+                                    visible: !!(modelData.credit && (modelData.credit.author || modelData.credit.license))
+                                    text: modelData.credit ? [modelData.credit.author, modelData.credit.license].filter(x => x).join(" · ") : ""
+                                    size: 12; color: app.muted
+                                    maximumLineCount: 1; elide: Text.ElideRight
+                                    width: Math.min(implicitWidth, 260)
+                                }
+                            }
                         }
                     }
                     Paragraph { visible: !!modelData.error; text: modelData.error || ""; color: app.sine; textFormat: TextEdit.PlainText; font.pixelSize: 14 }
@@ -642,6 +722,32 @@ Item {
                             exists: typeof localChat === "undefined" ? true : localChat.fileExists(modelData.path || "")
                         }
                     }
+                    Row {
+                        visible: !modelData.mine && !!modelData.body.trim()
+                        spacing: 8
+                        Txt {
+                            visible: !!modelData.usage && !!modelData.usage.model
+                            text: (!!modelData.usage && !!modelData.usage.model) ? modelData.usage.model + " · "
+                                + ((modelData.usage.elapsedMs ? modelData.usage.elapsedMs / 1000 : modelData.usage.total_duration / 1e9).toFixed(1) + " s")
+                                + (modelData.usage.eval_count ? " · " + modelData.usage.eval_count + " tokens" : "") : ""
+                            size: 12; color: app.muted
+                            anchors.verticalCenter: parent.verticalCenter
+                            elide: Text.ElideRight
+                        }
+                        Item { width: 4 }
+                        Btn {
+                            objectName: "toggleLatex"
+                            visible: replyBody.parts.length > 0
+                            text: replyBody.raw ? "Show equations" : "Show LaTeX"
+                            size: 12; height: 28; pad: 6; fill: "transparent"; ink: app.muted
+                            onClicked: replyBody.raw = !replyBody.raw
+                        }
+                        Btn {
+                            objectName: "copyReply"
+                            symbol: "copy"; tip: "Copy reply"; ink: app.muted; height: 28; width: 28; iconSize: 15
+                            onClicked: replyBody.copyRequested()
+                        }
+                    }
                     Btn {
                         objectName: "retryReply"
                         visible: app.live && !!app.chat.retryTurn && index === app.chat.messages.length - 1
@@ -655,21 +761,19 @@ Item {
                         ink: app.green; fill: app.mint; size: 13
                         onClicked: pane.retry()
                     }
-                    Txt {
-                        visible: !!modelData.usage && !!modelData.usage.model
-                        width: parent.width; wrapMode: Text.Wrap; textFormat: Text.PlainText
-                        color: app.muted; size: 12
-                        text: visible ? modelData.usage.model + "  ·  "
-                            + (modelData.usage.thinking_enabled ? "Thinking: " + app.modelSettings.label(modelData.usage.thinking_enabled) + "  ·  " : "")
-                            + (modelData.usage.total_duration / 1e9).toFixed(1) + " s"
-                            + (modelData.usage.eval_count ? "  ·  " + modelData.usage.eval_count + " tokens" : "")
-                            : ""
-                    }
                 }
             }
             Column {
                 width: parent.width; spacing: 11; visible: app.pendingChat === app.current && pane.summarySource < 0
                 TutorLabel {}
+
+                InvocationList {
+                    visible: pane.useInvocationList(pane.liveInvocations)
+                    width: parent.width
+                    entries: pane.liveInvocations
+                    collapseCompleted: true
+                    reviewPending: !!pane.mcpReview.tool
+                }
                 Rectangle {
                     objectName: "mcpReviewCard"
                     visible: app.pendingChat === app.current && !!pane.mcpReview.tool
@@ -682,8 +786,8 @@ Item {
                         x: 11; y: 11; width: parent.width - 22; spacing: 7
                         Txt {
                             width: parent.width; wrapMode: Text.Wrap; textFormat: Text.PlainText
-                            text: "Review " + (pane.mcpReview.tool || "")
-                            weight: Font.DemiBold; size: 13; color: app.green
+                            text: (pane.mcpReview.title || (pane.mcpReview.tool || "").replace(/_/g, " ")) + " wants to run"
+                            weight: Font.DemiBold; size: 13
                         }
                         Txt {
                             visible: !!pane.mcpReview.reason
@@ -693,8 +797,17 @@ Item {
                         Txt {
                             visible: !!pane.mcpReview.notesOpen
                             width: parent.width; wrapMode: Text.Wrap; textFormat: Text.PlainText
-                            text: "Asking because your saved notes are open in this turn."
-                            size: 12; color: app.sine
+                            text: "Your notes are open in this chat, so Grove asks each time."
+                            size: 12; color: app.muted
+                        }
+                        Repeater {
+                            model: pane.mcpReview.shortArguments || []
+                            delegate: Txt {
+                                required property var modelData
+                                width: reviewColumn.width; wrapMode: Text.Wrap; textFormat: Text.PlainText
+                                text: modelData.name + ": " + modelData.text
+                                size: 12; color: app.ink
+                            }
                         }
                         // long string arguments (LaTeX source, pasted documents)
                         // are readable plain text in their own labelled boxes —
@@ -756,7 +869,7 @@ Item {
                             Btn {
                                 objectName: "mcpAlwaysAllow"
                                 text: "Always allow"; ink: app.green
-                                tip: "Always allow this exact configured tool in future MCP turns — the search text may change; forgotten if the server configuration changes. Reset anytime from the MCP menu."
+                                tip: "Allow this tool without asking in future turns. You can reset this from the Tools menu."
                                 onClicked: localChat.decideMcp("always")
                             }
                             Btn {
@@ -767,11 +880,6 @@ Item {
                         }
                     }
                 }
-                InvocationList {
-                    visible: pane.useInvocationList(pane.liveInvocations)
-                    width: parent.width
-                    entries: pane.liveInvocations
-                }
                 ThinkingPanel {
                     id: liveThinking
                     visible: pane.thinkingText.length > 0 && !pane.useInvocationList(pane.liveInvocations)
@@ -780,9 +888,18 @@ Item {
                     streaming: !app.partial.trim()
                 }
                 Paragraph {
-                    visible: !!app.partial.trim() || !pane.thinkingText
-                    text: app.partial || "Generating…"; textFormat: TextEdit.PlainText
-                    color: app.partial ? app.ink : app.muted
+                    visible: !app.partial.trim() && !pane.thinkingText && !pane.mcpReview.tool
+                    text: "Generating…"; textFormat: TextEdit.PlainText
+                    color: app.muted
+                }
+                MathReply {
+                    // streaming uses the same renderer as the finished answer so
+                    // the text does not visibly re-lay-out at completion
+                    visible: !!app.partial.trim()
+                    width: parent.width
+                    sourceText: app.partial
+                    parts: []
+                    size: pane.width > 700 ? 16 : 15
                 }
                 Repeater {
                     width: parent.width
@@ -803,18 +920,10 @@ Item {
         visible: !app.chat.question && !(app.chat.messages || []).length
         anchors.centerIn: thread; spacing: 18
         Mark { width: 55; anchors.horizontalCenter: parent.horizontalCenter }
-        Txt { text: app.mode.welcome; size: pane.width > 550 ? 32 : 24; font.family: app.serif }
-        Btn {
+        Txt {
             anchors.horizontalCenter: parent.horizontalCenter
-            text: app.mode.key === "normal" ? "What do you remember about me?" : "Explore the unit circle"
-            symbol: app.mode.key === "normal" ? "waypoints" : "chart-spline"
-            trailing: "arrow-right"; ink: app.green; fill: app.mint
-            onClicked: {
-                if (app.mode.key === "normal") {
-                    editor.text = text
-                    editor.forceActiveFocus()
-                } else app.selectChat(0)
-            }
+            horizontalAlignment: Text.AlignHCenter
+            text: app.mode.welcome; size: 30; font.family: app.serif
         }
     }
     JumpToEnd {
@@ -827,7 +936,10 @@ Item {
     Rectangle {
         id: courseStrip
         objectName: "courseStrip"
-        visible: pane.courseEnabled()
+        visible: pane.courseEnabled() && !!(
+            (pane.courseInfo.records || []).length || (pane.courseInfo.misses || []).length
+            || pane.courseInfo.capture || pane.courseInfo.suggestion || pane.courseInfo.routeError
+            || (pane.courseInfo.lesson || []).length)
         anchors { horizontalCenter: parent.horizontalCenter; bottom: composer.top; bottomMargin: 6 }
         width: pane.columnWidth
         height: visible ? Math.min(220, courseColumn.implicitHeight + 14 + (captureActions.visible ? captureActions.height + 13 : 0)) : 0
@@ -843,6 +955,7 @@ Item {
             id: courseColumn
             x: 10; y: 7; width: parent.width - 20; spacing: 6
             Row {
+                visible: !pane.courseInfo.capture
                 spacing: 7; width: parent.width
                 Btn {
                     objectName: "coursePanelToggle"
@@ -858,8 +971,7 @@ Item {
                         else if (info.routeError) label += "lookup failed"
                         else label += records ? records + " record" + (records === 1 ? "" : "s") : "no records"
                         if (misses) label += " · " + misses + " missing"
-                        if (info.capture) label += " · " + (info.capture.kind === "rule" ? "rule " : "memory change ") + (info.capture.status || "pending").replace("_", " ")
-                        return label + " · sent to " + app.modelSettings.model
+                        return label
                     }
                     onClicked: pane.courseOpen = !pane.courseOpen
                 }
@@ -886,7 +998,7 @@ Item {
                         objectName: "suggestionAccept"
                         text: "Plan save"; size: 12; ink: app.accentText; fill: app.green; over: app.pressedGreen
                         implicitHeight: 26
-                        tip: "Plan capturing this verbatim into course memory — nothing is saved before you review and Apply"
+                        tip: "Plan capturing this verbatim into course memory. Nothing is saved before you review and Apply"
                         onClicked: {
                             localChat.decideSuggestion(app.current, app.modelSettings.provider, app.modelSettings.model, true)
                             pane.courseOpen = true
@@ -949,7 +1061,7 @@ Item {
                     Txt {
                         required property string modelData
                         width: parent.width; wrapMode: Text.Wrap; textFormat: Text.PlainText
-                        text: "Missing rule: " + modelData + " — supply it and the tutor can propose saving it"
+                        text: "Missing rule: " + modelData + ". Supply it and the tutor can propose saving it"
                         size: 12; color: app.sine
                     }
                 }
@@ -984,8 +1096,7 @@ Item {
                     property var capture: pane.courseInfo.capture
                     Txt {
                         width: parent.width; wrapMode: Text.Wrap; textFormat: Text.PlainText
-                        text: (parent.capture && parent.capture.kind === "direct" ? "Memory change — " : "Memory agent — ")
-                            + (parent.capture ? (parent.capture.status || "").replace("_", " ") : "")
+                        text: "Save to memory?"
                         size: 12; weight: Font.DemiBold
                     }
                     Txt {
@@ -1070,20 +1181,23 @@ Item {
                 implicitHeight: 26
                 onClicked: { localChat.discardCapture(app.current); pane.refreshCourse() }
             }
-            Txt {
-                anchors.verticalCenter: parent.verticalCenter
-                text: "saved to memory only after Apply"
-                size: 11; color: app.muted; textFormat: Text.PlainText
-            }
         }
     }
 
     Rectangle {
         anchors.fill: composer; anchors.topMargin: 3; anchors.bottomMargin: -3
+        visible: composer.visible
         color: "#080E3927"; radius: composer.radius
+    }
+    Txt {
+        visible: !app.live
+        anchors { horizontalCenter: parent.horizontalCenter; bottom: footer.top; bottomMargin: 18 }
+        text: "No model connected"
+        size: 14; color: app.muted
     }
     Rectangle {
         id: composer
+        visible: app.live
         anchors { horizontalCenter: parent.horizontalCenter; bottom: footer.top }
         width: pane.columnWidth; height: composeColumn.implicitHeight + 25
         color: app.surface
@@ -1227,9 +1341,9 @@ Item {
                     visible: app.live
                     symbol: "globe"; iconSize: 16; gap: 6; size: 12; pad: 7
                     ink: pane.mcpOn ? app.green : app.muted
-                    text: composeColumn.width < 900 ? "" : "Tools: " + (pane.mcpOn ? "On" : "Off")
-                    tip: "External tools (web search, PDF creation) from servers you configure under Tools. "
-                         + "Calls run only after your approval; nothing is sent otherwise."
+                    text: composeColumn.width < 720 ? "" : "Tools"
+                    tip: (composeColumn.width < 720 ? "Tools, " + (pane.mcpOn ? "on" : "off") + ". " : "")
+                         + "Online search, PDFs and other connected tools"
                     onClicked: {
                         if (!localChat.mcpAvailable()) { app.dialog = "tools"; return }
                         mcpMenu.open()
@@ -1253,13 +1367,13 @@ Item {
                             Btn {
                                 objectName: "mcpManageTools"
                                 width: 230; start: true
-                                text: "Manage tools…"
+                                text: "Manage tools"
                                 onClicked: { app.dialog = "tools"; mcpMenu.close() }
                             }
                             Btn {
                                 objectName: "mcpResetAlways"
                                 width: 230; start: true
-                                text: "Reset always-allowed tools"
+                                text: "Ask again for every tool"
                                 tip: "Forget every always-allow decision; each tool asks again"
                                 onClicked: { localChat.resetMcpAlways(); mcpMenu.close() }
                             }
@@ -1272,12 +1386,9 @@ Item {
                     visible: app.live && !!localChat.courseMemory
                     symbol: "book-marked"; iconSize: 16; gap: 6; size: 12; pad: 7
                     ink: pane.courseEnabled() ? app.green : app.muted
-                    text: composeColumn.width < 720
-                        ? (pane.courseEnabled() ? "On" : "Off")
-                        : "Course memory: " + (pane.courseEnabled() ? "On" : "Off")
-                    tip: pane.courseEnabled()
-                        ? "Course memory on: opened course records and session notes are sent to " + app.modelSettings.model + " · click to turn off"
-                        : "Course memory off · when on, the tutor checks course records using " + app.modelSettings.model + ", may read pages of linked textbooks as untrusted reference (up to 4 per turn), and may propose saving rules, formulas or memory changes through the memory agent — every change is reviewed by you before saving"
+                    text: composeColumn.width < 720 ? "" : "Course memory"
+                    tip: (composeColumn.width < 720 ? "Course memory, " + (pane.courseEnabled() ? "on" : "off") + ". " : "")
+                        + "Look up your notes before answering"
                     onClicked: pane.toggleCourse()
                 }
                 Item { Layout.fillWidth: true }
@@ -1308,27 +1419,28 @@ Item {
         anchors.fill: parent
         keys: ["text/uri-list"]
         onEntered: drag => {
-            drag.accepted = drag.hasUrls && drag.urls.some(u => u.toString().toLowerCase().endsWith(".pdf"))
+            drag.accepted = drag.hasUrls && drag.urls.some(u => /\.(pdf|txt|md)$/i.test(u.toString()))
         }
         onDropped: drop => {
-            const pdfs = drop.urls.filter(u => u.toString().toLowerCase().endsWith(".pdf"))
-            if (pdfs.length) {
-                bookDialog.openFor(pdfs[0].toString())
+            const docs = drop.urls.filter(u => /\.(pdf|txt|md)$/i.test(u.toString()))
+            if (docs.length) {
+                pane.addToShelf(docs[0].toString())
                 drop.accepted = true
             }
         }
     }
-    BookDialog {
-        id: bookDialog
-        objectName: "bookDialog"
-        anchors.fill: parent
-        onAttachedPage: item => {
-            files.items = files.items.concat([item])
-            app.toast("Page attached to the composer.")
-        }
+    Connections {
+        target: typeof localChat !== "undefined" ? localChat : null
+        // single source of truth: adding the first server in the Tools screen
+        // switches tools on mid-chat without a restart
+        function onMcpToolsChanged() { pane.mcpOn = localChat.mcpEnabled() }
+        function onNotice(text) { app.toast(text) }
+    }
+    function openPdfFor(url) {
+        pane.addToShelf(url)
     }
     Component.onCompleted: {
-        files.pdfHandler = url => bookDialog.openFor(url)
+        files.pdfHandler = url => pane.addToShelf(url)
         // the tools on/off choice persists across chats and restarts
         if (typeof localChat !== "undefined") pane.mcpOn = localChat.mcpEnabled()
     }
@@ -1340,11 +1452,12 @@ Item {
             anchors.centerIn: parent; spacing: 6
             Glyph { name: "lock-keyhole"; size: 12; tint: app.muted; anchors.verticalCenter: parent.verticalCenter }
             Txt {
-                text: !app.live ? "UI preview  ·  No model connected"
+                text: !app.live ? "No model connected"
                       : app.modelSettings.ready ? (app.localOnly
-                          ? "Local only  ·  " + app.modelSettings.provider.name + "  ·  Pinned memory"
-                          : "Cloud  ·  " + app.modelSettings.provider.name + "  ·  Chat data leaves this device")
-                      : app.modelSettings.error ? "Model unavailable  ·  Open model settings"
+                          ? "On this computer"
+                          : "Cloud · " + app.modelSettings.provider.name + " · "
+                            + (pane.courseEnabled() ? "Chats and course notes are sent" : "Chats are sent"))
+                      : app.modelSettings.error ? "Model unavailable · Open model settings"
                       : app.localOnly ? "Checking local model…" : "Checking cloud model…"
                 color: app.muted; size: 12; textFormat: Text.PlainText
             }

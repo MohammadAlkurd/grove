@@ -768,6 +768,22 @@ class PinnedMemory:
         except (OSError, sqlite3.Error):
             return None
 
+    def count_book_refs(self, path):
+        """How many memory notes link to this exact file path."""
+        if self._broken():
+            return 0
+        try:
+            db = self._connect()
+            try:
+                row = db.execute("SELECT COUNT(*) FROM book_refs WHERE path=?", (str(path),)).fetchone()
+                return int(row[0]) if row else 0
+            except sqlite3.Error:
+                return 0
+            finally:
+                db.close()
+        except (OSError, sqlite3.Error):
+            return 0
+
     def children(self, node_id):
         if self._broken():
             return []

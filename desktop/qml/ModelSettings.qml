@@ -40,6 +40,7 @@ QtObject {
     property string runKey: ""
     readonly property string checkKey: JSON.stringify([key, effort])
     property var options: []
+    property string vision: "unknown"
     readonly property bool namedEffort: options.some(option => typeof option === "string")
     readonly property var effort: {
         if (overrideSelection) return overrideSelection.think
@@ -92,6 +93,8 @@ QtObject {
             store.error = problem
             store.ready = entries.length > 0 && !problem
             store.options = store.ready ? entries[0].options : []
+            store.vision = store.ready && entries[0].vision === true ? "yes"
+                : entries.length && entries[0].vision === false ? "no" : "unknown"
         }
         function onCheckUpdate(text, done) {
             store.checkReport = text

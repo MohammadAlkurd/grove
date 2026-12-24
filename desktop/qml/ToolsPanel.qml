@@ -19,8 +19,21 @@ Column {
     property var offered: []        // tools from inspect: {name, description, supported}
     property var picked: ({})       // tool name -> bool
     property string formError: ""
+    property bool pasteMode: false
 
-    function refresh() { state = localChat.mcpToolsState() }
+    function serverTitle(server) {
+        const known = {web: "Web search", latex: "PDF creator", images: "Image search"}
+        return known[server.name] || server.name
+    }
+    function readableTool(name) {
+        const known = {create_pdf: "Create PDF", web_search_exa: "Search the web", web_fetch_exa: "Read a web page",
+                       find_images: "Find pictures", fetch_image: "Fetch a picture"}
+        if (known[name]) return known[name]
+        const words = name.replace(/_/g, " ")
+        return words.charAt(0).toUpperCase() + words.slice(1)
+    }
+
+    function refresh() { if (typeof localChat !== "undefined") state = localChat.mcpToolsState() }
     function isUrl() { return /^https?:\/\//.test(targetField.text.trim()) }
 
     function buildEntry(withSecrets) {
@@ -136,7 +149,7 @@ Column {
     }
     Body {
         visible: !panel.state.installed
-        text: "MCP support is not installed. Run: " + localChat.mcpInstallHint()
+        text: "MCP support is not installed. Run: " + (typeof localChat !== "undefined" ? localChat.mcpInstallHint() : "")
         color: app.sine
     }
 
@@ -157,28 +170,17 @@ Column {
                 RowLayout {
                     width: parent.width
                     Txt {
-                        text: serverCard.modelData.name; weight: Font.DemiBold; size: 14
+                        text: panel.serverTitle(serverCard.modelData); weight: Font.DemiBold; size: 14
+                        elide: Text.ElideRight
+                    }
+                    Txt {
+                        text: serverCard.modelData.host; size: 12; color: app.muted
                         elide: Text.ElideRight; Layout.fillWidth: true
+                        horizontalAlignment: Text.AlignRight
                     }
-                    Txt { text: serverCard.modelData.host; size: 12; color: app.muted }
-                }
-                Repeater {
-                    model: serverCard.modelData.tools
-                    delegate: CheckBox {
-                        required property var modelData
-                        objectName: "toolbox-" + serverCard.modelData.name + "-" + modelData.name
-                        text: modelData.name + (modelData.description ? "  — " + modelData.description.slice(0, 60) : "")
-                        checked: !!modelData.enabled
-                        font.family: app.sans; font.pixelSize: 13
-                        onClicked: panel.formError =
-                            localChat.mcpToggleTool(serverCard.modelData.name, modelData.name, checked) || ""
-                    }
-                }
-                Row {
-                    spacing: 8
                     Btn {
                         objectName: "testServer-" + serverCard.modelData.name
-                        text: "Test"; size: 12; pad: 9
+                        text: "Test"; size: 12; pad: 9; implicitHeight: 28
                         onClicked: {
                             panel.testResult = ""
                             panel.testServer = serverCard.modelData.name
@@ -188,7 +190,7 @@ Column {
                     Btn {
                         objectName: "removeServer-" + serverCard.modelData.name
                         text: serverCard.confirming ? "Really remove?" : "Remove"
-                        size: 12; pad: 9; ink: app.sine
+                        size: 12; pad: 9; implicitHeight: 28; ink: app.muted
                         onClicked: {
                             if (serverCard.confirming) {
                                 panel.formError = localChat.mcpRemoveServer(serverCard.modelData.name) || ""
@@ -200,13 +202,25 @@ Column {
                     }
                     Btn {
                         visible: serverCard.confirming
-                        text: "Keep"; size: 12; pad: 9
+                        text: "Keep"; size: 12; pad: 9; implicitHeight: 28
                         onClicked: serverCard.confirming = false
                     }
-                    Txt {
-                        visible: serverCard.confirming
-                        text: "also deletes its keys and approvals"
-                        size: 12; color: app.muted; height: 36
+                }
+                Txt {
+                    visible: serverCard.confirming
+                    text: "Removing also deletes its keys and approvals."
+                    size: 12; color: app.muted
+                }
+                Repeater {
+                    model: serverCard.modelData.tools
+                    delegate: Check {
+                        required property var modelData
+                        objectName: "toolbox-" + serverCard.modelData.name + "-" + modelData.name
+                        text: panel.readableTool(modelData.name)
+                        tip: modelData.description || ""
+                        checked: !!modelData.enabled
+                        onClicked: panel.formError =
+                            localChat.mcpToggleTool(serverCard.modelData.name, modelData.name, checked) || ""
                     }
                 }
                 Txt {
@@ -221,13 +235,13 @@ Column {
     Txt {
         visible: (panel.state.servers || []).length === 0 && !panel.state.error
         objectName: "toolsEmpty"
-        text: "No tools configured yet. Add a preset below or connect your own server."
+        text: "No tools yet. Add one below."
         size: 13; color: app.muted; width: panel.width; wrapMode: Text.Wrap; textFormat: Text.PlainText
     }
 
     // ---- one-click presets ------------------------------------------------------
     Repeater {
-        model: panel.adding ? [] : localChat.mcpPresets()
+        model: panel.adding || typeof localChat === "undefined" ? [] : localChat.mcpPresets()
         delegate: Rectangle {
             required property var modelData
             visible: !(panel.state.servers || []).some(s => s.name === modelData.name)
@@ -259,7 +273,7 @@ Column {
         visible: !panel.adding
         objectName: "addAnother"
         width: panel.width; start: true; symbol: "plus"
-        text: "Add another server"
+        text: "Custom server"
         onClicked: panel.adding = true
     }
 
@@ -271,12 +285,22 @@ Column {
         Column {
             id: addCol
             x: 12; y: 10; width: parent.width - 24; spacing: 9
-            Txt { text: "Add a server"; weight: Font.DemiBold; size: 14 }
+            RowLayout {
+                width: parent.width
+                Txt { text: "Custom server"; weight: Font.DemiBold; size: 14; Layout.fillWidth: true }
+                Btn {
+                    objectName: "pasteSwap"
+                    text: panel.pasteMode ? "Fill in fields instead" : "Paste a configuration"
+                    size: 12; pad: 4; ink: app.muted
+                    onClicked: panel.pasteMode = !panel.pasteMode
+                }
+            }
 
-            Txt { text: "Paste a configuration (optional)"; size: 12; color: app.muted }
+            Txt { visible: panel.pasteMode; text: "Paste a configuration"; size: 12; color: app.muted }
             Rectangle {
+                visible: panel.pasteMode
                 width: parent.width; radius: 8; color: app.inset; border.color: app.line
-                height: 64
+                height: visible ? 64 : 0
                 Flickable {
                     anchors.fill: parent; anchors.margins: 6; clip: true
                     contentHeight: pasteEdit.implicitHeight
@@ -291,6 +315,7 @@ Column {
                 }
             }
             Btn {
+                visible: panel.pasteMode
                 objectName: "parsePaste"
                 text: "Use pasted configuration"; size: 12; pad: 9
                 enabled: !!pasteEdit.text.trim()
@@ -311,18 +336,19 @@ Column {
                 }
             }
 
-            Txt { text: "Name"; size: 12; color: app.muted }
-            Field { id: nameField; objectName: "serverName"; placeholderText: "web" }
-            Txt { text: "Command or URL"; size: 12; color: app.muted }
+            Txt { visible: !panel.pasteMode; text: "Name"; size: 12; color: app.muted }
+            Field { visible: !panel.pasteMode; id: nameField; objectName: "serverName"; placeholderText: "web" }
+            Txt { visible: !panel.pasteMode; text: "Command or URL"; size: 12; color: app.muted }
             Field {
+                visible: !panel.pasteMode
                 id: targetField; objectName: "serverTarget"
                 placeholderText: "https://example.com/mcp  or  /absolute/path/to/program"
             }
-            Txt { visible: !panel.isUrl(); text: "Arguments, one per line"; size: 12; color: app.muted }
+            Txt { visible: !panel.pasteMode && !panel.isUrl(); text: "Arguments, one per line"; size: 12; color: app.muted }
             Rectangle {
-                visible: !panel.isUrl()
+                visible: !panel.pasteMode && !panel.isUrl()
                 width: parent.width; radius: 8; color: app.inset; border.color: app.line
-                height: 56
+                height: visible ? 56 : 0
                 Flickable {
                     anchors.fill: parent; anchors.margins: 6; clip: true
                     contentHeight: argsEdit.implicitHeight
@@ -336,11 +362,12 @@ Column {
                 }
             }
 
-            Txt { text: "Keys (name and value — values are stored in the vault, never in the file)"
+            Txt { visible: !panel.pasteMode
+                  text: "Keys (name and value; values are stored in the vault, never in the file)"
                   size: 12; color: app.muted; width: parent.width; wrapMode: Text.Wrap; textFormat: Text.PlainText }
             ListModel { id: keyModel }
             Repeater {
-                model: keyModel
+                model: panel.pasteMode ? 0 : keyModel
                 delegate: RowLayout {
                     required property string keyName
                     required property string keyValue
@@ -380,6 +407,7 @@ Column {
                 }
             }
             Btn {
+                visible: !panel.pasteMode
                 objectName: "addKeyRow"
                 text: "Add a key"; size: 12; pad: 9; symbol: "plus"
                 onClicked: keyModel.append({keyName: "", keyValue: "", header: ""})
@@ -427,13 +455,14 @@ Column {
 
             Repeater {
                 model: panel.connected ? panel.offered : []
-                delegate: CheckBox {
+                delegate: Check {
                     required property var modelData
                     objectName: "offer-" + modelData.name
-                    text: modelData.name + (modelData.supported ? "" : "  — uses a schema Grove cannot validate")
+                    text: panel.readableTool(modelData.name)
+                    tip: modelData.supported ? (modelData.description || "")
+                        : "Uses a schema Grove cannot validate"
                     enabled: !!modelData.supported
                     checked: !!panel.picked[modelData.name]
-                    font.family: app.sans; font.pixelSize: 13
                     onClicked: {
                         const next = Object.assign({}, panel.picked)
                         next[modelData.name] = checked

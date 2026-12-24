@@ -112,15 +112,27 @@ def load_config():
     return servers, raw
 
 
+def env_var_name(server_name, key):
+    """Namespaced per-server variable the helper receives secrets through —
+    two servers naming the same KEY never receive each other's value."""
+    return "GROVE_MCP_" + str(server_name).encode().hex().upper() + "__" + key
+
+
+def secret_value(server_name, key):
+    """This server's own secret: the namespaced variable first, then a plain
+    exported one (same value for everyone by definition)."""
+    return os.environ.get(env_var_name(server_name, key)) or os.environ.get(key, "")
+
+
 def secrets_of(config):
     out = []
-    for server in config.values():
+    for server_name, server in config.items():
         for key in server.get("envKeys") or []:
-            value = os.environ.get(key, "")
+            value = secret_value(server_name, key)
             if value:
                 out.append(value)
         for key in (server.get("headerKeys") or {}).values():
-            value = os.environ.get(key, "")
+            value = secret_value(server_name, key)
             if value:
                 out.append(value)
     return out
@@ -161,20 +173,22 @@ def safe_error(text, secrets):
     return "The MCP server request failed."
 
 
-def child_env(server):
+def child_env(server_name, server):
     # minimal environment built from scratch: never the helper's own environ,
-    # which carries the user's full session including unrelated credentials
+    # which carries the user's full session including unrelated credentials;
+    # the stdio child still receives the plain KEY, resolved for THIS server
     env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": os.environ.get("HOME", "")}
     for key in server.get("envKeys") or []:
-        if os.environ.get(key):
-            env[key] = os.environ[key]
+        value = secret_value(server_name, key)
+        if value:
+            env[key] = value
     return env
 
 
-def server_headers(server):
+def server_headers(server_name, server):
     headers = {}
     for header, key in (server.get("headerKeys") or {}).items():
-        value = os.environ.get(key, "")
+        value = secret_value(server_name, key)
         if value:
             headers[header] = value
     return headers
@@ -237,16 +251,48 @@ def _supported_shape(schema, depth=0):
     return True
 
 
+def _strip_meta(schema):
+    """Mirror of the app's meta stripping ($schema/title/default) so inspect
+    reports the same support verdict as the flow."""
+    if not isinstance(schema, dict):
+        return schema
+    out = {}
+    for key, value in schema.items():
+        if key in ("$schema", "title", "default"):
+            continue
+        if key == "properties" and isinstance(value, dict):
+            out[key] = {k: _strip_meta(v) for k, v in value.items()}
+        elif key == "items":
+            out[key] = _strip_meta(value)
+        else:
+            out[key] = value
+    return out
+
+
 def inspect_supported(schema):
-    return _supported_shape(normalize_schema(schema))
+    return _supported_shape(_strip_meta(normalize_schema(schema)))
 
 
 # ---- PDF file extraction ----------------------------------------------------
 def sanitize_filename(name):
-    name = "".join(c for c in str(name or "") if c >= " " and c not in "/\\|?%*:<>\"" and ord(c) < 127)
-    name = name.strip().strip(".").strip()
+    # printable Unicode stays (an Arabic title must not become "document");
+    # control and bidi-format characters go, plus path-hostile punctuation
+    import unicodedata
+    out = []
+    for char in str(name or ""):
+        if unicodedata.category(char) in ("Cc", "Cf"):
+            continue
+        if char in "/\\|?%*:<>\"":
+            continue
+        out.append(char)
+    name = "".join(out).strip().strip(".").strip()
     name = re.sub(r"\s+", " ", name)
-    return name[:80].strip()
+    encoded = name.encode("utf-8")[:200]  # byte cap, never split mid-character
+    while True:
+        try:
+            return encoded.decode("utf-8").strip()
+        except UnicodeDecodeError:
+            encoded = encoded[:-1]
 
 
 def write_pdf(blob, base_name, folder):
@@ -335,13 +381,61 @@ def extract_files(result, arguments, secrets):
     return files, texts
 
 
+IMAGE_MIMES = ("image/png", "image/jpeg", "image/webp", "image/gif")
+MAX_IMAGE_BYTES = 8 * 1024 * 1024
+MAX_IMAGES_PER_CALL = 4
+
+
+def extract_images(result, secrets):
+    """Image content blocks from ANY server: png/jpeg/webp/gif up to 8 MB,
+    at most 4 per call. Metadata passes through redacted; a source link only
+    survives when it is http(s)."""
+    images = []
+    for block in getattr(result, "content", []) or []:
+        if len(images) >= MAX_IMAGES_PER_CALL:
+            break
+        if getattr(block, "type", "") != "image":
+            continue
+        mime = getattr(block, "mimeType", "") or ""
+        if mime not in IMAGE_MIMES:
+            continue
+        try:
+            data = base64.b64decode(getattr(block, "data", "") or "")
+        except Exception:
+            continue
+        if not data or len(data) > MAX_IMAGE_BYTES:
+            continue
+        meta = getattr(block, "meta", None) or getattr(block, "_meta", None) or {}
+        if not isinstance(meta, dict):
+            meta = {}
+        out = {"data": base64.b64encode(data).decode(), "mime": mime}
+        for key in ("title", "description"):
+            value = meta.get(key)
+            if isinstance(value, str) and value.strip():
+                out[key] = redact(value, secrets)[:300]
+        credit = meta.get("credit")
+        if isinstance(credit, dict):
+            clean_credit = {}
+            for key in ("author", "license"):
+                value = credit.get(key)
+                if isinstance(value, str) and value.strip():
+                    clean_credit[key] = redact(value, secrets)[:160]
+            if clean_credit:
+                out["credit"] = clean_credit
+        source = meta.get("source")
+        if isinstance(source, str) and source.startswith(("http://", "https://")):
+            out["source"] = source[:500]
+        images.append(out)
+    return images
+
+
 async def connect_server(name, server, stack):
     """Connect one server inside this task's exit stack. Returns a session or
     raises; the caller decides what failure means."""
     from mcp import ClientSession
     if server.get("url"):
         from mcp.client.streamable_http import streamablehttp_client
-        headers = server_headers(server)
+        headers = server_headers(name, server)
         async with asyncio.timeout(DISCOVERY_TIMEOUT):
             read, write, _ = await stack.enter_async_context(
                 streamablehttp_client(server["url"], headers=headers or None))
@@ -355,7 +449,7 @@ async def connect_server(name, server, stack):
     from mcp.client.stdio import stdio_client
     params = StdioServerParameters(
         command=command, args=list(server.get("args") or []),
-        env=child_env(server))
+        env=child_env(name, server))
     async with asyncio.timeout(DISCOVERY_TIMEOUT):
         read, write = await stack.enter_async_context(stdio_client(params))
         session = await stack.enter_async_context(ClientSession(read, write))
@@ -450,6 +544,9 @@ async def run():
             payload = {"text": text}
             if files:
                 payload["files"] = files
+            images = extract_images(result, secrets)
+            if images:
+                payload["images"] = images
             emit(payload)
         except asyncio.TimeoutError:
             emit({"error": "The MCP server did not respond in time."})
@@ -472,11 +569,13 @@ async def inspect_one():
         return
     secrets = []
     for key in server.get("envKeys") or []:
-        if os.environ.get(key):
-            secrets.append(os.environ[key])
+        value = secret_value(name, key)
+        if value:
+            secrets.append(value)
     for key in (server.get("headerKeys") or {}).values():
-        if os.environ.get(key):
-            secrets.append(os.environ[key])
+        value = secret_value(name, key)
+        if value:
+            secrets.append(value)
     has_command = isinstance(server.get("command"), str) and bool(server.get("command"))
     has_url = isinstance(server.get("url"), str) and bool(server.get("url"))
     if has_command == has_url:

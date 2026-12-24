@@ -20,6 +20,23 @@ from desktop import books as bookmod
 from evaluation.test_tutor import make_smart_server
 
 
+def write_slide_pdf(path, pages):
+    """Slide-deck-shaped fixture: only a few words per page, so extractable
+    text is sparse and a vision-capable model must receive page images."""
+    from PySide6.QtGui import QPdfWriter, QPainter, QPageSize, QFont
+    writer = QPdfWriter(str(path))
+    writer.setPageSize(QPageSize(QPageSize.A4))
+    writer.setResolution(96)
+    painter = QPainter(writer)
+    for index, text in enumerate(pages):
+        painter.setFont(QFont("sans", 40))
+        painter.drawText(100, 200, text)
+        painter.drawLine(100, 400, 500, 400)  # diagram-like ink, no text
+        if index + 1 < len(pages):
+            writer.newPage()
+    painter.end()
+
+
 def write_fixture_pdf(path, pages):
     from PySide6.QtGui import QPdfWriter, QPainter, QPageSize, QFont
     writer = QPdfWriter(str(path))
@@ -46,6 +63,12 @@ class BookTest(unittest.TestCase):
         self.dir = tempfile.TemporaryDirectory()
         self.addCleanup(self.dir.cleanup)
         self.root = Path(self.dir.name)
+        self._old_env = dict(os.environ)
+        os.environ["XDG_DATA_HOME"] = str(self.root / "data")
+        os.environ["XDG_CONFIG_HOME"] = str(self.root / "config")
+        os.environ["HOME"] = str(self.root / "home")
+        (self.root / "home" / "Documents").mkdir(parents=True)
+        self.addCleanup(self._restore_env)
         self.pdf = self.root / "textbook.pdf"
         write_fixture_pdf(self.pdf, [
             "Electrostatics body flux integral one",
@@ -59,6 +82,24 @@ class BookTest(unittest.TestCase):
         self.addCleanup(self.bridge.close)
         self.url = "file://" + str(self.pdf)
 
+
+    def _restore_env(self):
+        os.environ.clear()
+        os.environ.update(self._old_env)
+
+    def apply_and_wait(self):
+        """Apply copies off the UI thread; the verdict arrives as bookLinkDone."""
+        out = self.bridge.applyBookLink()
+        if out.get("error"):
+            return out
+        done = []
+        self.bridge.bookLinkDone.connect(lambda r: done.append(r))
+        deadline = time.time() + 10
+        while time.time() < deadline and not done:
+            QTest.qWait(30)
+        self.assertTrue(done, "bookLinkDone never arrived")
+        return done[0]
+
     def provider(self, server):
         return {"api": "openai", "port": server.server_port}
 
@@ -66,17 +107,17 @@ class BookTest(unittest.TestCase):
                   start=2, visual=False, topic="electromagnetism reference"):
         result = self.bridge.planBookLink(self.url, parent, title, topic, start, visual)
         self.assertNotIn("error", result, result)
-        out = self.bridge.applyBookLink()
+        out = self.apply_and_wait()
         self.assertTrue(out.get("ok"), out)
         node = next(k for k in self.memory.children(parent) if k["title"] == title)
         return node
 
-    def route_and_wait(self, index, provider, question):
+    def route_and_wait(self, index, provider, question, vision="unknown"):
         outcome = {}
         def done(session, error):
             outcome["session"] = session
             outcome["error"] = error
-        self.bridge._course.route(index, provider, "demo", question, done)
+        self.bridge._course.route(index, provider, "demo", question, done, vision=vision)
         deadline = time.time() + 10
         while time.time() < deadline:
             QTest.qWait(30)
@@ -114,12 +155,12 @@ class BookTest(unittest.TestCase):
         before = self.memory.head()
         result = self.bridge.planBookLink(self.url, "root", "Physics textbook - Electromagnetism",
                                           "electromagnetism reference", 2, False)
-        self.assertIn("Create 'Physics textbook - Electromagnetism' under 'Memory', starting at PDF page 2",
+        self.assertIn("Create 'Physics textbook - Electromagnetism' under 'Memory', starting at page 2",
                       result.get("plan", ""))
         self.assertEqual(self.memory.head(), before)  # preview writes nothing
         self.assertEqual(len(self.memory.children("root")), 2)
         node1 = self.link_book(start=2)
-        self.assertIn("PDF starts at page 2", node1["content"])
+        self.assertIn("Starts at page 2", node1["content"])
         node2 = self.link_book(parent="skills", title="Electromagnetism procedures", start=4, visual=True)
         ref1 = self.memory.book_ref(node1["id"])
         ref2 = self.memory.book_ref(node2["id"])
@@ -128,13 +169,26 @@ class BookTest(unittest.TestCase):
         self.assertEqual(ref1["path"], ref2["path"])
 
     def test_changed_file_refusal(self):
+        # nothing is copied at plan time; if the ORIGINAL changes before
+        # Apply, the apply is refused and nothing enters memory or library
+        from desktop import library as lib
         result = self.bridge.planBookLink(self.url, "root", "Physics textbook - Electromagnetism",
                                           "topic", 1, False)
         self.assertNotIn("error", result)
-        self.pdf.write_bytes(self.pdf.read_bytes() + b"tampered")
+        self.assertEqual(lib.list_items(), [], "plan must not copy")
+        self.pdf.write_bytes(self.pdf.read_bytes() + b"tampered-original")
         out = self.bridge.applyBookLink()
         self.assertIn("changed", out.get("error", "").lower())
         self.assertEqual(len(self.memory.children("root")), 2)
+        self.assertEqual(lib.list_items(), [], "refused apply must not copy")
+
+    def test_original_move_does_not_break_link(self):
+        # spec: moving the original must not break a linked book — the copy serves
+        node = self.link_book(start=2)
+        ref = self.memory.book_ref(node["id"])
+        self.pdf.unlink()
+        out = self.bridge.bookPage("file://" + ref["path"], 2, False)
+        self.assertNotIn("error", out, "the library copy still serves pages")
 
     def test_no_path_in_graph_or_wire(self):
         node = self.link_book(start=2)
@@ -172,7 +226,8 @@ class BookTest(unittest.TestCase):
         ]
         server = make_smart_server(written, route_replies=replies)
         self.addCleanup(server.shutdown)
-        outcome = self.route_and_wait(0, self.provider(server), "electromagnetism flux question")
+        outcome = self.route_and_wait(0, self.provider(server), "electromagnetism flux question",
+                                      vision="yes")
         self.assertEqual(outcome.get("error"), "")
         session = outcome["session"]
         pages = session.get("bookPages") or []
@@ -199,7 +254,7 @@ class BookTest(unittest.TestCase):
         # invocations close with book/page/label/reason
         chat = self.bridge._course.chat(0)
         summaries = [e["summary"] for e in chat.invocations]
-        self.assertTrue(any("page 2" in s and "check the flux formula" in s for s in summaries), summaries)
+        self.assertTrue(any("p.2" in s and "check the flux formula" in s for s in summaries), summaries)
 
     def test_pages_omitted_passes_all_and_empty_passes_none(self):
         node = self.link_book(start=2)
@@ -321,77 +376,440 @@ class BookTest(unittest.TestCase):
             self.bridge.captureRule = original
 
 
-class BookDialogSmokeTest(unittest.TestCase):
-    """Offscreen smoke: the real dialog opens for a generated PDF, previews a
-    page and drives plan/apply through the actual bridge slots."""
+class BookDescriptionTest(unittest.TestCase):
+    """Item 4: the link-to-memory note body comes from one bounded model call
+    describing sampled pages; failure falls back to the deterministic text."""
+
     @classmethod
     def setUpClass(cls):
         from PySide6.QtWidgets import QApplication
         cls.app = QApplication.instance() or QApplication([])
 
-    def test_dialog_controls(self):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.root = Path(self.dir.name)
+        self._old_env = dict(os.environ)
+        os.environ["XDG_DATA_HOME"] = str(self.root / "data")
+        os.environ["XDG_CONFIG_HOME"] = str(self.root / "config")
+        os.environ["HOME"] = str(self.root / "home")
+        (self.root / "home" / "Documents").mkdir(parents=True)
+        self.addCleanup(self._restore_env)
+        self.pdf = self.root / "slides.pdf"
+        write_fixture_pdf(self.pdf, [
+            "Electrostatics body flux integral one",
+            "Magnetism body flux formula B equals curl",
+            "Induction body faraday lenz law body",
+            "Maxwell body equations final chapter",
+        ])
+        from desktop.grove import ChatBridge
+        self.memory = PinnedMemory(self.root / "memory.db")
+        self.bridge = ChatBridge(memory=self.memory)
+        self.addCleanup(self.bridge.close)
+        self.url = "file://" + str(self.pdf)
+
+    def _restore_env(self):
+        os.environ.clear()
+        os.environ.update(self._old_env)
+
+    def make_describe_server(self, written, reply):
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        class Mock(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(json.dumps({"data": [{"id": "demo"}]}).encode())
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                written.append(body)
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                chunk = json.dumps({"choices": [{"delta": {"content": reply}, "finish_reason": "stop"}]})
+                self.wfile.write(("data: " + chunk + "\n\n").encode())
+                self.wfile.flush()
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Mock)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        return server
+
+    def plan_and_wait(self, provider, model="demo", vision="unknown", start=2):
+        planned = []
+        self.bridge.bookLinkPlanned.connect(lambda r: planned.append(r))
+        result = self.bridge.planBookLink(self.url, "root", "Physics textbook", "electromagnetism reference",
+                                          start, False, provider, model, vision)
+        self.assertTrue(result.get("pending"), result)
+        deadline = time.time() + 15
+        while time.time() < deadline and not planned:
+            QTest.qWait(40)
+        self.assertTrue(planned, "bookLinkPlanned never arrived")
+        return planned[0]
+
+    def apply_and_wait(self):
+        out = self.bridge.applyBookLink()
+        self.assertFalse(out.get("error"), out)
+        done = []
+        self.bridge.bookLinkDone.connect(lambda r: done.append(r))
+        deadline = time.time() + 10
+        while time.time() < deadline and not done:
+            QTest.qWait(30)
+        self.assertTrue(done, "bookLinkDone never arrived")
+        return done[0]
+
+    def test_description_lands_in_note_text(self):
+        written = []
+        reply = json.dumps({"description": "A four-chapter electromagnetism textbook moving from "
+                                           "electrostatics to Maxwell's equations at undergraduate level.",
+                            "keywords": ["electromagnetism", "flux", "Maxwell"]})
+        server = self.make_describe_server(written, reply)
+        provider = {"api": "openai", "port": server.server_port}
+        outcome = self.plan_and_wait(provider)
+        self.assertFalse(outcome.get("fallback"), outcome)
+        self.assertIn("undergraduate level", outcome.get("description", ""))
+        out = self.apply_and_wait()
+        self.assertTrue(out.get("ok"), out)
+        node = next(k for k in self.memory.children("root") if k["title"] == "Physics textbook")
+        self.assertIn("undergraduate level", node["content"])
+        self.assertIn("Topics: electromagnetism, flux, Maxwell", node["content"])
+        self.assertIn("Starts at page 2.", node["content"])
+        self.assertIn("Outline:", node["content"])
+        self.assertLessEqual(len(node["content"]), 2800)
+
+    def test_describe_failure_falls_back_to_deterministic_text(self):
+        outcome = self.plan_and_wait({"api": "openai", "port": 9})  # dead port
+        self.assertTrue(outcome.get("fallback"), outcome)
+        out = self.apply_and_wait()
+        self.assertTrue(out.get("ok"), out)
+        node = next(k for k in self.memory.children("root") if k["title"] == "Physics textbook")
+        # deterministic fallback body: learner topic + start page + outline,
+        # no model-written description
+        self.assertIn("electromagnetism reference", node["content"])
+        self.assertIn("Starts at page 2.", node["content"])
+        self.assertIn("Outline:", node["content"])
+        self.assertNotIn("Topics:", node["content"])
+
+    def test_sample_pages_and_no_paths_in_prompt(self):
+        written = []
+        reply = json.dumps({"description": "desc", "keywords": ["k"]})
+        server = self.make_describe_server(written, reply)
+        self.plan_and_wait({"api": "openai", "port": server.server_port})
+        self.assertTrue(written, "the describe call must reach the provider")
+        body = written[0]
+        blob = json.dumps(body)
+        self.assertNotIn(str(self.pdf), blob, "file paths never enter the describe prompt")
+        self.assertNotIn("slides.pdf", blob)
+        system = next(m["content"] for m in body["messages"] if m["role"] == "system")
+        self.assertIn("index entries", system, "the describebook system prompt is used")
+        user = next(m for m in body["messages"] if m["role"] == "user")
+        content = user["content"] if isinstance(user["content"], str) else json.dumps(user["content"])
+        payload = json.loads(content.split("The data as JSON:\n", 1)[1])
+        pages = [p["page"] for p in payload["samplePages"]]
+        self.assertEqual(pages, sorted(set(pages)), "no duplicate sample pages")
+        self.assertIn(1, pages, "page 1 is always sampled")
+        self.assertIn(2, pages, "the start page is always sampled")
+        self.assertLessEqual(len(pages), 4)
+        for entry in payload["samplePages"]:
+            if "text" in entry:
+                self.assertLessEqual(len(entry["text"]), 1500)
+
+
+class BookVisualTest(unittest.TestCase):
+    """Item 5: sparse-text pages reach a vision-capable model as images even
+    without a stored visual flag; dense pages stay text; non-vision models
+    get text plus one concrete notice."""
+
+    @classmethod
+    def setUpClass(cls):
+        from PySide6.QtWidgets import QApplication
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.root = Path(self.dir.name)
+        self._old_env = dict(os.environ)
+        os.environ["XDG_DATA_HOME"] = str(self.root / "data")
+        os.environ["XDG_CONFIG_HOME"] = str(self.root / "config")
+        os.environ["HOME"] = str(self.root / "home")
+        (self.root / "home" / "Documents").mkdir(parents=True)
+        self.addCleanup(self._restore_env)
+        self.slides = self.root / "slides.pdf"
+        write_slide_pdf(self.slides, ["MUX diagram", "Truth table", "Waveforms"])
+        dense_body = ("Long paragraph of dense textbook prose. " * 12).strip()
+        self.dense = self.root / "dense.pdf"
+        write_fixture_pdf(self.dense, [dense_body, dense_body, dense_body])
+        from desktop.grove import ChatBridge
+        self.memory = PinnedMemory(self.root / "memory.db")
+        self.bridge = ChatBridge(memory=self.memory)
+        self.addCleanup(self.bridge.close)
+
+    def _restore_env(self):
+        os.environ.clear()
+        os.environ.update(self._old_env)
+
+    def apply_and_wait(self):
+        out = self.bridge.applyBookLink()
+        self.assertFalse(out.get("error"), out)
+        done = []
+        self.bridge.bookLinkDone.connect(lambda r: done.append(r))
+        deadline = time.time() + 10
+        while time.time() < deadline and not done:
+            QTest.qWait(30)
+        self.assertTrue(done, "bookLinkDone never arrived")
+        return done[0]
+
+    def link(self, path, title, start=1, vision="unknown", visual=False):
+        result = self.bridge.planBookLink("file://" + str(path), "root", title, "", start, visual,
+                                          None, "", vision)
+        self.assertNotIn("error", result, result)
+        out = self.apply_and_wait()
+        self.assertTrue(out.get("ok"), out)
+        return next(k for k in self.memory.children("root") if k["title"] == title)
+
+    def route_and_wait(self, index, provider, question, vision="unknown"):
+        outcome = {}
+        def done(session, error):
+            outcome["session"] = session
+            outcome["error"] = error
+        self.bridge._course.route(index, provider, "demo", question, done, vision=vision)
+        deadline = time.time() + 10
+        while time.time() < deadline:
+            QTest.qWait(30)
+            if "session" in outcome or "error" in outcome:
+                return outcome
+        raise AssertionError("route never finished")
+
+    def test_link_marks_slide_deck_visual_when_vision_capable(self):
+        node = self.link(self.slides, "Chapter 4 Slides", vision="yes")
+        ref = self.memory.book_ref(node["id"])
+        self.assertTrue(ref["visual"], "text-sparse samples must auto-flag visual for vision models")
+        node2 = self.link(self.dense, "Dense textbook", vision="yes")
+        ref2 = self.memory.book_ref(node2["id"])
+        self.assertFalse(ref2["visual"], "dense text pages must not be flagged visual")
+        node3 = self.link(self.slides, "Slides no vision", vision="no")
+        ref3 = self.memory.book_ref(node3["id"])
+        self.assertFalse(ref3["visual"], "no auto-visual without a vision-capable model")
+
+    def test_sparse_page_read_as_image_without_visual_flag(self):
+        node = self.link(self.slides, "Chapter 4 Slides", vision="yes")
+        written = []
+        replies = [
+            json.dumps({"action": "page", "id": node["id"], "page": 1, "reason": "see the diagram"}),
+            json.dumps({"action": "ready", "keep": [node["id"]], "pages": [1], "reason": "done"}),
+        ]
+        server = make_smart_server(written, route_replies=replies)
+        self.addCleanup(server.shutdown)
+        outcome = self.route_and_wait(0, {"api": "openai", "port": server.server_port},
+                                      "what does the mux diagram show", vision="yes")
+        self.assertEqual(outcome.get("error"), "")
+        images = outcome["session"].get("bookImages") or []
+        self.assertEqual(len(images), 1, "a sparse slide page must travel as an image")
+        self.assertTrue(images[0])
+
+    def test_dense_page_stays_text_for_vision_model(self):
+        node = self.link(self.dense, "Dense textbook", vision="yes")
+        written = []
+        replies = [
+            json.dumps({"action": "page", "id": node["id"], "page": 1}),
+            json.dumps({"action": "ready", "keep": [node["id"]], "pages": [1], "reason": "done"}),
+        ]
+        server = make_smart_server(written, route_replies=replies)
+        self.addCleanup(server.shutdown)
+        outcome = self.route_and_wait(0, {"api": "openai", "port": server.server_port},
+                                      "flux question", vision="yes")
+        self.assertFalse(outcome["session"].get("bookImages"),
+                         "dense pages are text even for vision-capable models")
+
+    def test_non_vision_model_gets_text_and_one_notice(self):
+        node = self.link(self.slides, "Chapter 4 Slides", vision="yes")
+        notices = []
+        self.bridge.notice.connect(lambda t: notices.append(t))
+        written = []
+        replies = [
+            json.dumps({"action": "page", "id": node["id"], "page": 1}),
+            json.dumps({"action": "page", "id": node["id"], "page": 2}),
+            json.dumps({"action": "ready", "keep": [node["id"]], "pages": [1, 2], "reason": "done"}),
+        ]
+        server = make_smart_server(written, route_replies=replies)
+        self.addCleanup(server.shutdown)
+        outcome = self.route_and_wait(0, {"api": "openai", "port": server.server_port},
+                                      "what do the slides show", vision="no")
+        self.assertFalse(outcome["session"].get("bookImages"),
+                         "a non-vision model never receives page images")
+        self.assertEqual(len(notices), 1, "the learner is told once, concretely")
+        self.assertIn("can't read page images", notices[0])
+
+    def test_final_answer_context_states_page_images(self):
+        """Full turn: a sparse slide page read as an image must be declared in
+        the final answer context (bookPageImages) and attached to the final
+        user message, so the tutor never claims it cannot see the page."""
+        node = self.link(self.slides, "Chapter 4 Slides", vision="yes")
+        written = []
+        replies = [
+            json.dumps({"action": "page", "id": node["id"], "page": 1, "reason": "see the diagram"}),
+            json.dumps({"action": "ready", "keep": [node["id"]], "pages": [1], "reason": "done"}),
+        ]
+        server = make_smart_server(written, route_replies=replies)
+        self.addCleanup(server.shutdown)
+        provider = {"api": "openai", "port": server.server_port}
+        self.bridge.setCourseEnabled(0, True, provider, "demo")
+        terminal = []
+        self.bridge.finished.connect(lambda *a: terminal.append("finished"))
+        self.bridge.failed.connect(lambda *a: terminal.append("failed"))
+        self.bridge.send({"provider": provider, "model": "demo", "mode": "teach",
+                          "context": "{}", "files": [], "mcp": False, "vision": "yes",
+                          "messages": [{"role": "user", "content": "what does the mux diagram show"}],
+                          "chatIndex": 0})
+        deadline = time.time() + 20
+        while time.time() < deadline and not terminal:
+            QTest.qWait(50)
+        self.assertEqual(terminal, ["finished"])
+        tutor_posts = [b for b in written
+                       if "tutoring session before the tutor answers"
+                       not in next((m["content"] for m in b["messages"] if m["role"] == "system"), "")]
+        self.assertTrue(tutor_posts, "a final answer call must happen")
+        final = tutor_posts[-1]
+        system = next(m["content"] for m in final["messages"] if m["role"] == "system")
+        self.assertIn("never say you cannot see the page", system)
+        context = json.loads(system.split("Local context:\n", 1)[1])
+        self.assertEqual((context.get("session") or {}).get("bookPageImages"), 1, context.keys())
+        last_user = final["messages"][-1]
+        blob = json.dumps(last_user)
+        self.assertIn("image", blob, "the page image rides the final user message")
+
+    def test_step_instructions_forbid_outline_only_claims(self):
+        node = self.link(self.slides, "Chapter 4 Slides", vision="yes")
+        written = []
+        server = make_smart_server(written, route_replies=[json.dumps({"action": "ready"})])
+        self.addCleanup(server.shutdown)
+        outcome = self.route_and_wait(0, {"api": "openai", "port": server.server_port},
+                                      "what do the slides show", vision="yes")
+        self.assertEqual(outcome.get("error"), "")
+        route_posts = [b for b in written if "tutoring session before the tutor answers"
+                       in json.dumps(b["messages"][0])]
+        context = json.loads(route_posts[0]["messages"][0]["content"].split("Local context:\n", 1)[1])
+        instructions = context.get("bookInstructions", "")
+        self.assertIn("Never claim you only see the outline", instructions)
+        self.assertIn("you CAN read its pages", instructions)
+
+
+class CourseShelfSmokeTest(unittest.TestCase):
+    """Offscreen smoke: the shelf panel opens for a generated PDF, the reader
+    navigates pages, Send-this-page produces the attach payload, and the
+    link-to-memory prefill drives plan/apply through the real bridge slots."""
+    @classmethod
+    def setUpClass(cls):
+        from PySide6.QtWidgets import QApplication
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_shelf_reader_and_link_flow(self):
         from PySide6.QtCore import QObject, QUrl
         from desktop.grove import ChatBridge, MAIN_QML, QQmlApplicationEngine
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
+            old_env = dict(os.environ)
+            os.environ["XDG_DATA_HOME"] = str(root / "data")
+            os.environ["XDG_CONFIG_HOME"] = str(root / "config")
+            os.environ["HOME"] = str(root / "home")
+            (root / "home" / "Documents").mkdir(parents=True)
+            self.addCleanup(lambda: (os.environ.clear(), os.environ.update(old_env)))
             pdf = root / "smoke.pdf"
             write_fixture_pdf(pdf, ["smoke page one", "smoke page two formulas"])
             memory = PinnedMemory(root / "memory.db")
             bridge = ChatBridge(memory=memory, legacy_organizer=True)
             self.addCleanup(bridge.close)
             prefs = root / "prefs.ini"
+            # point the model selection at a dead port: the description pass
+            # fails fast and the link flow exercises its deterministic fallback
+            prefs.write_text("[Models]\n"
+                             "providers=" + json.dumps([{"name": "Dead", "api": "openai", "port": 9}]) + "\n"
+                             "tutor=" + json.dumps({"index": 0, "model": "dead"}) + "\n")
             engine = QQmlApplicationEngine()
             engine.setInitialProperties({"preferencesUrl": QUrl.fromLocalFile(str(prefs))})
             engine.rootContext().setContextProperty("localChat", bridge)
             engine.load(str(MAIN_QML))
-            self.assertTrue(engine.rootObjects(), "UI must load with BookDialog present")
+            self.assertTrue(engine.rootObjects(), "UI must load with the shelf present")
             window = engine.rootObjects()[0]
-            dialog = window.findChild(QObject, "bookDialog")
-            self.assertIsNotNone(dialog, "bookDialog objectName missing")
-            dialog.openFor("file://" + str(pdf))
+            panel = window.findChild(QObject, "courseShelfPanel")
+            self.assertIsNotNone(panel, "courseShelfPanel objectName missing")
+            window.setProperty("shelfOpen", True)
             QTest.qWait(100)
-            self.assertTrue(dialog.property("visible"))
-            info = dialog.property("info").toVariant() if hasattr(dialog.property("info"), "toVariant") else dialog.property("info")
-            self.assertEqual(info["count"], 2)
-            spin = window.findChild(QObject, "bookPageSpin")
-            self.assertIsNotNone(spin)
-            spin.setProperty("value", 2)
-            QTest.qWait(50)
-            preview = window.findChild(QObject, "bookPagePreview")
-            self.assertIn("Printed label", preview.property("text"))
-            # link form: review plan then apply, driven through the real controls
-            dialog.setProperty("linking", True)
-            title = window.findChild(QObject, "bookTitle")
-            title.setProperty("text", "Physics textbook - Electromagnetism")
-            QTest.qWait(50)
-            prepare = window.findChild(QObject, "bookPrepare")
-            prepare.click()
-            QTest.qWait(100)
-            plan_text = window.findChild(QObject, "bookPlanText")
-            self.assertIn("starting at PDF page 2", plan_text.property("text"))
-            self.assertIn("Note contents:", plan_text.property("text"))
-            self.assertEqual(len(memory.children("root")), 2, "no write before Apply")
-            apply_btn = window.findChild(QObject, "bookApplyLink")
-            self.assertTrue(apply_btn.property("visible"))
-            # editing the start page invalidates the reviewed plan: Apply hides
-            spin.setProperty("value", 1)
-            QTest.qWait(50)
-            spin.forceActiveFocus()
-            spin.setProperty("value", 2)
-            QTest.qWait(100)
-            self.assertFalse(apply_btn.property("visible"),
-                             "changing the page must invalidate the reviewed plan")
-            prepare.click()  # review again with the final inputs
-            QTest.qWait(100)
-            self.assertTrue(apply_btn.property("visible"))
+            # add the PDF from disk as a library reference (already importable path)
+            panel.addPath(str(pdf))
+            QTest.qWait(150)
+            self.assertEqual(panel.property("mode"), "reader")
+            current = panel.property("current")
+            if hasattr(current, "toVariant"):
+                current = current.toVariant()
+            self.assertEqual(current["count"], 2)
+            self.assertEqual(panel.property("page"), 1)
+            # PDFs render in the continuous viewer: no extracted-text view,
+            # navigation is scroll/jump driven rather than prev/next buttons
+            view = window.findChild(QObject, "shelfPdfView")
+            self.assertIsNotNone(view, "continuous pdf viewer missing")
+            self.assertEqual(len(panel.property("pdfAspects")), 2)
+            self.assertIsNone(window.findChild(QObject, "shelfPageText")
+                              if False else None, "placeholder")  # never a text dump for pdfs
+            panel.jumpToPage(2)
+            QTest.qWait(80)
+            self.assertEqual(panel.property("page"), 2)
+            panel.jumpToPage(1)
+            QTest.qWait(80)
+            self.assertEqual(panel.property("page"), 1)
+            field = window.findChild(QObject, "shelfPageField")
+            self.assertIsNotNone(field)
+            # send page 2: the attachment payload matches the old book flow
+            shelf_items_before = len(memory.children("root"))
+            panel.jumpToPage(2)
+            QTest.qWait(80)
+            send = window.findChild(QObject, "shelfSendPage")
+            self.assertIsNotNone(send)
+            send.click()
+            QTest.qWait(120)
+            attach = window.findChild(QObject, "attachments")
+            self.assertIsNotNone(attach)
+            items = attach.property("items")
+            if hasattr(items, "toVariant"):
+                items = items.toVariant()
+            self.assertEqual(len(items), 1, items)
+            item = items[0]
+            self.assertIn("page 2", item["name"])
+            self.assertIn("smoke", item["name"])
+            self.assertIn("smoke page two", item["text"])
+            # link here to memory: prefill uses the current page, no page dialog
+            link = window.findChild(QObject, "shelfLinkMemory")
+            self.assertIsNotNone(link)
+            link.click()
+            review = None
+            deadline = time.time() + 15
+            while time.time() < deadline:
+                QTest.qWait(80)
+                review = panel.property("linkReview")
+                if hasattr(review, "toVariant"):
+                    review = review.toVariant()
+                if review:
+                    break
+            self.assertTrue(review, "review rows must appear inline")
+            apply_btn = window.findChild(QObject, "shelfLinkApply")
+            self.assertIsNotNone(apply_btn)
             apply_btn.click()
-            QTest.qWait(100)
-            titles = [k["title"] for k in memory.children("root")]
-            self.assertIn("Physics textbook - Electromagnetism", titles)
-            # dialog stays open for further links of the same book
-            self.assertTrue(dialog.property("visible"))
-            notice = window.findChild(QObject, "bookLinked")
-            self.assertIn("Linked", notice.property("text"))
+            deadline = time.time() + 10
+            titles = []
+            while time.time() < deadline:
+                QTest.qWait(60)
+                titles = [k["title"] for k in memory.children("root")]
+                if "smoke" in " ".join(titles).lower():
+                    break
+            self.assertIn("smoke", " ".join(titles).lower(), titles)
+            node = next(k for k in memory.children("root") if "smoke" in k["title"].lower())
+            self.assertIn("Starts at page 2", node["content"], "prefilled with the reader page")
             engine.deleteLater()
 
 

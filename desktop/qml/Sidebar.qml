@@ -27,7 +27,7 @@ Rectangle {
         }
         Item { implicitHeight: 14 }
         Repeater {
-            model: [["Search chats","search","search"],["Library","library","library"],["Memory","waypoints","memory"],["Study goals","target","goals"]]
+            model: [["Search chats","search","search"],["Library","library","library"],["Memory","waypoints","memory"]]
             Btn {
                 required property var modelData
                 readonly property bool isMemory: modelData[2] === "memory"
@@ -68,8 +68,10 @@ Rectangle {
                         property var indices: {
                             let ids = app.chats.map((chat,i) => i).filter(i =>
                                 !app.chats[i].deleted && !app.chats[i].archived
+                                && ((app.chats[i].messages || []).length > 0 || app.chats[i].pinned)
                                 && Boolean(app.chats[i].pinned) === (index === 0))
-                            return ids.sort((a,b) => a >= 7 || b >= 7 ? b-a : a-b)
+                            // newest activity first
+                            return ids.sort((a,b) => (app.chats[b].updated || 0) - (app.chats[a].updated || 0))
                         }
                         visible: indices.length > 0
                         spacing: 2
@@ -79,28 +81,33 @@ Rectangle {
                         }
                         Repeater {
                             model: section.indices
-                            Row {
+                            Item {
+                                id: chatRow
                                 required property int modelData
-                                width: history.width; spacing: 0
+                                width: history.width; height: 39
                                 property bool selected: app.current === modelData
                                 Btn {
-                                    width: history.width - manageBtn.width
+                                    id: chatBtn
+                                    width: history.width
                                     height: 39; start: true; pad: 13; gap: 10
-                                    size: 14; text: app.chats[parent.modelData].title
-                                    weight: parent.selected ? Font.DemiBold : Font.Normal
+                                    size: 14; text: app.chats[chatRow.modelData].title
+                                    endPad: manageBtn.visible ? 36 : 13
+                                    weight: chatRow.selected ? Font.DemiBold : Font.Normal
                                     symbol: section.index === 0 ? "pin" : "message-square"
-                                    iconSize: 16; ink: parent.selected ? app.green : app.dark ? "#CEDAD3" : "#46524B"
-                                    fill: parent.selected ? app.mint : "transparent"
-                                    over: parent.selected ? (app.dark ? "#2D5745" : "#D6E6DD") : navHover
-                                    onClicked: app.selectChat(parent.modelData)
+                                    iconSize: 16; ink: chatRow.selected ? app.green : app.dark ? "#CEDAD3" : "#46524B"
+                                    fill: chatRow.selected ? app.mint : "transparent"
+                                    over: chatRow.selected ? (app.dark ? "#2D5745" : "#D6E6DD") : navHover
+                                    onClicked: app.selectChat(chatRow.modelData)
                                 }
                                 Btn {
                                     id: manageBtn
-                                    objectName: "manageChat-" + parent.modelData
+                                    objectName: "manageChat-" + chatRow.modelData
+                                    visible: chatRow.selected || chatBtn.hovered || hovered
+                                    anchors.right: parent.right; anchors.rightMargin: 4
                                     width: 30; height: 39; symbol: "ellipsis"; iconSize: 15
-                                    ink: app.muted; fill: "transparent"; over: navHover
+                                    ink: app.muted; fill: "transparent"
                                     tip: "Manage chat"
-                                    onClicked: app.manageChat(parent.modelData)
+                                    onClicked: app.manageChat(chatRow.modelData)
                                 }
                             }
                         }
@@ -108,7 +115,8 @@ Rectangle {
                 }
                 Column {
                     width: history.width
-                    property var archivedIndices: app.chats.map((chat,i) => i).filter(i => !app.chats[i].deleted && app.chats[i].archived).reverse()
+                    property var archivedIndices: app.chats.map((chat,i) => i).filter(i => !app.chats[i].deleted && app.chats[i].archived)
+                        .sort((a,b) => (app.chats[b].updated || 0) - (app.chats[a].updated || 0))
                     visible: archivedIndices.length > 0
                     spacing: 2
                     Btn {
@@ -151,20 +159,13 @@ Rectangle {
                 }
             }
         }
-        Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: app.line; Layout.topMargin: 10; Layout.bottomMargin: 14 }
-        RowLayout {
-            spacing: 11
-            Layout.leftMargin: 7
-            Rectangle {
-                implicitWidth: 36; implicitHeight: 36; radius: 18; color: app.dark ? app.mint : "#DEE6D8"
-                Txt { text: "MK"; color: app.green; weight: Font.DemiBold; anchors.centerIn: parent; size: 14 }
-            }
-            Column {
-                Layout.fillWidth: true; spacing: 1
-                Txt { text: "Mohammad"; weight: Font.DemiBold; size: 14 }
-                Txt { text: app.localOnly ? "Local only" : "Cloud allowed"; size: 12; color: app.muted }
-            }
-            Btn { symbol: "settings"; iconSize: 19; ink: app.muted; tip: "Settings   Ctrl+,"; onClicked: app.dialog = "settings" }
+        Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: app.line; Layout.topMargin: 10; Layout.bottomMargin: 8 }
+        Btn {
+            Layout.fillWidth: true; implicitHeight: app.height > 775 ? 42 : 36
+            start: true; gap: 13; pad: 14; text: "Settings"; symbol: "settings"
+            hint: "Ctrl ,"; over: navHover; ink: app.ink
+            tip: "Settings   Ctrl+,"
+            onClicked: app.dialog = "settings"
         }
     }
 }

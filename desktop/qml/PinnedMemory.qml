@@ -69,8 +69,8 @@ Column {
 
     Txt { text: "Pinned memory"; weight: Font.DemiBold; size: 15 }
     Note {
-        text: "One short note per scope. The note is sent with every matching chat turn, including to cloud providers when one is selected."
-        color: app.sine
+        text: "A short note Grove reads with every message."
+            + (pins.memoryProvider.cloud ? " It is sent to " + pins.memoryProvider.name + "." : "")
     }
     Row {
         spacing: 5
@@ -133,11 +133,7 @@ Column {
         }
     }
     Rectangle { width: parent.width; height: 1; color: app.line }
-    Txt { text: "Ask the memory agent"; weight: Font.DemiBold; size: 15 }
-    Note {
-        text: "The selected note and your request are sent to " + (pins.memoryProvider.name || "the selected provider")
-            + " · " + store.memory.model + ". Nothing is saved without your approval."
-    }
+    Txt { text: "Ask for a change"; weight: Font.DemiBold; size: 15 }
     Input {
         id: pinRequest
         objectName: "pinRequest"

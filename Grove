@@ -6,4 +6,7 @@ if [ -x /usr/bin/cargo ]; then
 else
     cargo build --quiet --locked --jobs 2
 fi
+if [ -x .venv/bin/python ]; then
+    exec .venv/bin/python -m desktop.grove
+fi
 exec python3 -m desktop.grove

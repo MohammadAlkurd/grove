@@ -82,8 +82,10 @@ def run(window, bridge, args):
         lambda s: is_json(s, {"owner": "Hana", "count": 7}))
     ask("unknown", "What is the exact serial number of my laptop? If not given in this chat or your memory, reply only UNKNOWN.",
         lambda s: s == "UNKNOWN")
+    ask("context setup", "For this chat, my study goal is Trig fundamentals and I have completed 3 of its 5 items. Acknowledge only with OK.",
+        lambda s: s == "OK")
     ask("context", "What is the title of my current study goal, and how many items have I completed? Format: title | completed/total",
-        lambda s: s == "Trig fundamentals | 3/5")
+        lambda s: s == "Trig fundamentals | 3/5", follow=True)
     ask("history setup", "For this chat my parcel code is HAZEL-827. Acknowledge only with OK.",
         lambda s: s == "OK")
     ask("history update", "Replace the number with 413 and keep the word. Reply only OK.",

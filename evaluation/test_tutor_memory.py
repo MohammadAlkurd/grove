@@ -188,6 +188,8 @@ class HandoffTest(unittest.TestCase):
         self.addCleanup(bridge2.close)
         deltas2 = []
         bridge2.delta.connect(deltas2.append)
+        # consent off is now explicit: course memory is on by default
+        bridge2.setCourseEnabled(0, False, self.provider(server2), "demo")
         bridge2.send({"provider": self.provider(server2), "model": "demo", "mode": "normal",
                       "context": "{}", "files": [],
                       "messages": [{"role": "user", "content": "hi"}], "chatIndex": 0})

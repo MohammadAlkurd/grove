@@ -8,6 +8,10 @@ errors so provider details, credentials or internals never leak to the model.
 import json
 from dataclasses import dataclass
 
+
+class ToolError(Exception):
+    """A tool failure whose message is already safe to show the model."""
+
 _SIMPLE_TYPES = {"string", "integer", "number", "boolean", "null"}
 _MAX_DEPTH = 4
 
@@ -189,6 +193,8 @@ class ToolRegistry:
             return False, problem
         try:
             result = tool.execute(arguments, context)
+        except ToolError as err:
+            return False, str(err)
         except Exception:
             # sanitized: never forward exception details, which can carry internals
             return False, "tool execution failed"

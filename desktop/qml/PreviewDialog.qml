@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
+import QtQuick.Dialogs
 
 FocusScope {
     id: overlay
@@ -8,11 +9,9 @@ FocusScope {
     visible: app.dialog !== ""
     onVisibleChanged: if (visible) forceActiveFocus()
     readonly property var pages: ({
-        search: ["Search chats", search], settings: ["Models & privacy", settings],
-        library: ["Library", library], document: [app.docs[app.documentIndex].title, documentPage],
-        goals: ["Study goals", goals],
-        diagram: ["The unit circle", diagram],
-        manage: ["Manage chat", manage],
+        search: ["Search chats", search], settings: ["Settings", settings],
+        library: ["Library", library],
+        manage: ["Chat", manage],
         tools: ["Tools", tools]
     })
     Rectangle { anchors.fill: parent; color: app.dark ? "#99060908" : "#50203229" }
@@ -22,15 +21,11 @@ FocusScope {
         color: app.surface
         border.color: app.line
         radius: 20
-        width: Math.min(app.width - 70, app.dialog === "diagram" ? 960 : 530)
+        width: Math.min(app.width - 70, app.dialog === "library" ? 860 : 530)
         height: Math.min(app.height - 65, page.implicitHeight + 104)
         MouseArea { anchors.fill: parent }
         RowLayout {
             x: 26; y: 18; width: parent.width - 44
-            Btn {
-                visible: app.dialog === "document"
-                symbol: "arrow-left"; tip: "Library"; onClicked: app.dialog = "library"
-            }
             Txt {
                 Layout.fillWidth: true
                 text: overlay.visible ? overlay.pages[app.dialog][0] : ""
@@ -53,6 +48,20 @@ FocusScope {
             }
         }
     }
+    FileDialog {
+        id: exportDialog
+        fileMode: FileDialog.SaveFile
+        nameFilters: ["Markdown (*.md)", "JSON (*.json)"]
+        onAccepted: {
+            if (typeof localChat === "undefined") return
+            let path = decodeURIComponent(selectedFile.toString().replace(/^file:\/\//, ""))
+            if (!/\.(md|json)$/i.test(path))
+                path += selectedNameFilter.indexOf("json") >= 0 ? ".json" : ".md"
+            const error = localChat.exportChat(app.chats[app.managedIndex].id, path)
+            if (error) app.toast(error)
+            else app.toast("Chat exported.")
+        }
+    }
     component Body: Txt {
         width: parent.width; color: app.muted; wrapMode: Text.Wrap
         lineHeight: 1.25; size: 15
@@ -67,77 +76,49 @@ FocusScope {
         id: search
         Column {
             spacing: 6
-            SearchBox { id: query; placeholderText: "Search by topic or subject"; Component.onCompleted: forceActiveFocus() }
+            property var results: []
+            function runSearch() {
+                const text = query.text.trim()
+                results = text && typeof localChat !== "undefined" ? localChat.searchChats(text) : []
+            }
+            SearchBox {
+                id: query; objectName: "searchChatsBox"; placeholderText: "Search chats"
+                Component.onCompleted: forceActiveFocus()
+                onTextChanged: searchDebounce.restart()
+            }
+            Timer {
+                id: searchDebounce; interval: 150; repeat: false
+                onTriggered: parent.runSearch()
+            }
             Repeater {
-                model: app.chats
-                Btn {
-                    required property int index
+                model: parent.results
+                delegate: Column {
                     required property var modelData
-                    visible: !modelData.deleted && (modelData.title+" "+modelData.subject).toLowerCase().includes(query.text.toLowerCase())
-                    width: parent.width; symbol: "message-square"; text: modelData.title
-                    hint: (modelData.archived ? "archived · " : "") + modelData.subject; start: true
-                    height: 44; onClicked: app.selectChat(index)
+                    width: parent.width; spacing: 1
+                    Btn {
+                        width: parent.width; symbol: "message-square"; text: modelData.title || "Chat"
+                        start: true; height: 40
+                        onClicked: {
+                            for (let i = 0; i < app.chats.length; i++)
+                                if (app.chats[i].id === modelData.id) { app.selectChat(i); return }
+                        }
+                    }
+                    Txt {
+                        objectName: "searchSnippet"
+                        visible: !!modelData.snippet
+                        text: modelData.snippet || ""
+                        size: 12; color: app.muted
+                        maximumLineCount: 1; elide: Text.ElideRight
+                        width: parent.width - 16; x: 12
+                    }
                 }
             }
-            Body { visible: !app.chats.some(c => !c.deleted && (c.title+" "+c.subject).toLowerCase().includes(query.text.toLowerCase())); text: "No chats found." }
+            Body { visible: query.text.trim().length > 0 && !parent.results.length; text: "No chats found." }
         }
     }
     Component {
         id: library
-        Column {
-            spacing: 12
-            Body { text: "Study materials for the unit circle" }
-            Repeater {
-                model: app.docs
-                Btn {
-                    required property int index
-                    required property var modelData
-                    width: parent.width; height: 58; fill: app.inset; start: true
-                    text: modelData.title; hint: modelData.meta; symbol: "book-open"; trailing: "chevron-right"
-                    onClicked: app.showDoc(index)
-                }
-            }
-            Body { text: "These sample pages show how citations open alongside your chat."; size: 13 }
-        }
-    }
-    Component {
-        id: documentPage
-        Column {
-            spacing: 18
-            Txt { text: app.docs[app.documentIndex].meta; color: app.green; weight: Font.DemiBold }
-            Rectangle {
-                width: parent.width; height: excerpt.height + 50; radius: 6; color: app.dark ? "#24241F" : "#FAF8F0"
-                Column {
-                    id: excerpt; x: 22; y: 24; width: parent.width-44; spacing: 20
-                    Txt { text: "The unit circle"; font.family: app.serif; size: 24; weight: Font.DemiBold }
-                    Body { font.family: app.serif; size: 17; color: app.ink; text: app.docs[app.documentIndex].body }
-                    Txt { anchors.horizontalCenter: parent.horizontalCenter; font.family: app.serif; size: 23; text: "x² + y² = 1" }
-                    Body { font.family: app.serif; size: 17; color: app.ink; text: app.docs[app.documentIndex].note }
-                }
-            }
-            Body { text: "Illustrative excerpt · UI preview"; size: 12 }
-        }
-    }
-    Component {
-        id: goals
-        Column {
-            spacing: 6
-            Body { text: "Trig fundamentals   ·   " + app.completed + " of 5 complete" }
-            Repeater {
-                model: app.goals
-                Btn {
-                    required property int index
-                    required property string modelData
-                    width: parent.width; start: true; text: modelData; height: 44
-                    symbol: app.done[index] ? "circle-check" : "circle-dot"
-                    ink: app.done[index] ? app.green : app.ink
-                    onClicked: {
-                        let done = app.done.slice()
-                        done[index] = !done[index]; app.done = done
-                    }
-                }
-            }
-        }
+        LibraryPanel { width: parent.width }
     }
     Component {
         id: manage
@@ -169,21 +150,17 @@ FocusScope {
                 maximumLength: 80
                 text: parent.valid ? parent.entry.title || "" : ""
                 placeholderText: "Chat title"
-                Keys.onReturnPressed: renameAction.clicked()
+                function commit() {
+                    if (text.trim().length > 0 && text.trim() !== managePage.entry.title)
+                        if (app.renameChat(managePage.target, text))
+                            app.toast("Chat renamed.")
+                }
+                Keys.onReturnPressed: commit()
+                onActiveFocusChanged: if (!activeFocus) commit()
             }
             Row {
                 visible: parent.valid
                 spacing: 8
-                Btn {
-                    id: renameAction
-                    objectName: "manageRename"
-                    text: "Rename"; symbol: "pencil"; size: 13
-                    enabled: renameBox.text.trim().length > 0 && renameBox.text.trim() !== managePage.entry.title
-                    onClicked: {
-                        if (app.renameChat(managePage.target, renameBox.text))
-                            app.toast("Chat renamed.")
-                    }
-                }
                 Btn {
                     objectName: "managePin"
                     text: managePage.entry.pinned ? "Unpin" : "Pin"
@@ -204,11 +181,18 @@ FocusScope {
                         }
                     }
                 }
+                Btn {
+                    objectName: "manageExport"
+                    text: "Export"
+                    symbol: "share"; size: 13
+                    visible: typeof localChat !== "undefined" && !!managePage.entry.id
+                    onClicked: exportDialog.open()
+                }
             }
             Body {
                 visible: managePage.valid && managePage.archived
                 size: 12
-                text: "Archived chats are session-only: they stay out of the way until you restore them, and clearing them happens when you quit."
+                text: "Archived chats are saved but hidden from Recent until you restore them."
             }
             Rectangle { width: parent.width; height: 1; color: app.line; visible: parent.valid }
             Column {
@@ -218,16 +202,16 @@ FocusScope {
                     objectName: "manageSummarize"
                     width: parent.width; height: 44; start: true; pad: 13
                     symbol: "scan-text"; size: 13
-                    text: managePage.summarizing ? "Summarizing…" : "Summarize & continue"
+                    text: managePage.summarizing ? "Summarizing…" : "Summarize and continue"
                     enabled: managePage.successfulPairs > 0 && !managePage.generating && !managePage.summarizing && app.pendingChat === -1
                     onClicked: conversation.summarize(managePage.target)
                 }
                 Body {
                     size: 12
-                    text: (managePage.summarizing
-                        ? "The selected model is reading bounded excerpts. Stop keeps the original chat untouched."
-                        : (app.modelSettings.provider.cloud ? "Cloud" : "Local") + " · " + app.modelSettings.model
-                          + " receives bounded text excerpts — the opening and most recent exchanges only, no files or images — and the result opens as an editable draft in a NEW chat. Nothing is sent automatically.")
+                    text: managePage.summarizing
+                        ? "The model is reading a short excerpt. Stop keeps the original chat untouched."
+                        : "Starts a new chat with a short summary of this one. You can edit it first."
+                          + (app.modelSettings.provider.cloud ? " The text is sent to " + app.modelSettings.provider.name + "." : "")
                     wrapMode: Text.Wrap
                 }
                 Btn {
@@ -235,11 +219,6 @@ FocusScope {
                     visible: managePage.summarizing
                     text: "Stop"; symbol: "x"; size: 12; ink: app.sine
                     onClicked: conversation.cancelSummary()
-                }
-                Body {
-                    visible: managePage.successfulPairs > 6
-                    size: 12
-                    text: "Long chat: new turns only include the latest six exchanges. Summary uses the opening and up to 11 recent exchanges; details may be omitted."
                 }
             }
             Rectangle { width: parent.width; height: 1; color: app.line; visible: parent.valid }
@@ -273,11 +252,9 @@ FocusScope {
                 }
                 Btn {
                     objectName: "manageCancel"
+                    visible: parent.confirming
                     text: "Cancel"; size: 13
-                    onClicked: {
-                        if (parent.confirming) parent.confirming = false
-                        else app.dialog = ""
-                    }
+                    onClicked: parent.confirming = false
                 }
             }
         }
@@ -286,23 +263,191 @@ FocusScope {
         id: settings
         Column {
             spacing: 14
-            Btn {
-                objectName: "manageToolsSettings"
-                width: parent.width; start: true; symbol: "globe"; trailing: "chevron-right"
-                text: "Tools"
-                hint: "MCP servers the tutor may use"
-                onClicked: app.dialog = "tools"
+            property var revealTarget: null
+            objectName: "settingsPage"
+            readonly property var store: app.modelSettings
+            function revealChecks(section) {
+                revealTarget = section
+                revealTimer.restart()
+            }
+            Timer {
+                id: revealTimer
+                interval: 60; repeat: true
+                property int ticks: 0
+                onTriggered: {
+                    const section = parent.revealTarget
+                    if (!section) { stop(); return }
+                    const p = section.mapToItem(settingsFlickable.contentItem, 0, 0)
+                    const bottom = p.y + section.height
+                    const maxY = Math.max(0, settingsFlickable.contentHeight - settingsFlickable.height)
+                    settingsFlickable.contentY = Math.max(0, Math.min(bottom - settingsFlickable.height, maxY))
+                    ticks += 1
+                    if (ticks >= 8) { stop(); ticks = 0 }
+                }
+                onRunningChanged: if (running) ticks = 0
             }
             ProviderPicker {
                 width: parent.width
                 editingMemory: app.memoryActive && !app.modelSettings.prefs.shared
-                onRevealChecks: settingsFlickable.contentY = 0
             }
+            Btn {
+                objectName: "manageToolsSettings"
+                width: parent.width; start: true; symbol: "globe"; trailing: "chevron-right"
+                text: "Tools"
+                hint: "Search, PDFs, MCP servers"
+                onClicked: app.dialog = "tools"
+            }
+            Column {
+                width: parent.width; spacing: 8
+                property bool open: false
+                Btn {
+                    objectName: "testModelToggle"
+                    width: parent.width; start: true
+                    symbol: "check-check"
+                    text: "Test this model"
+                    trailing: parent.open ? "chevron-down" : "chevron-right"
+                    ink: app.muted
+                    onClicked: {
+                        parent.open = !parent.open
+                        if (parent.open) revealChecks(checksSection)
+                    }
+                }
+                Column {
+                    id: checksSection
+                    visible: parent.open
+                    width: parent.width; spacing: 6
+                Column {
+                    width: parent.width; spacing: 6
+                    Txt { text: "Prompt checks"; weight: Font.DemiBold; size: 15 }
+                    Txt {
+                        objectName: "promptCheckStatus"
+                        width: parent.width; elide: Text.ElideRight; textFormat: Text.PlainText
+                        text: store.checkStatus; visible: text.length > 0
+                        color: store.checksRunning ? app.green : app.muted; size: 13
+                    }
+                    Txt {
+                        width: parent.width; elide: Text.ElideRight
+                        text: store.model + "  ·  " + store.provider.name + "  ·  Effort: " + store.label(store.effort)
+                        color: app.muted; size: 13
+                    }
+                    Txt {
+                        width: parent.width; wrapMode: Text.Wrap; color: app.muted; size: 13
+                        lineHeight: 1.2; textFormat: Text.PlainText
+                        text: "Sends six sample questions, none of your data."
+                    }
+                    Row {
+                        spacing: 8
+                        Btn {
+                            objectName: "resumePromptChecks"
+                            text: "Resume from case " + store.resumeCase
+                            visible: store.resumeCase > 0 && store.runKey === store.checkKey
+                            enabled: app.pendingChat === -1 && !store.checksRunning && store.ready
+                            implicitHeight: 32; size: 13; ink: app.green
+                            onClicked: {
+                                store.checkStatus = "Running..."
+                                store.checksRunning = true
+                                revealChecks(checksSection)
+                                localChat.resumeChecks(store.provider, store.model, store.effort)
+                            }
+                        }
+                        Btn {
+                            objectName: "runPromptChecks"
+                            text: store.checksRunning ? (store.checkStatus || "Running...") : (store.resumeCase > 0 && store.runKey === store.checkKey) ? "Start over" : "Run 6 prompt checks"
+                            symbol: "check-check"; fill: app.green; ink: app.accentText; over: app.pressedGreen
+                            implicitHeight: 32; size: 13
+                            enabled: app.pendingChat === -1 && !store.checksRunning && store.ready
+                            onClicked: {
+                                store.checkReport = ""
+                                store.checkStatus = "Running..."
+                                store.checksRunning = true
+                                revealChecks(checksSection)
+                                store.runKey = store.checkKey
+                                localChat.startChecks(store.provider, store.model, store.effort)
+                            }
+                        }
+                        Btn {
+                            objectName: "copyPromptChecks"
+                            text: "Copy results"; visible: store.checkReport.length > 0; ink: app.green
+                            implicitHeight: 32; size: 13
+                            onClicked: {
+                                checkOutput.selectAll()
+                                checkOutput.copy()
+                                checkOutput.deselect()
+                                app.toast("Prompt check results copied")
+                            }
+                        }
+                        Btn {
+                            objectName: "stopPromptChecks"
+                            text: "Stop"; visible: store.checksRunning; ink: app.sine
+                            implicitHeight: 32; size: 13
+                            onClicked: localChat.stopChecks()
+                        }
+                    }
+                    ScrollView {
+                        id: checksScroll
+                        objectName: "promptCheckScroll"
+                        width: parent.width; height: 168; clip: true
+                        visible: store.checksRunning || store.checkReport.length > 0
+                        TextArea {
+                            id: checkOutput
+                            objectName: "promptCheckOutput"
+                            width: checksScroll.availableWidth
+                            text: store.checkReport
+                            readOnly: true; selectByMouse: true
+                            wrapMode: TextEdit.Wrap; textFormat: TextEdit.PlainText
+                            color: app.ink; font.family: app.sans; font.pixelSize: 13
+                            background: Rectangle { color: app.inset; border.color: app.line; radius: 9 }
+                        }
+                    }
+                }
+                }
+            }
+            Rectangle { width: parent.width; height: 1; color: app.line }
+            Column {
+                width: parent.width; spacing: 6
+                property bool confirming: false
+                Btn {
+                    objectName: "deleteAllChats"
+                    width: parent.width; start: true; symbol: "trash-2"; ink: app.sine
+                    visible: !parent.confirming
+                    text: "Delete all chats"
+                    onClicked: parent.confirming = true
+                }
+                Row {
+                    visible: parent.confirming
+                    spacing: 8
+                    Txt {
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: "Delete every saved chat?"; size: 13; color: app.sine
+                    }
+                    Btn {
+                        objectName: "deleteAllChatsConfirm"
+                        text: "Yes, delete all"; size: 13; ink: app.accentText; fill: app.sine; over: app.sine
+                        onClicked: {
+                            if (typeof localChat !== "undefined") localChat.deleteAllChats()
+                            const next = app.chats.slice()
+                            for (let i = 0; i < next.length; i++) {
+                                if (!next[i].deleted && i !== app.current) {
+                                    if (typeof localChat !== "undefined") localChat.dropCourseChat(i)
+                                    next[i] = {deleted: true, title: ""}
+                                }
+                            }
+                            app.chats = next
+                            parent.confirming = false
+                            app.toast("All saved chats deleted.")
+                        }
+                    }
+                    Btn {
+                        text: "Cancel"; size: 13
+                        onClicked: parent.confirming = false
+                    }
+                }
+            }
+
         }
     }
     Component {
         id: tools
         ToolsPanel { width: parent.width }
     }
-    Component { id: diagram; UnitCircle { expanded: true; implicitHeight: Math.min(560, app.height - 190) } }
 }

@@ -17,6 +17,7 @@ from pathlib import Path
 VENV_PYTHON = Path(__file__).resolve().parent.parent / ".venv-mcp" / "bin" / "python"
 CLIENT = Path(__file__).resolve().parent / "mcp_client.py"
 LATEX_SERVER = Path(__file__).resolve().parent / "latex_server.py"
+IMAGES_SERVER = Path(__file__).resolve().parent / "images_server.py"
 
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$")
 KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
@@ -130,9 +131,15 @@ def key_id(server_name, key):
     return "mcp-%s-%s" % (server_name, key)
 
 
+def env_var_name(server_name, key):
+    """Namespaced environment variable for one server's key — two servers may
+    name the same KEY without ever receiving each other's value."""
+    return "GROVE_MCP_" + str(server_name).encode().hex().upper() + "__" + key
+
+
 def keys_for_servers(data, vault):
     """Resolve every key the configured servers name: vault first, then the
-    process environment. Returns {KEY_NAME: value}; never raises."""
+    process environment. Returns {(server, KEY_NAME): value}; never raises."""
     out = {}
     servers = (data or {}).get("mcpServers") or {}
     for name, server in servers.items():
@@ -141,7 +148,7 @@ def keys_for_servers(data, vault):
         names = list(server.get("envKeys") or [])
         names += list((server.get("headerKeys") or {}).values())
         for key in names:
-            if key in out or not KEY_RE.match(key or ""):
+            if (name, key) in out or not KEY_RE.match(key or ""):
                 continue
             value = ""
             if vault is not None:
@@ -153,7 +160,7 @@ def keys_for_servers(data, vault):
             if not value:
                 value = os.environ.get(key, "")
             if value:
-                out[key] = value
+                out[(name, key)] = value
     return out
 
 
@@ -168,8 +175,8 @@ def helper_env(data, vault):
         env["XDG_CONFIG_HOME"] = os.environ["XDG_CONFIG_HOME"]
     if os.environ.get("XDG_DATA_HOME"):
         env["XDG_DATA_HOME"] = os.environ["XDG_DATA_HOME"]
-    for key, value in keys_for_servers(data, vault).items():
-        env[key] = value
+    for (server_name, key), value in keys_for_servers(data, vault).items():
+        env[env_var_name(server_name, key)] = value
     return env
 
 
@@ -182,9 +189,27 @@ def cache_key(data, vault):
         raw = b""
     keys = keys_for_servers(data, vault)
     digest = hashlib.sha256(raw)
-    for key in sorted(keys):
-        digest.update(b"\x00" + key.encode() + b"\x01")
+    for server_name, key in sorted(keys):
+        digest.update(b"\x00" + server_name.encode() + b"\x01" + key.encode() + b"\x02")
     return digest.hexdigest()
+
+
+def images_spec():
+    return {"command": str(VENV_PYTHON), "args": [str(IMAGES_SERVER)],
+            "tools": ["find_images", "fetch_image"]}
+
+
+def is_builtin_images(server):
+    if not isinstance(server, dict) or not server.get("command"):
+        return False
+    try:
+        command = os.path.realpath(server.get("command", ""))
+        args = server.get("args") or []
+        script = os.path.realpath(args[0]) if args else ""
+        return (command == os.path.realpath(str(VENV_PYTHON))
+                and script == os.path.realpath(str(IMAGES_SERVER)) and len(args) == 1)
+    except (OSError, IndexError):
+        return False
 
 
 def latex_spec():
@@ -233,6 +258,12 @@ PRESETS = {
         "server": latex_spec(),
         "title": "PDF creator",
         "text": "Creates PDFs with LaTeX on this computer. No internet access.",
+    },
+    "images": {
+        "name": "images",
+        "server": images_spec(),
+        "title": "Image search",
+        "text": "Finds pictures on Wikimedia Commons. No account needed.",
     },
 }
 

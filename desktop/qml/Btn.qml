@@ -13,6 +13,7 @@ AbstractButton {
     property int weight: Font.Medium
     property int curve: 9
     property int pad: text ? 12 : 0
+    property int endPad: -1
     property int gap: 9
     property bool start: false
     property color ink: app.ink
@@ -38,7 +39,7 @@ AbstractButton {
             id: group
             anchors.verticalCenter: parent.verticalCenter
             x: b.start ? b.pad : (parent.width - width) / 2
-            width: b.start ? parent.width - 2 * b.pad : implicitWidth
+            width: b.start ? parent.width - b.pad - (b.endPad >= 0 ? b.endPad : b.pad) : implicitWidth
             spacing: b.gap
             Glyph { visible: !!b.symbol; name: b.symbol; tint: b.ink; size: b.iconSize }
             Txt {

@@ -108,7 +108,7 @@ Item {
                     width: Math.min(parent.width - 40, 460)
                     horizontalAlignment: Text.AlignHCenter
                     wrapMode: Text.Wrap; textFormat: Text.PlainText
-                    text: "The memory agent browses your memory graph itself and proposes changes. Nothing is saved until you apply them."
+                    text: "Tell Grove what to remember, or ask it to tidy up your notes. You approve every change."
                     color: app.muted; size: 14; lineHeight: 1.25
                 }
                 Row {
@@ -274,7 +274,7 @@ Item {
                         Glyph { name: "square-pen"; size: 15; tint: app.green; anchors.verticalCenter: parent.verticalCenter }
                         Txt {
                             anchors.verticalCenter: parent.verticalCenter
-                            text: "Proposed changes · " + chat.sessionState.proposal.length
+                            text: "Save to memory?"
                             weight: Font.DemiBold; size: 14
                         }
                     }
@@ -307,7 +307,7 @@ Item {
                         spacing: 8; topPadding: 2
                         Btn {
                             objectName: "approveMemoryProposal"
-                            text: "Apply changes"; fill: app.green; ink: app.accentText; over: app.pressedGreen
+                            text: "Apply"; fill: app.green; ink: app.accentText; over: app.pressedGreen
                             weight: Font.DemiBold
                             enabled: !chat.sessionState.busy
                             onClicked: if (chat.organizer) chat.organizer.approve()
@@ -396,7 +396,7 @@ Item {
                     visible: !!(chat.sessionState.handoff && chat.sessionState.handoff.summary)
                     width: parent.width; wrapMode: Text.Wrap; textFormat: Text.PlainText
                     leftPadding: 10
-                    text: chat.sessionState.handoff ? chat.sessionState.handoff.summary + (chat.sessionState.handoff.next ? " — next: " + chat.sessionState.handoff.next : "") : ""
+                    text: chat.sessionState.handoff ? chat.sessionState.handoff.summary + (chat.sessionState.handoff.next ? ", next: " + chat.sessionState.handoff.next : "") : ""
                     size: 12; color: app.muted
                 }
             }
@@ -424,7 +424,7 @@ Item {
                     font.family: app.sans; font.pixelSize: 15
                     wrapMode: TextEdit.Wrap
                     color: app.ink; placeholderTextColor: app.muted
-                    placeholderText: chat.sessionState.paused ? "Type a correction to continue the paused plan…" : "Ask the memory agent…"
+                    placeholderText: chat.sessionState.paused ? "Type a correction to continue the paused plan…" : "Ask for a change…"
                     leftPadding: 6; topPadding: 5; background: null
                     Keys.onPressed: event => {
                         if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && !(event.modifiers & Qt.ShiftModifier)) {
@@ -473,7 +473,7 @@ Item {
         Txt {
             objectName: "memoryPausedLabel"
             anchors.verticalCenter: parent.verticalCenter
-            text: "Paused — correct or adjust the request below to resume"
+            text: "Paused. Correct or adjust the request below to resume"
             color: app.sine; size: 12; textFormat: Text.PlainText
         }
     }
@@ -517,7 +517,7 @@ Item {
         width: Math.min(chat.columnWidth, parent.width - 56)
         horizontalAlignment: Text.AlignHCenter
         elide: Text.ElideRight; textFormat: Text.PlainText
-        text: "Opened notes and this session are sent to the model · nothing is saved without Apply"
+        text: "You approve every change."
         color: app.muted; size: 11
     }
 }

@@ -154,7 +154,10 @@ class OutputNamingTest(unittest.TestCase):
         self.assertEqual(mcp_client.sanitize_filename("a/b\\c"), "abc")
         self.assertEqual(mcp_client.sanitize_filename("...hidden"), "hidden")
         self.assertEqual(mcp_client.sanitize_filename(""), "")
-        self.assertEqual(mcp_client.sanitize_filename("x" * 200), "x" * 80)
+        self.assertEqual(mcp_client.sanitize_filename("معادلات الرياضيات"), "معادلات الرياضيات")  # printable Unicode survives
+        self.assertEqual(mcp_client.sanitize_filename("a\u202eb"), "ab")  # bidi control stripped
+        self.assertEqual(mcp_client.sanitize_filename("x" * 200), "x" * 200)  # 200 UTF-8 bytes cap
+        self.assertEqual(len(mcp_client.sanitize_filename("é" * 200).encode("utf-8")), 200)  # multibyte capped by bytes, never split
         self.assertEqual(mcp_client.sanitize_filename("a\x07b\x1f"), "ab")
 
     def test_never_overwrites(self):
@@ -180,6 +183,43 @@ class OutputNamingTest(unittest.TestCase):
         self.assertIsNotNone(result)
         self.assertNotEqual(result.name, "Doc.pdf")
         self.assertEqual(target.read_bytes(), b"%PDF-1.4 original")  # never clobbered
+
+
+class CorruptionFeedbackTest(unittest.TestCase):
+    """Small models write LaTeX with doubled backslashes. The detection must
+    fire on genuinely corrupted source but never on valid documents — a regex
+    that matched a single backslash would reject every correct compile."""
+
+    def test_valid_document_not_flagged(self):
+        import re as _re
+        src = open(str(Path(__file__).resolve().parent.parent / "desktop" / "latex_server.py")).read()
+        match = _re.search(r'doubled = _re\.search\((r"[^"]+")', src)
+        self.assertIsNotNone(match, "corruption detection missing")
+        pattern = eval(match.group(1))
+        self.assertFalse(_re.search(pattern, GOOD_DOC), "valid documents must pass")
+        corrupted = GOOD_DOC.replace("\\documentclass", "\\\\documentclass")
+        self.assertIn("\\documentclass", corrupted)  # sanity: two literal backslashes
+        self.assertTrue(_re.search(pattern, corrupted), "doubled commands must be caught")
+
+    def test_compile_error_hint_names_double_backslash(self):
+        desktop_dir = str(Path(__file__).resolve().parent.parent / "desktop")
+        if desktop_dir not in sys.path:
+            sys.path.insert(0, desktop_dir)
+        from desktop import latex_server
+        def fake_compile(source, passes, budget):
+            return {"error": "! There's no line here to end.", "pdf": None, "pages": 0, "overfull": 0}
+        original = latex_server.compile_latex
+        latex_server.compile_latex = fake_compile
+        try:
+            with self.assertRaises(latex_server.CompileFailed) as caught:
+                latex_server.compile_pdf(GOOD_DOC)
+        finally:
+            latex_server.compile_latex = original
+        message = str(caught.exception)
+        # the hint displays a doubled backslash (two characters), not four, not one
+        self.assertIn("'\\\\' was used", message)
+        self.assertIn("blank line", message)
+
 
 
 if __name__ == "__main__":

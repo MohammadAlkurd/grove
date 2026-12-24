@@ -13,6 +13,11 @@ from pathlib import Path
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+try:
+    from evaluation.isotest import isolate_env
+except ImportError:
+    from isotest import isolate_env
+
 from desktop.memory import PinnedMemory
 
 
@@ -54,6 +59,9 @@ BADPROP = json.dumps({"action": "propose", "message": "bad", "changes": [
 
 
 class StagedTest(unittest.TestCase):
+    def setUp(self):
+        isolate_env(self)
+
     @classmethod
     def setUpClass(cls):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")

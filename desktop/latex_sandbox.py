@@ -12,6 +12,7 @@ import shutil
 import signal
 import subprocess
 import tempfile
+import time
 
 PASS_BUDGET = 12  # seconds total budget for the passes
 
@@ -74,9 +75,15 @@ def compile_latex(source, passes=2, budget=PASS_BUDGET):
             "--setenv", "PATH", "/usr/bin", "--setenv", "HOME", "/work",
             "--setenv", "TEXMFVAR", "/work/.tv",
             "--setenv", "openin_any", "p", "--setenv", "openout_any", "p",
-            "--ro-bind", "/usr", "/usr",
-            "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib",
-            "--symlink", "usr/lib", "/lib64",
+            "--ro-bind", "/usr", "/usr"]
+        # mirror the host's root layout: merged-usr distros symlink /bin etc.
+        # into usr/, others keep real directories — bind whichever is true
+        for root_dir in ("/bin", "/sbin", "/lib", "/lib64"):
+            if os.path.islink(root_dir):
+                command += ["--symlink", os.readlink(root_dir), root_dir]
+            elif os.path.isdir(root_dir):
+                command += ["--ro-bind", root_dir, root_dir]
+        command += [
             "--ro-bind-try", "/etc/texmf", "/etc/texmf",
             "--ro-bind-try", "/var/lib/texmf", "/var/lib/texmf",
             "--ro-bind-try", "/etc/fonts", "/etc/fonts",
@@ -85,13 +92,13 @@ def compile_latex(source, passes=2, budget=PASS_BUDGET):
             "pdflatex", "-no-shell-escape", "-interaction=nonstopmode",
             "-halt-on-error", "-file-line-error", "main.tex"]
         log = ""
-        per_pass = max(4, budget)
+        deadline = time.monotonic() + max(4, budget)  # one budget across all passes
         for _pass in range(max(1, passes)):
             proc = subprocess.Popen(
                 command, cwd=work, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                 preexec_fn=_limits, start_new_session=True)
             try:
-                out, _ = proc.communicate(timeout=per_pass)
+                out, _ = proc.communicate(timeout=max(1.0, deadline - time.monotonic()))
             except subprocess.TimeoutExpired:
                 try:
                     os.killpg(proc.pid, signal.SIGKILL)

@@ -1,0 +1,24 @@
+#!/bin/sh
+# Installs what Grove needs inside this folder. Nothing is installed system-wide.
+set -eu
+cd -- "$(dirname "$0")/.."
+missing=""
+for tool in python3 cargo node npm; do
+    command -v "$tool" >/dev/null 2>&1 || missing="$missing $tool"
+done
+if [ -n "$missing" ]; then
+    echo "Install these first:$missing" >&2
+    exit 1
+fi
+npm ci --silent
+if ! python3 -c 'import PySide6, cryptography' 2>/dev/null; then
+    [ -d .venv ] || python3 -m venv .venv
+    .venv/bin/pip install --quiet -r requirements.txt
+fi
+[ -d .venv-mcp ] || python3 -m venv .venv-mcp
+.venv-mcp/bin/pip install --quiet -r requirements-mcp.txt
+cargo build --quiet --locked --jobs 2
+for tool in bwrap pdflatex; do
+    command -v "$tool" >/dev/null 2>&1 || echo "Optional: install $tool to create PDFs."
+done
+echo "Done. Start Grove with ./Grove"

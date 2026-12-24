@@ -1,10 +1,10 @@
-"""Local PDF textbook helpers for Grove.
+"""Local textbook helpers for Grove: PDFs and plain text/Markdown files.
 
-Everything here is local-only: files are opened with QtPdf on the user's
-machine, text is extracted in bounded chunks and file paths never appear in
-model prompts, history or the memory graph. Pages are physical (1-based PDF
-pages); printed labels are exposed separately so the learner can reconcile
-them with the book's own numbering.
+Everything here is local-only: files are opened on the user's machine, text is
+extracted in bounded chunks and file paths never appear in model prompts,
+history or the memory graph. PDF pages are physical (1-based); text files are
+split into virtual pages of about 3000 characters. Printed labels are exposed
+separately so the learner can reconcile them with the book's own numbering.
 """
 import base64
 import re
@@ -26,6 +26,102 @@ def _clean(text):
     text = re.sub(r"[ \t]+", " ", (text or "").replace("\r", "\n"))
     text = re.sub(r"\n{3,}", "\n\n", text)
     return text.strip()
+
+
+TEXT_SUFFIXES = {".txt", ".md"}
+TEXT_TARGET = 3000
+TEXT_HARD_MAX = 4000
+TEXT_SIZE_CAP = 5 * 1024 * 1024
+
+_chunk_cache = {}
+
+
+
+def _chunk(text, target=TEXT_TARGET, hard=TEXT_HARD_MAX):
+    """Split plain text/Markdown into virtual pages cut at the whitespace
+    character nearest to `target` (either side), never beyond `hard`. A page
+    may end mid-sentence; when no whitespace exists at all, cut hard at the
+    target offset. Returns (start_offset, page_text) pairs."""
+    if not text:
+        return [(0, "")]
+    pages = []
+    pos = 0
+    n = len(text)
+    while pos < n:
+        remaining = n - pos
+        if remaining <= hard:
+            pages.append((pos, text[pos:].strip()))
+            break
+        limit = min(remaining, hard)
+        window = text[pos:pos + limit]
+        target_idx = min(target, len(window) - 1)
+        best = None
+        for distance in range(0, len(window)):
+            for candidate in (target_idx - distance, target_idx + distance):
+                if 0 < candidate < len(window) and window[candidate] in " \t\n\r":
+                    best = candidate
+                    break
+            if best is not None:
+                break
+        cut = best if best is not None else (target_idx or target)
+        if cut <= 0:
+            cut = min(target, remaining)
+        pages.append((pos, text[pos:pos + cut].strip()))
+        pos += cut
+        while pos < n and text[pos] in " \t\n\r":
+            pos += 1
+    return pages or [(0, "")]
+
+
+def chunk_text(text, target=TEXT_TARGET, hard=TEXT_HARD_MAX):
+    """Page texts only; see _chunk for the cutting rules."""
+    return [page for _start, page in _chunk(text, target, hard)]
+
+
+def _text_pages(path):
+    """Cached chunking keyed by (path, size, mtime): unchanged() invalidates it."""
+    path = Path(path)
+    try:
+        stat = path.stat()
+    except OSError:
+        raise BookError("The selected file is not available.")
+    if stat.st_size > TEXT_SIZE_CAP:
+        raise BookError("Text files larger than 5 MB cannot be used here.")
+    key = (str(path), stat.st_size, stat.st_mtime_ns)
+    if key in _chunk_cache:
+        return _chunk_cache[key]
+    text = path.read_text(encoding="utf-8", errors="replace")
+    chunks = _chunk(text)
+    pages = [page for _start, page in chunks]
+    outline = []
+    if path.suffix.lower() == ".md":
+        entries = []
+        in_fence = False
+        linepos = 0
+        for line in text.split("\n"):
+            if re.match(r"^\s*(`{3,}|~{3,})", line):
+                in_fence = not in_fence
+            elif not in_fence:
+                m = re.match(r"^(#{1,6})\s+(.+?)\s*$", line)
+                if m:
+                    entries.append((linepos, len(m.group(1)), m.group(2)[:120]))
+            linepos += len(line) + 1
+        for offset, depth, title in entries[:OUTLINE_LIMIT]:
+            page = 1
+            for idx, (start, _page) in enumerate(chunks):
+                if start <= offset:
+                    page = idx + 1
+                else:
+                    break
+            outline.append({"title": title, "page": page, "depth": depth})
+    if len(_chunk_cache) > 12:
+        _chunk_cache.clear()
+    _chunk_cache[key] = (pages, outline)
+    return _chunk_cache[key]
+
+
+def _is_text_book(path):
+    return Path(path).suffix.lower() in TEXT_SUFFIXES
 
 
 def _load(path):
@@ -102,6 +198,13 @@ def headings_fallback(document):
 
 def load_info(path):
     """Title/count/outline for the link dialog. Raises BookError on failure."""
+    if _is_text_book(path):
+        pages, outline = _text_pages(path)
+        title = Path(path).stem[:120]
+        count = len(pages)
+        labels = [str(p) for p in range(1, min(3, count) + 1)]
+        return {"title": title, "count": count, "outline": outline,
+                "firstLabels": labels, "stat": stat_of(path), "kind": "text"}
     document = _load(path)
     try:
         count = document.pageCount()
@@ -122,9 +225,92 @@ def load_info(path):
         document.close()
 
 
+_render_cache = {}
+
+
+def page_aspects(path):
+    """Per-page width/height ratios for a PDF, for continuous-scroll layout."""
+    if _is_text_book(path):
+        raise BookError("Text notes have no fixed pages.")
+    document = _load(path)
+    try:
+        count = document.pageCount()
+        aspects = []
+        for index in range(count):
+            size = document.pagePointSize(index)
+            width = max(1.0, size.width())
+            aspects.append(round(width / max(1.0, size.height()), 4))
+        return {"count": count, "aspects": aspects}
+    finally:
+        document.close()
+
+
+def _render_opaque(document, index, target):
+    """Render one page onto an opaque white image: QPdfDocument renders with a
+    transparent background, which composites black in thumbnails and model
+    inputs even though pages are meant to be white paper."""
+    from PySide6.QtGui import QImage, QPainter
+    from PySide6.QtCore import Qt
+    image = document.render(index, target)
+    if image.isNull():
+        return image
+    flat = QImage(target, QImage.Format_RGB32)
+    flat.fill(Qt.white)
+    painter = QPainter(flat)
+    painter.drawImage(0, 0, image)
+    painter.end()
+    return flat
+
+
+def render_page_png(path, page, width):
+    """One physical page rendered so its width is `width` px, capped for memory.
+    Cached per file state + geometry; raises BookError like read_page."""
+    width = max(120, min(2000, int(width)))
+    try:
+        snapshot = stat_of(path)
+    except BookError:
+        raise
+    key = (str(path), snapshot["mtime_ns"], snapshot["size"], page, width)
+    if key in _render_cache:
+        return _render_cache[key]
+    document = _load(path)
+    try:
+        count = document.pageCount()
+        if isinstance(page, bool) or not isinstance(page, int) or page < 1 or page > count:
+            raise BookError("That page is outside this book.")
+        size = document.pagePointSize(page - 1)
+        scale = width / max(1.0, size.width())
+        target = QSize(max(1, int(size.width() * scale)), max(1, int(size.height() * scale)))
+        image = _render_opaque(document, page - 1, target)
+        if image.isNull():
+            raise BookError("The page could not be rendered.")
+        data = QByteArray()
+        buffer = QBuffer(data)
+        buffer.open(QIODevice.WriteOnly)
+        png = ""
+        if image.save(buffer, "PNG"):
+            png = base64.b64encode(bytes(data)).decode("ascii")
+        buffer.close()
+        if not png:
+            raise BookError("The page could not be rendered.")
+        if len(_render_cache) > 60:
+            _render_cache.clear()
+        _render_cache[key] = png
+        return png
+    finally:
+        document.close()
+
+
 def read_page(path, page, visual=False):
     """One physical 1-based page: capped plain text, printed label, optional PNG.
     Raises BookError for out-of-range or unreadable input."""
+    if _is_text_book(path):
+        pages, _outline = _text_pages(path)
+        count = len(pages)
+        if isinstance(page, bool) or not isinstance(page, int) or page < 1 or page > count:
+            raise BookError("That page is outside this book.")
+        return {"page": page, "label": str(page), "text": pages[page - 1],
+                "count": count}
     document = _load(path)
     try:
         count = document.pageCount()
@@ -137,7 +323,7 @@ def read_page(path, page, visual=False):
             size = document.pagePointSize(page - 1)
             scale = MAX_EDGE / max(1.0, max(size.width(), size.height()))
             target = QSize(max(1, int(size.width() * scale)), max(1, int(size.height() * scale)))
-            image = document.render(page - 1, target)
+            image = _render_opaque(document, page - 1, target)
             if not image.isNull():
                 data = QByteArray()
                 buffer = QBuffer(data)

@@ -85,8 +85,12 @@ Rectangle {
             anchors { fill: parent; margins: 8 }
             clip: true
             acceptedButtons: Qt.NoButton
+            // never interactive: a wheel over the code scrolls the chat — a
+            // scroll trap inside the conversation is worse. The scrollbars
+            // still drag, and text selection scrolls.
             contentWidth: body.implicitWidth + 2
             contentHeight: body.implicitHeight + 2
+            flickableDirection: Flickable.HorizontalFlick
             boundsBehavior: Flickable.StopAtBounds
             ScrollBar.horizontal: ScrollBar { height: 6 }
             ScrollBar.vertical: ScrollBar { width: 6 }

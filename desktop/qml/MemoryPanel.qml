@@ -141,7 +141,7 @@ Item {
             x: Math.max(20, (parent.width - width) / 2)
             y: 14
             width: panel.tab === "graph"
-                ? Math.min(panel.width - 30, 1080)
+                ? panel.width - 40
                 : Math.min(panel.width - 60, 760)
             spacing: 12
 
@@ -155,7 +155,7 @@ Item {
                 id: graphView
                 objectName: "memoryGraphView"
                 width: parent.width
-                viewportHeight: panel.height - header.height - 40
+                viewportHeight: panel.height - header.height - 34
                 visible: panel.tab === "graph"
             }
 

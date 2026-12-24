@@ -5,7 +5,7 @@ external files. Compilation happens only inside a bubblewrap sandbox.
 import shutil
 import subprocess
 
-from latex_sandbox import compile_latex
+from latex_sandbox import CompileFailed, compile_latex
 
 PROBE_PACKAGES = ("amsmath amssymb mathtools geometry booktabs tabularx tabularray multirow "
                   "longtable enumitem graphicx xcolor siunitx physics tikz circuitikz tikz-timing "
@@ -48,12 +48,16 @@ def compile_pdf(source):
     (pdf_bytes, info) or raises CompileFailed with a sanitized message."""
     outcome = compile_latex(source, passes=2, budget=PASS_BUDGET)
     if outcome["error"] or outcome["pdf"] is None:
-        raise CompileFailed(outcome["error"] or "The compile failed.")
+        error = outcome["error"] or "The compile failed."
+        if "no line here to end" in error.lower():
+            # small models emit \\ for visual line breaks, which pdflatex only
+            # accepts inside tables and math: name the actual mistake so the
+            # next attempt can fix it instead of rewording blindly
+            error += (" Hint: this usually means '\\\\' was used to start a new line in normal text. "
+                      "LaTeX does not work like markdown: separate paragraphs with a blank line, "
+                      "use \\\\ only inside tabular rows or math, and never at the start of a line.")
+        raise CompileFailed(error)
     return outcome["pdf"], {"pages": outcome["pages"], "overfull": outcome["overfull"]}
-
-
-class CompileFailed(Exception):
-    pass
 
 
 def main():
@@ -67,6 +71,17 @@ def main():
             raise ValueError("title must be 1-80 characters")
         if not (isinstance(source, str) and 1 <= len(source) <= MAX_SOURCE):
             raise ValueError("source must be 1-60000 characters")
+        # small models escape LaTeX as if it were still inside JSON: commands
+        # arrive doubled and the compile error ("no line here to end") tells
+        # the model nothing. Refuse early with feedback it can act on — these
+        # four are never legitimate behind a line-break command.
+        import re as _re
+        doubled = _re.search(r"\\\\(documentclass|usepackage|begin\{|end\{)", source)
+        if doubled:
+            raise ValueError(
+                "Commands in your source start with a double backslash, for example \\\\"
+                + doubled.group(1).strip("{") + ". LaTeX commands use ONE backslash. "
+                "Rewrite the whole source with single backslashes and try again.")
         pdf, info = compile_pdf(source)
         note = "PDF created: %d pages" % info["pages"]
         if info["overfull"]:

@@ -21,16 +21,24 @@ Column {
         return !busy && !groupExpanded
     }
 
+    function totalMs() {
+        let sum = 0
+        for (const e of entries) sum += e.ms || 0
+        return sum
+    }
+
+    property bool reviewPending: false
+
     Btn {
         objectName: "invocationGroupToggle"
-        visible: list.collapseCompleted
+        visible: list.collapseCompleted && !list.reviewPending
         width: parent.width; start: true
-        text: list.entries.length + (list.entries.length === 1 ? " step" : " steps")
-        symbol: "check"
+        text: "Worked for " + (list.totalMs() / 1000).toFixed(1) + " s · "
+              + list.entries.length + (list.entries.length === 1 ? " step" : " steps")
         trailing: list.groupExpanded ? "chevron-down" : "chevron-right"
         size: 12; height: 20; iconSize: 12; gap: 5; pad: 6
-        fill: list.groupExpanded ? app.mint : "transparent"
-        ink: app.green
+        fill: "transparent"
+        ink: app.muted
         onClicked: list.groupExpanded = !list.groupExpanded
     }
 
@@ -39,19 +47,22 @@ Column {
         Column {
             readonly property var modelData: list.entries[index] || ({})
             required property int index
-            width: list.width
+            visible: !list.collapseCompleted || !list.entries.some(e => e.running) || modelData.running
+            width: visible ? list.width : 0
+            height: visible ? implicitHeight : 0
             spacing: 4
             property bool expanded: list.expandedMap[index] === true
             Btn {
                 objectName: "invocationToggle"
                 width: parent.width; start: true
                 text: (modelData.running ? modelData.label + "…" : modelData.label)
+                      + (modelData.ms ? "  ·  " + (modelData.ms / 1000).toFixed(1) + " s" : "")
                       + (modelData.summary && !expanded ? "  ·  " + modelData.summary : "")
                 symbol: modelData.running ? "clock-3" : modelData.error ? "x" : "check"
                 trailing: parent.expanded ? "chevron-down" : "chevron-right"
                 size: 12; height: 20; iconSize: 12; gap: 5; pad: 6
-                fill: parent.expanded ? app.mint : "transparent"
-                ink: modelData.error ? app.sine : modelData.running ? app.ink : app.green
+                fill: "transparent"
+                ink: modelData.error ? app.sine : app.muted
                 onClicked: {
                     const map = list.expandedMap
                     map[index] = !parent.expanded

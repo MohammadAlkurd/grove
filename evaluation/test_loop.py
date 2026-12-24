@@ -127,8 +127,9 @@ class LoopTest(unittest.TestCase):
         return self.memory.children(parent)[-1]
 
     def send(self, server, question="what are the amber readings?", mcp=True, consent=False):
-        if consent:
-            self.bridge.setCourseEnabled(0, True, self.provider(server), "demo")
+        # course memory defaults ON: tests that don't opt in must opt OUT
+        # explicitly — exactly what the learner's toggle does
+        self.bridge.setCourseEnabled(0, bool(consent), self.provider(server), "demo")
         self.terminal.clear()
         self.bridge.send({"provider": self.provider(server), "model": "demo", "mode": "normal",
                           "context": "{}", "files": [], "mcp": mcp,
@@ -184,7 +185,7 @@ class LoopTest(unittest.TestCase):
         self.assertEqual(review["tool"], "web.search")
         # no graph read happened before the decision: no Local match entry,
         # no record text in any request so far
-        self.assertFalse(any("Local match" in (e.get("label") or "") or "Local match" in (e.get("summary") or "")
+        self.assertFalse(any("Found in notes" in (e.get("label") or "") or "Found in notes" in (e.get("summary") or "")
                              for e in self.bridge.turnInvocations()))
         for body in written:
             self.assertNotIn("amber course reference body", json.dumps(body))
@@ -215,10 +216,11 @@ class LoopTest(unittest.TestCase):
         records = (context.get("session") or {}).get("records") or []
         self.assertTrue(any("Amber course convention" == r["title"] for r in records), records)
         labels = [e["label"] for e in self.bridge.turnInvocations()]
-        self.assertEqual(labels[0], "MCP discovery")
+        self.assertEqual(labels[0], "Checked tools")
         self.assertIn("Step 1", labels)
-        self.assertLess(labels.index("Step 1"), labels.index("MCP call"))
-        self.assertIn("Tutor answer", labels)
+        used = next(l for l in labels if l.startswith("Used "))
+        self.assertLess(labels.index("Step 1"), labels.index(used))
+        self.assertIn("Answer", labels)
         self.assertEqual(len(labels), len(set(zip(labels, range(len(labels))))))  # no duplicate rows
 
     # ---- 3. always-allow: automatic only while no notes are open ----
