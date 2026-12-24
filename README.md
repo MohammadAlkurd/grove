@@ -19,7 +19,7 @@ Grove is a model-independent tutoring harness. It is the part around the model: 
 
 ## Status
 
-Grove is an early, actively developed research tool. Most testing so far used scripted models, so expect rough edges with real ones. Bug reports are welcome.
+Grove is a sandbox for testing how different models behave inside a local tutoring harness, and for working out how the harness around them can be improved. It is built to be extended: swap models, change prompts and steps, and compare results. Most testing so far used scripted models, so expect rough edges with real ones.
 
 ## Models
 
