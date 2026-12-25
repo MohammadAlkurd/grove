@@ -2886,6 +2886,10 @@ class CourseMemory(QObject):
                         if isinstance(event, dict) and event.get("error"):
                             err_text = str(event.get("error"))[:200]
                             break
+                limited = any(isinstance(event, dict) and event.get("done_reason") == "length"
+                              for event in events_local)
+                if limited and not err_text:
+                    err_text = "The provider stopped at its output limit before finishing."
                 if err_text:
                     invocation["summary"] = "Provider error"
                     invocation["error"] = err_text[:220]
@@ -2893,7 +2897,7 @@ class CourseMemory(QObject):
                     invocation["summary"] = invocation.get("label", "Model call") + " — done"
                 invocation["detail"] = text[:2000]
                 self.changed.emit()
-                on_complete(text, err_text)
+                on_complete("" if err_text else text, err_text)
 
             process.finished.connect(complete)
             process.errorOccurred.connect(lambda error: complete() if error == QProcess.FailedToStart else None)
