@@ -141,6 +141,8 @@ class PdfPipelineTest(unittest.TestCase):
             class Capture:
                 def state(self):
                     return {"status": "requested"}
+                def close(self):
+                    pass
             bridge._captures[0] = Capture()
             turn = {"provider": {"api": "ollama", "port": 11435}, "model": "demo",
                     "context": "{}", "messages": [{"role": "user", "content": "summarise chapter 4"}]}
