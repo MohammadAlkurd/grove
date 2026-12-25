@@ -769,7 +769,9 @@ fn chat(mut turn: Turn) -> Result<()> {
     let mut guided = String::new();
     let mut reported_model: Option<String> = None;
     let native_tools = native_tool_definitions(&turn);
+    let native_mode = !native_tools.is_empty();
     let mut native_calls: Vec<NativeCallAccum> = vec![];
+    let mut native_text = String::new();
     for line in BufReader::new(response.body_mut().as_reader()).lines() {
         let line = match line {
             Ok(line) => line,
@@ -810,6 +812,14 @@ fn chat(mut turn: Turn) -> Result<()> {
         let message = &chunk["message"];
         collect_native_call_chunks(message, &mut native_calls);
         let mut text = message["content"].as_str().unwrap_or_default().to_string();
+        if native_mode {
+            // Providers may stream prose before the structured call. Route steps
+            // are atomic actions, so buffer that prose until we know whether a
+            // valid call supersedes it; otherwise the Python step parser would
+            // see prose plus JSON as one unparseable reply.
+            native_text.push_str(&text);
+            text.clear();
+        }
         // Keep provider-supplied thinking separate from answers and chat history.
         let thinking = match turn.provider.api {
             Api::Ollama => message["thinking"].as_str(),
@@ -824,6 +834,8 @@ fn chat(mut turn: Turn) -> Result<()> {
         if done {
             if let Some(action) = native_action_json(&native_calls, &native_tools) {
                 text = action;
+            } else if native_mode {
+                text = native_text.clone();
             }
         }
         let (text, thinking) = if guide {

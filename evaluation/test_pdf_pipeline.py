@@ -406,8 +406,9 @@ class PdfPipelineTest(unittest.TestCase):
                 {"index": 0, "function": {"name": name, "arguments": ""}}]}, "finish_reason": None}]}
             second = {"choices": [{"delta": {"tool_calls": [
                 {"index": 0, "function": {"arguments": arguments}}]}, "finish_reason": None}]}
+            prose = {"choices": [{"delta": {"content": "I will use the tool. "}, "finish_reason": None}]}
             finish = {"choices": [{"delta": {"content": ""}, "finish_reason": "tool_calls"}]}
-            return "".join("data: " + json.dumps(part) + "\n\n" for part in (first, second, finish))
+            return "".join("data: " + json.dumps(part) + "\n\n" for part in (prose, first, second, finish))
 
         class Mock(BaseHTTPRequestHandler):
             def log_message(self, *args):
