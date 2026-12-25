@@ -2875,7 +2875,10 @@ class CourseMemory(QObject):
             events_local = []
             state["generation"] += 1
             generation = state["generation"]
-            state["model_calls"] += 1
+            # Mechanical transcription/compression is bounded by the requested
+            # coverage, not by the agent's 12-decision budget. Counting these
+            # helper calls would let a long document consume the budget before a
+            # re-entered external tool call can execute.
             completed = {"done": False}
             turn = {"provider": injected, "model": model, "mode": mode,
                     "context": "{}", "messages": messages, "think": think}

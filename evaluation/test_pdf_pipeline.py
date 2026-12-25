@@ -254,9 +254,12 @@ class PdfPipelineTest(unittest.TestCase):
             outcome["session"] = session; outcome["error"] = error
         activity = []
         provider = {"api": "openai", "port": server.server_port}
-        bridge._course.route(0, provider, "demo", "summarise the pdf", done,
-                             course=False, mcp=False, shelf=[dict(doc, id="shlong", kind="pdf")],
-                             vision="no", invocations=activity)
+        from unittest import mock
+        with mock.patch("desktop.tutor.PIPELINE_TEXT_BATCH_PAGES", 1):
+            bridge._course.route(0, provider, "demo", "summarise the pdf", done,
+                                 course=False, mcp=False, shelf=[dict(doc, id="shlong", kind="pdf")],
+                                 vision="no", invocations=activity,
+                                 injected_call={"action": "ready"})
         deadline = time.time() + 10
         while time.time() < deadline and "session" not in outcome and "error" not in outcome:
             QTest.qWait(30)
@@ -264,8 +267,10 @@ class PdfPipelineTest(unittest.TestCase):
         self.assertFalse(outcome.get("error"))
         notes = outcome["session"].get("stepNotes") or []
         self.assertIn("digest all pages", "\n".join(notes))
-        self.assertGreaterEqual(len(written), 1, "long corpus should require compression")
+        self.assertGreaterEqual(len(written), 12, "one-page batches should require many compression calls")
         self.assertTrue(any(str(i.get("label")) == "Compressing transcript" for i in activity))
+        self.assertTrue(any(str(i.get("label")) == "Step 1" for i in activity),
+                        "pipeline helper calls must not consume the re-entered tool-call budget")
 
     def test_length_limited_compression_is_not_treated_as_complete(self):
         long_pdf = self.root / "limited.pdf"
