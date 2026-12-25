@@ -2492,7 +2492,7 @@ class ChatBridge(QObject):
         if session and not error and not session.get("directChange"):
             request = session.get("memoryRequest")
             if isinstance(request, str) and request.strip():
-                self._turn_route_mem_request = request.strip()[:1200]
+                self._turn_route_mem_request = request.strip()
         # loop failure never blocks tutoring: the ordinary send proceeds. The
         # loop's activity already lives in self._turn_invocations — appended
         # live, chronological, never double counted. One exception: a context

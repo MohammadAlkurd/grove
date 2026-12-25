@@ -78,14 +78,21 @@ def _page_read_cap(state):
     return 6 if len(state.get("shelf") or []) >= 2 else 4
 
 
+def _typed_question(question):
+    return (question or "").split("\n\nAttached text:")[0]
+
+
 def _response_preference_request(question):
-    text = (question or "").lower()
+    text = _typed_question(question).lower()
     intent = re.search(r"\b(?:remember|save|store|record|forget|correct|update)\b", text)
+    refused = re.search(
+        r"\b(?:do not|don't|dont|never|stop)\s+(?:remember|save|store|record|forget|correct|update)\b",
+        text)
     wants = re.search(r"\b(?:i|the learner|the user)\s+(?:prefer|like|want|need)\b", text)
     response_shape = re.search(
         r"\b(?:answers?|responses?|repl(?:y|ies)|explanations?|format|style|tone|units?|concise|detailed|step-by-step|language)\b",
         text)
-    return bool(intent and wants and response_shape)
+    return bool(intent and wants and response_shape and not refused)
 
 
 from desktop.memory import SCOPE_NODES
@@ -147,6 +154,7 @@ def _significant(tokens):
 
 MEMORY_OPEN = "<memory_request>"
 MEMORY_CLOSE = "</memory_request>"
+MEMORY_REQUEST_LIMIT = 2000
 
 _RAW_OPEN = re.compile(r'<raw name="([^"]+)">')
 
@@ -2480,7 +2488,8 @@ class CourseMemory(QObject):
                     changes = parsed.get("changes")
                     problem = ""
                     ops = []
-                    if _response_preference_request(question):
+                    preference_request = _response_preference_request(question)
+                    if preference_request:
                         problem = "response preferences belong in a memoryRequest"
                     elif not can_stage():
                         problem = "memory staging is not available now"
@@ -2502,7 +2511,8 @@ class CourseMemory(QObject):
                         if prepared.get("error"):
                             problem = prepared["error"]
                     if problem:
-                        state["stage_rejections"] = state.get("stage_rejections", 0) + 1
+                        state["stage_rejections"] = (2 if preference_request else
+                                                     state.get("stage_rejections", 0) + 1)
                         invocation["running"] = False
                         _close_invocation(invocation)
                         invocation["summary"] = "Chose memory — rejected: " + problem[:120]
@@ -2589,18 +2599,30 @@ class CourseMemory(QObject):
                     if (course and isinstance(suggest, str) and suggest.strip() and not session.get("rule")
                             and not parsed.get("assume")):
                         candidate_text = suggest.strip()
-                        typed = (question or "").split("\n\nAttached text:")[0]
+                        typed = _typed_question(question)
                         if 0 < len(candidate_text) <= 1200 and candidate_text in typed:
                             session["suggestion"] = candidate_text
                     if parsed.get("assume") is True:
                         session["assume"] = True
                     memory_request = parsed.get("memoryRequest")
-                    if (course and can_handoff() and isinstance(memory_request, str)
-                            and memory_request.strip() and not state.get("stage")):
-                        session["memoryRequest"] = memory_request.strip()[:1200]
+                    request_text = memory_request.strip() if isinstance(memory_request, str) else ""
+                    if course and can_handoff() and len(request_text) > MEMORY_REQUEST_LIMIT:
+                        if not state.get("memory_request_nudged"):
+                            state["memory_request_nudged"] = True
+                            invocation["running"] = False
+                            _close_invocation(invocation)
+                            invocation["summary"] = "Chose ready — memoryRequest too long"
+                            step_note("memoryRequest must be at most 2000 characters; return ready again with a shorter request.")
+                            dispatch()
+                            return
+                    elif (course and can_handoff() and request_text
+                            and not state.get("stage")):
+                        session["memoryRequest"] = request_text
                     elif (course and can_handoff() and not state.get("stage")
                             and _response_preference_request(question)):
-                        session["memoryRequest"] = (question or "").strip()[:1200]
+                        typed_request = _typed_question(question).strip()
+                        if len(typed_request) <= MEMORY_REQUEST_LIMIT:
+                            session["memoryRequest"] = typed_request
                     unavailable = parsed.get("unavailable")
                     if (isinstance(unavailable, str) and unavailable.strip()
                             and len(unavailable.strip()) <= 80):

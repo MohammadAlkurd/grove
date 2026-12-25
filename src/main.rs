@@ -149,7 +149,7 @@ fn native_ready_tool(ctx: &Value) -> NativeTool {
         if can_memory_request {
             properties.insert(
                 "memoryRequest".into(),
-                json!({"type":"string","description":"Self-contained request for Grove's memory planner when the learner asks for response preferences or larger memory reorganization."}),
+                json!({"type":"string","maxLength":2000,"description":"Self-contained request for Grove's memory planner when the learner asks for response preferences or larger memory reorganization."}),
             );
             description.push_str(" For response preferences or larger memory reorganization, set memoryRequest instead of using grove_memory.");
         }
@@ -696,13 +696,20 @@ fn tutor_step_prompt(turn: &Turn) -> String {
     if has_books && !native {
         parts.push(include_str!("../prompts/tutor_step_books.txt"));
     }
-    if !native
-        && ctx
+    if !native {
+        let can_stage = ctx
             .get("canStage")
             .and_then(|value| value.as_bool())
-            .unwrap_or(false)
-    {
-        parts.push(include_str!("../prompts/tutor_step_memory.txt"));
+            .unwrap_or(false);
+        let can_memory_request = ctx
+            .get("canMemoryRequest")
+            .and_then(|value| value.as_bool())
+            .unwrap_or(false);
+        if can_stage {
+            parts.push(include_str!("../prompts/tutor_step_memory.txt"));
+        } else if can_memory_request {
+            parts.push(include_str!("../prompts/tutor_step_memory_request.txt"));
+        }
     }
     if !native && has_images(&ctx) {
         parts.push(include_str!("../prompts/tutor_step_images.txt"));
@@ -1377,6 +1384,12 @@ mod main_tests {
         assert!(prompt.contains("memoryRequest"));
         let without = tutor_step_prompt(&step_turn("{\"canStage\":false}", false));
         assert!(!without.contains("prepare a small course-memory change"));
+        let handoff = tutor_step_prompt(&step_turn(
+            "{\"canStage\":false,\"canMemoryRequest\":true}",
+            false,
+        ));
+        assert!(handoff.contains("memoryRequest"));
+        assert!(!handoff.contains("prepare a small course-memory change"));
     }
 
     #[test]

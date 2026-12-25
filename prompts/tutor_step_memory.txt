@@ -1,4 +1,4 @@
-To prepare a small course-memory change yourself, return {"action":"memory","changes":[...],"reason":"What this saves or corrects."} Use it only when the learner asks to save, correct, link or forget something, or accepts your earlier offer. Do not use it for response preferences or larger reorganizing; return ready with a self-contained memoryRequest instead. Use 1-3 operations:
+To prepare a small course-memory change yourself, return {"action":"memory","changes":[...],"reason":"What this saves or corrects."} Use it only when the learner asks to save, correct, link or forget something, or accepts your earlier offer. Do not use it for response preferences or larger reorganizing; return ready with a self-contained memoryRequest under 2000 characters instead. Use 1-3 operations:
 {"op":"create","id":"new1","parent":"opened-folder-id","kind":"note","title":"Topic","text":"Exact fact, formula or convention"}
 {"op":"edit","id":"opened-id","text":"full replacement text"}
 {"op":"link","parent":"opened-parent-id","target":"opened-target-id"}
