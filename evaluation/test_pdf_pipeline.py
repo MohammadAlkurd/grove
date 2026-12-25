@@ -72,6 +72,17 @@ class PdfPipelineTest(unittest.TestCase):
         self.assertEqual(scope["start"], 7)
         self.assertTrue(scope["resolved"])
 
+
+    def test_chapter_outline_ends_at_next_chapter_not_subsection(self):
+        doc = dict(self.doc, outline=[
+            {"page": 5, "title": "Chapter 4: The flood"},
+            {"page": 6, "title": "Causes"},
+            {"page": 7, "title": "Consequences"},
+            {"page": 8, "title": "Chapter 5: Modern city"},
+        ])
+        scope = resolve_document_scope(doc, "summarise chapter 4")
+        self.assertEqual((scope["start"], scope["end"]), (5, 7))
+
     def test_route_extracts_chapter_without_model_call(self):
         from desktop.grove import ChatBridge
         from desktop.memory import PinnedMemory

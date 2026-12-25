@@ -773,7 +773,15 @@ def resolve_document_scope(doc, question):
                 start = int(entry.get("page") or 0)
                 break
     if start:
-        later = [int(e.get("page") or 0) for e in outline if int(e.get("page") or 0) > start]
+        later = []
+        for entry in outline:
+            page = int(entry.get("page") or 0)
+            if page <= start:
+                continue
+            title = str(entry.get("title", ""))
+            if kind == "chapter" and target.isdigit() and not re.search(r"\bchapter\s+\d+\b", title, re.I):
+                continue  # subsection bookmarks belong to the chapter being read
+            later.append(page)
         end = min(later) - 1 if later else total
         end = max(start, min(total, end))
         return {"start": start, "end": end, "label": "{} {}".format(kind, target), "resolved": True}
