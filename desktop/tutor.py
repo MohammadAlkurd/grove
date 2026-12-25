@@ -807,6 +807,58 @@ def _repair_json_escapes(text):
 
 
 
+def _transcription_cache_file(doc_path):
+    import hashlib
+    cache_dir = Path.home() / ".local" / "share" / "grove" / "transcriptions"
+    try:
+        cache_dir.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return None
+    key = hashlib.sha256(str(doc_path).encode("utf-8")).hexdigest()[:16]
+    return cache_dir / (key + ".json")
+
+
+def load_transcriptions(doc_path):
+    """Vision-model transcription is a durable asset: the document is immutable,
+    so a faithful text rendering of each page never needs regenerating. First
+    read pays the vision cost once; every later turn — and every follow-up
+    question — runs on cheap text. Keyed by mtime+size; stale entries drop."""
+    path = _transcription_cache_file(doc_path)
+    if path is None:
+        return {}, None
+    try:
+        stat = Path(doc_path).stat()
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if data.get("mtime_ns") == stat.st_mtime_ns and data.get("size") == stat.st_size:
+            return {int(k): v for k, v in (data.get("pages") or {}).items()}, (stat.st_mtime_ns, stat.st_size)
+    except Exception:
+        pass
+    try:
+        stat = Path(doc_path).stat()
+        return {}, (stat.st_mtime_ns, stat.st_size)
+    except OSError:
+        return {}, None
+
+
+def save_transcriptions(doc_path, key, pages):
+    path = _transcription_cache_file(doc_path)
+    if path is None or key is None or not pages:
+        return
+    try:
+        existing = {}
+        if path.exists():
+            old_data = json.loads(path.read_text(encoding="utf-8"))
+            if old_data.get("mtime_ns") == key[0] and old_data.get("size") == key[1]:
+                existing = {int(k): v for k, v in (old_data.get("pages") or {}).items()}
+        existing.update(pages)
+        payload = {"path": str(doc_path), "mtime_ns": key[0], "size": key[1],
+                   "pages": {str(k): v for k, v in existing.items()}}
+        path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    except Exception:
+        pass
+
+
+
 _window_cache = {}
 
 def probe_context_window(provider):
@@ -2983,10 +3035,8 @@ class CourseMemory(QObject):
                 return
             batches = pipe["batches"]
             if pipe["idx"] >= len(batches):
-                # all batches read — hand everything gathered to the ordinary
-                # answer composition: notes reach it as stepNotes, exactly the
-                # path the agentic loop used
-                finish({"records": dict(state["opened"]), "lookupExhausted": True})
+                # all batches transcribed — assemble the corpus for the answer
+                pipe_assemble()
                 return
             start, stop = batches[pipe["idx"]]
             doc = pipe["doc"]
@@ -3001,54 +3051,31 @@ class CourseMemory(QObject):
             if not pages:
                 finish({"records": dict(state["opened"]), "lookupExhausted": True})
                 return
-            first = pipe["idx"] == 0
-            total = int(doc.get("count") or 0)
-            if first:
-                prompt_text = ("The learner asked: " + question + "\n\n"
-                               "You are reading \"" + str(doc.get("title") or "the document")[:80] +
-                               "\" (" + str(total) + " pages) to answer it, a batch at a time. "
-                               "Here are pages " + str(pages[0]["page"]) + "-" + str(pages[-1]["page"]) +
-                               ". Write thorough structured notes on them now — everything important, "
-                               "page by page.")
-            else:
-                prompt_text = ("Pages " + str(pages[0]["page"]) + "-" + str(pages[-1]["page"]) +
-                               ". Continue your notes — same thoroughness.")
-            # compression: the projected next request approaches the window —
-            # fold the accumulated notes into a running digest first
-            window = probe_context_window(state.get("provider") or {})
-            est = pipe_estimate_tokens(pipe["exchanges"], len(pages) if visual else 0, prompt_text)
-            if pipe["exchanges"] and est > window - PIPELINE_CONTEXT_HEADROOM and not pipe.get("compressing"):
-                pipe["compressing"] = True
-                pipe_fire_compress(prompt_text, pages, visual)
+            # cached batch: this document was transcribed before — the vision
+            # cost was paid once, this turn runs on cheap text. Zero-model-call
+            # cache hit: inject the transcription as the exchange directly.
+            pipe = state["pipe"]
+            batch_key = "b{}-{}".format(start, stop)
+            cache = pipe.get("cache") or {}
+            if batch_key in cache:
+                invocation = {"label": "Reading pages {}-{}".format(start, stop), "running": False,
+                              "t0": time.monotonic(), "kind": "step",
+                              "thinking": "", "summary": "Pages {}-{} — transcription cached from an earlier read".format(start, stop), "error": ""}
+                invocation["ms"] = 0
+                activity.append(invocation)
+                pipe.setdefault("transcriptions", {})[batch_key] = cache[batch_key]
+                self.changed.emit()
+                pipe["idx"] += 1
+                pipe_fire()
                 return
+            # every transcription batch is an independent, question-free call:
+            # pages do not depend on each other, the transcript must be reusable
+            # across different questions (it is cached), and replaying earlier
+            # batches would only inflate the context toward a compression the
+            # reading phase does not need at all
+            prompt_text = ("Transcribe pages " + str(pages[0]["page"]) + "-" + str(pages[-1]["page"]) +
+                           " of this document now — everything, page by page.")
             pipe_fire_read(prompt_text, pages, visual)
-
-        def pipe_fire_compress(pending_prompt, pending_pages, pending_visual):
-            pipe = state["pipe"]
-            invocation = {"label": "Compressing notes", "running": True,
-                          "t0": time.monotonic(), "kind": "step",
-                          "thinking": "", "summary": "Compressing notes so far into a running digest…", "error": ""}
-            activity.append(invocation)
-            self.changed.emit()
-            messages = []
-            for e in pipe["exchanges"]:
-                messages.append({"role": "user", "content": e["prompt"]})
-                messages.append({"role": "assistant", "content": e["output"]})
-            messages.append({"role": "user", "content":
-                "Compress all your notes so far into one running digest: every concept, equation and "
-                "fact worth keeping, in as few words as possible. This digest replaces the detailed "
-                "notes — nothing important may be lost."})
-            pipe_model_call(messages, invocation, lambda text, err="": pipe_compressed(text, pending_prompt, pending_pages, pending_visual))
-
-        def pipe_compressed(text, pending_prompt, pending_pages, pending_visual):
-            pipe = state["pipe"]
-            pipe["compressing"] = False
-            if text.strip():
-                # the digest becomes the single memory of everything read so
-                # far; detailed exchanges drop out of the replay entirely
-                pipe["exchanges"] = [{"prompt": "Your running digest of everything read so far.", "output": text.strip()}]
-                pipe["digests"] = pipe.get("digests", 0) + 1
-            pipe_fire_read(pending_prompt, pending_pages, pending_visual)
 
         def pipe_fire_read(prompt_text, pages, visual):
             pipe = state["pipe"]
@@ -3058,10 +3085,6 @@ class CourseMemory(QObject):
                           "thinking": "", "summary": "Reading pages {}-{} of {}".format(start, stop, pipe["doc"].get("title", "")[:40]), "error": ""}
             activity.append(invocation)
             self.changed.emit()
-            messages = []
-            for e in pipe["exchanges"]:
-                messages.append({"role": "user", "content": e["prompt"]})
-                messages.append({"role": "assistant", "content": e["output"]})
             user_msg = {"role": "user", "content": prompt_text}
             if visual:
                 pngs = [p["png"] for p in pages if p.get("png")]
@@ -3071,34 +3094,95 @@ class CourseMemory(QObject):
                 # text mode: extraction rides in the message itself
                 user_msg["content"] = prompt_text + "\n\n" + "\n\n".join(
                     "[Page {}]\n{}".format(p["page"], p.get("text", "")[:1800]) for p in pages)
-            messages.append(user_msg)
-            pipe_model_call(messages, invocation, lambda text, err="": pipe_read_done(text, prompt_text, err))
+            pipe_model_call([user_msg], invocation, lambda text, err="": pipe_read_done(text, err))
 
-        def pipe_read_done(text, prompt_text, error=""):
+        def pipe_read_done(text, error=""):
             pipe = state["pipe"]
             notes = text.strip()
             if notes:
-                pipe["exchanges"].append({"prompt": prompt_text, "output": notes})
-                notebook = state.setdefault("notebook", [])
-                notebook.append(notes[:1500])
-                while sum(len(n) for n in notebook) > 8000 and len(notebook) > 1:
-                    notebook.pop(0)
+                batch = pipe["batches"][pipe["idx"]]
+                key = "b{}-{}".format(batch[0], batch[1])
+                pipe.setdefault("transcriptions", {})[key] = notes
+                pipe.setdefault("cache", {})[key] = notes
+                save_transcriptions(pipe["doc"]["path"], pipe.get("cache_key"), {key: notes})
             elif error:
                 # a provider error is never silently retried: 400s are
                 # deterministic, 429s demand backoff — both are surfaced on
                 # the invocation and the turn answers with what was gathered
-                finish({"records": dict(state["opened"]), "lookupExhausted": True})
+                pipe_assemble()
                 return
             elif pipe.get("retry_idx") != pipe["idx"]:
-                # one empty retry — a blank notes pass with NO error is almost
-                # always a transient truncation, and skipping silently loses pages
+                # one empty retry — a blank transcription with NO error is
+                # almost always a transient truncation; skipping loses pages
                 pipe["retry_idx"] = pipe["idx"]
                 pipe_fire()
                 return
             pipe["idx"] += 1
             pipe_fire()
 
-        def pipe_model_call(messages, invocation, on_complete):
+        def pipe_assemble():
+            # reading is done (or stopped at a provider error) — the corpus is
+            # everything transcribed, in page order. It reaches the answer
+            # composition as the stepNotes: full text when it fits the window,
+            # a rolling digest when it does not — exactly the handoff the
+            # answer path already understands.
+            pipe = state["pipe"]
+            keys = ["b{}-{}".format(b[0], b[1]) for b in pipe["batches"]]
+            parts = [pipe.get("transcriptions", {}).get(k, "") for k in keys]
+            corpus = "\n\n".join(p for p in parts if p)
+            if not corpus.strip():
+                finish({"records": dict(state["opened"]), "lookupExhausted": True})
+                return
+            window = probe_context_window(state.get("provider") or {})
+            # the answer call carries system+conversation+question besides the
+            # corpus, and its generation (thinking included) needs room — the
+            # corpus may take at most half the window before it must compress
+            budget_chars = max(4000, (window // 2) * 4)
+            if len(corpus) <= budget_chars:
+                state["notebook"] = [corpus]
+                finish({"records": dict(state["opened"]), "lookupExhausted": True})
+                return
+            pipe["corpus_parts"] = [p for p in parts if p]
+            pipe["digest"] = ""
+            pipe_compress_roll(0, budget_chars)
+
+        def pipe_compress_roll(part_idx, budget_chars):
+            # rolling compression, the user's design: digest + next section fold
+            # into a new digest, one mechanical call at a time. Question-aware —
+            # compression is per-question work (only the raw transcription is
+            # cached), so relevance weighting is legitimate here.
+            pipe = state["pipe"]
+            parts = pipe["corpus_parts"]
+            if part_idx >= len(parts):
+                state["notebook"] = [pipe["digest"]]
+                finish({"records": dict(state["opened"]), "lookupExhausted": True})
+                return
+            invocation = {"label": "Compressing transcript", "running": True,
+                          "t0": time.monotonic(), "kind": "step",
+                          "thinking": "", "summary": "Folding section {} of {} into the running digest…".format(part_idx + 1, len(parts)), "error": ""}
+            activity.append(invocation)
+            self.changed.emit()
+            if pipe["digest"]:
+                prompt_text = ("Here is your running digest of the document so far:\n\n" + pipe["digest"] +
+                               "\n\nHere is the transcription of the next section:\n\n" + parts[part_idx] +
+                               "\n\nFold them into one updated digest. Keep everything needed to answer: " + question[:200] +
+                               " — and keep every equation, definition and circuit description that carries meaning. Be as compact as possible without losing substance.")
+            else:
+                prompt_text = ("Compress this document section into a dense digest. Keep everything needed to answer: " + question[:200] +
+                               " — and keep every equation, definition and circuit description that carries meaning. Be as compact as possible without losing substance.\n\n" + parts[part_idx])
+            pipe_model_call([{"role": "user", "content": prompt_text}], invocation,
+                            lambda text, err="": pipe_folded(text, part_idx, budget_chars), mode="tutorcompress")
+
+        def pipe_folded(text, part_idx, budget_chars):
+            pipe = state["pipe"]
+            if text.strip():
+                pipe["digest"] = text.strip()
+            # a failed or empty fold keeps the prior digest and the section is
+            # lost — same data-loss posture as a failed read: continue with
+            # what exists rather than die mid-turn
+            pipe_compress_roll(part_idx + 1, budget_chars)
+
+        def pipe_model_call(messages, invocation, on_complete, mode="tutorread"):
             # every call owns its process and its event list LOCALLY — shared
             # state corruption under overlap was the first pipeline bug:
             # completions no-op'd against the process guard and the turn hung
@@ -3114,12 +3198,17 @@ class CourseMemory(QObject):
             turn = {
                 "provider": injected,
                 "model": model,
-                "mode": "tutorread",
+                "mode": mode,
                 "context": "{}",
                 "messages": messages,
             }
-            if state.get("think") is not None:
-                turn["think"] = state.get("think")
+            # transcription and compression are perception/extraction work, not
+            # reasoning — measured A/B on qwen3vl-4b-thinking: identical output
+            # quality, 24.5s vs 263s for two pages (11,899 of 13,549 generated
+            # tokens were pure rumination). Thinking stays on only where it
+            # earns its cost: the final answer synthesis, which runs on the
+            # ordinary composition path with the session setting.
+            turn["think"] = False
 
             def drain():
                 while process.canReadLine():
@@ -3191,10 +3280,11 @@ class CourseMemory(QObject):
                 ptarget = min(scope[1], total) if scope else total
                 window = probe_context_window(state.get("provider") or {})
                 if state.get("vision") == "yes":
-                    # reserve: system+question ~1.5k, notes replay growth ~2k,
-                    # generation headroom for thinking ~4k, plus the 5k trigger
-                    # margin — whatever is left divides by the per-image cost
-                    budget = max(1170, window - PIPELINE_CONTEXT_HEADROOM - 5500)
+                    # transcription calls are independent and thinking-free
+                    # (measured 10x cheaper, same quality) — the only reserves
+                    # are the system prompt and the transcription output
+                    # itself, ~700 tokens per page and scaling with the batch
+                    budget = max(1170, window - PIPELINE_CONTEXT_HEADROOM - 2500)
                     size = max(3, min(30, budget // 1170))
                     prov = state.get("provider") or {}
                     is_local = bool(prov.get("port")) or "127.0.0.1" in str(prov.get("baseUrl") or "") or "localhost" in str(prov.get("baseUrl") or "")
@@ -3212,7 +3302,9 @@ class CourseMemory(QObject):
                     batches.append((pstart, stop))
                     pstart = stop + 1
                 if batches:
-                    state["pipe"] = {"doc": pipe_doc, "batches": batches, "idx": 0, "exchanges": []}
+                    cached_pages, cache_key = load_transcriptions(pipe_doc["path"])
+                    state["pipe"] = {"doc": pipe_doc, "batches": batches, "idx": 0, "exchanges": [],
+                                     "cache": cached_pages, "cache_key": cache_key}
                     activity.append({"label": "Reading pipeline", "running": False, "thinking": "",
                                      "kind": "harness",
                                      "summary": "Coverage request — reading {} pages mechanically in {} batches".format(

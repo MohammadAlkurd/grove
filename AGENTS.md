@@ -59,3 +59,17 @@ trained on — adapted from smolagents' memory.py and OpenHands' event stream:
   the mitigation, larger KV does not fit the 8GB card.
 - Prefix caching server-side makes the growing conversational replay cheap:
   each step is a prefix extension of the previous one.
+
+## Cloud provider facts (measured Dec 2025)
+- gemma-4-26b-a4b-it on cloudflare workers-ai: REAL context 131072 (docs claim
+  256k — API enforces 128k). Vision yes, reasoning yes, function calling yes.
+  $0.10/M input tokens — a 30-page chapter as images costs ~$0.003.
+- **Cloud vision endpoints cap images per request far below their token
+  windows**: measured 10-image batches rejected in 0.3s, 6-image accepted.
+  Pipeline caps cloud batches at 6.
+- **Never blind-retry provider errors**: 400s are deterministic, 429s demand
+  backoff. The pipeline's instant-retry-on-empty turned a payload rejection
+  into a 429 rate-limit cascade. Errors surface on the invocation now.
+- probe_context_window() reads max_model_len from /v1/models on OpenAI-shaped
+  servers — windows are deployment choices, not model constants (local dropped
+  24576 -> 16384 between sessions when the server config changed).
