@@ -71,11 +71,11 @@ fn stream_agent() -> ureq::Agent {
         .timeout_connect(Some(Duration::from_secs(10)))
         .timeout_send_request(Some(Duration::from_secs(30)))
         .timeout_send_body(Some(Duration::from_secs(30)))
-        .timeout_recv_response(Some(Duration::from_secs(120)))
         // Streaming generation can legitimately take minutes on a CPU-local
         // model. Bound transport stalls, not total answer length: every chunk
-        // restarts this read timeout.
-        .timeout_per_read(Some(Duration::from_secs(90)))
+        // restarts this read timeout. There is deliberately no separate header
+        // deadline; some local servers send no bytes until prefill finishes.
+        .timeout_per_read(Some(Duration::from_secs(300)))
         .build()
         .into()
 }
