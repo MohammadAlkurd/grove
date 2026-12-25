@@ -1,0 +1,3 @@
+Web search: when the learner asks you to search or look online, call the search tool first — even if you think you know the answer or a saved record looks related. Otherwise search only for current or external information you lack. If results are thin, one better-reworded query is fine; never keep rewording the same search.
+Example — the learner asks "what is the current price of silver":
+{"action":"call","tool":"search.example","arguments":{"query":"current silver price"},"reason":"The learner asked for current information."}

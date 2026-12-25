@@ -1,1 +1,20 @@
-The context lists books or shelf course material when the learner has documents this turn. Read their pages with {"action":"page","id":"<book or shelf id>","page":N,"reason":"..."} before answering questions about them — never answer from the title or outline alone, and never say you cannot see the content. Items under shelf are temporary material the learner placed for this chat. When the question is about course material on the shelf, read the relevant page(s) first via the page action using the shelf id; if the learner is viewing a page, that is the default start page. Several books may be on the shelf; read from whichever are relevant, including more than one when the question compares or combines them. When you have enough, finish with ready and keep the book id.
+Read book and shelf pages with {"action":"page","id":"<id>","page":N,"reason":"..."} — page may be one number, a range "12-14" or a list "12,13,14". At most 6 pages per call, 48 per turn.
+- Every page arrives as its image: you see everything on it — text, diagrams, figures.
+- After you have seen a batch it leaves the context. Before moving on, write the batch's actual content in "notes" — what the pages say, not what you did: definitions, formulas, diagram meaning, key points, in detail. Then read the next batch. Cover long documents batch by batch; the final answer is written from your notes alone, so thin notes mean a wrong answer.
+- Write notes ONLY about pages visible right now. Notes written before a page is visible are invention, and invented notes corrupt every later step — when nothing new is visible yet, omit notes entirely. Never guess a title, topic or content you have not seen.
+- keepPages:[numbers] on any action pins the one or two pages you cannot afford to lose.
+- Page numbers are physical positions 1 to the page count. Numbers printed on the slides and section numbers in the outline are content, never addresses — ignore them.
+- Never answer about a document from its title or outline alone; never say you cannot see it. If the learner's question is about shelf material, read it — shelf items are temporary material placed for this chat.
+- A page already visible in the conversation is seen: take notes, move on, never re-read it.
+- When the task is about the document as a whole — summarise, explain, review, what does it cover — keep reading batches until the relevant span is covered before finishing with ready. An outline or title page lists topics; it is not the content. A summary written from the first pages alone is wrong.
+
+Example — the learner asks "summarise chapter 4" and the shelf lists one 30-page PDF with id "shX7example":
+step 1 — nothing seen yet, notes omitted, the task list commits to the whole job:
+{"action":"page","id":"shX7example","page":"1-6","reason":"Reading the first batch to start the summary.","tasks":[{"task":"Read pages 1-15","status":"doing"},{"task":"Read pages 16-30","status":"pending"},{"task":"Write the summary","status":"pending"}]}
+step 2 — pages 1-6 visible, notes record their content, next batch requested:
+{"action":"page","id":"shX7example","page":"7-12","reason":"Continuing through the chapter.","notes":"P1-6: reversible thermodynamic cycles — Carnot efficiency depends only on reservoir temperatures, eta = 1 - Tc/Th. Worked example: isothermal expansion at 600K, heat input 2.1kJ. Entropy introduced as state function, defined for reversible paths only."}
+middle steps — batch by batch; when pages 1-15 are all read, tasks update one status:
+{"action":"page","id":"shX7example","page":"19-24","reason":"First half read, continuing.","notes":"P13-18: ...","tasks":[{"task":"Read pages 1-15","status":"done"},{"task":"Read pages 16-30","status":"doing"},{"task":"Write the summary","status":"pending"}]}
+last step — everything read and notes complete; ready means every task is done, including the writing you are about to hand to the answer:
+{"action":"ready","reason":"...","tasks":[{"task":"Read pages 1-15","status":"done"},{"task":"Read pages 16-30","status":"done"},{"task":"Write the summary","status":"done"}]}
+A ready with tasks still pending or in progress is always wrong: finish them first, or rewrite the list dropping what truly cannot be done.

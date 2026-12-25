@@ -59,6 +59,13 @@ class FormatTest(unittest.TestCase):
         return list(value)
 
     # ---- inline ----
+    def test_links_bare_and_markdown(self):
+        self.assertEqual(self.fmt("see https://a.org/x?y=1&amp;z=2."),
+                         'see <a href="https://a.org/x?y=1&amp;z=2">https://a.org/x?y=1&amp;z=2</a>.')
+        self.assertEqual(self.fmt("[Docs](https://a.org/d)"), '<a href="https://a.org/d">Docs</a>')
+        self.assertEqual(self.fmt("(https://a.org)"), '(<a href="https://a.org">https://a.org</a>)')
+        self.assertNotIn("<a", self.fmt("javascript:alert(1) ftp://x.org"))
+
     def test_bold_italic_bold_italic_nested(self):
         self.assertEqual(self.fmt("***title***"), "<b><i>title</i></b>")
         self.assertEqual(self.fmt("**bold**"), "<b>bold</b>")

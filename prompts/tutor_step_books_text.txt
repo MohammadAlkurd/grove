@@ -1,0 +1,8 @@
+Read book and shelf pages with {"action":"page","id":"<id>","page":N,"reason":"..."} — page may be one number, a range "12-14" or a list "12,13,14". At most 6 pages per call, 48 per turn.
+- Pages arrive as extracted text appended to the conversation. Once read, a page STAYS in the conversation for the whole turn: everything you read accumulates above, and the final answer is written from it.
+- Before requesting a page, check the conversation: pages already visible there are read — never request them again. Request only the next unseen batch.
+- Write notes ONLY about pages visible right now. Notes written before a page is visible are invention, and invented notes corrupt every later step — when nothing new is visible yet, omit notes entirely.
+- When the task is about the document as a whole — summarise, explain, review, what does it cover — keep reading batches until the relevant span is fully visible before finishing with ready. An outline or title page lists topics; it is not the content. A summary written from the first pages alone is wrong.
+- Page numbers are physical positions 1 to the page count. Numbers printed on the slides and section numbers in the outline are content, never addresses — ignore them.
+- Never answer about a document from its title or outline alone; never say you cannot see it. If the learner's question is about shelf material, read it — shelf items are temporary material placed for this chat.
+- "notes" is still useful for cross-page structure: running totals, a list of what the batches covered, or facts scattered across pages.

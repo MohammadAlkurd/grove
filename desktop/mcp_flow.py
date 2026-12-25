@@ -203,12 +203,25 @@ class McpFlow(QObject):
         self.discovery_error = ""
 
     # ---- invocation helpers -------------------------------------------------
-    def _open(self, label, summary):
+    def _open(self, label, summary, kind="harness", arg=""):
         entry = {"label": label, "running": True, "thinking": "", "summary": summary, "error": "",
-                 "t0": time.monotonic()}
+                 "kind": kind, "t0": time.monotonic()}
+        if arg:
+            entry["arg"] = arg
         self.invocations.append(entry)
         self.changed.emit()
         return entry
+
+    @staticmethod
+    def _key_argument(arguments):
+        """The one short string argument worth showing on the tool-call line —
+        the search query, the URL. Never long texts (LaTeX sources stay out)."""
+        if not isinstance(arguments, dict):
+            return ""
+        for value in arguments.values():
+            if isinstance(value, str) and value.strip() and "\n" not in value and len(value) <= 80:
+                return value.strip()[:80]
+        return ""
 
     def _close(self, entry, summary="", error=""):
         if entry is None or not entry.get("running"):
@@ -355,6 +368,10 @@ class McpFlow(QObject):
             frozen = dict(self.pending)
             self.pending = None
             self.phase = ""
+            entry = self._open(tool_activity(frozen["tool"]), "",
+                               kind="tool", arg=self._key_argument(frozen.get("arguments")))
+            self._close(entry, "Declined")
+            entry["denied"] = True
             self._exec_finish(None, "Lookup declined by the user.", declined=frozen["tool"])
             return
         if choice == "always":
@@ -409,7 +426,8 @@ class McpFlow(QObject):
         self.pending = {"tool": tool, "arguments": arguments, "reason": reason.strip()[:200],
                         "notesOpen": bool(notes_open)}
         if self._fingerprint_matches(tool) and not notes_open:
-            entry = self._open(tool_activity(tool), "Calling " + tool_title(tool) + "… — auto-approved as always-allowed")
+            entry = self._open(tool_activity(tool), "Calling " + tool_title(tool) + "… — auto-approved as always-allowed",
+                               kind="tool", arg=self._key_argument((arguments or {})))
             self._call(entry=entry)
             return
         self.phase = "awaiting_approval"
@@ -452,7 +470,8 @@ class McpFlow(QObject):
         self.pending = None
         self._exec_frozen = frozen
         if entry is None:
-            entry = self._open(tool_activity(frozen["tool"]), "Calling " + tool_title(frozen["tool"]) + "…")
+            entry = self._open(tool_activity(frozen["tool"]), "Calling " + tool_title(frozen["tool"]) + "…",
+                               kind="tool", arg=self._key_argument(frozen.get("arguments")))
         generation = self._generation
 
         def work_and_post():

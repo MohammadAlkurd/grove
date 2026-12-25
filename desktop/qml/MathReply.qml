@@ -44,6 +44,8 @@ Column {
         }
         line = line.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g,
             (all, text, url) => '<a href="' + url + '">' + text + '</a>')
+        line = line.replace(/(^|[\s(])(https?:\/\/[^\s<)]+?)([.,;:!?]*)(?=$|[\s)<])/g,
+            (all, lead, url, tail) => lead + '<a href="' + url + '">' + url + '</a>' + tail)
         line = line.replace(/\*\*\*(\S(?:[^*]*\S)?)\*\*\*/g, "<b><i>$1</i></b>")
         line = line.replace(/\*\*(\S(?:[^*]*\S)?)\*\*/g, "<b>$1</b>")
         line = line.replace(/~~(\S(?:[^~]*\S)?)~~/g, "<s>$1</s>")
@@ -235,6 +237,8 @@ Column {
                     textFormat: row.modelData.html ? TextEdit.RichText : TextEdit.PlainText
                     text: row.modelData.html || row.modelData.plain || ""
                     wrapMode: TextEdit.Wrap
+                    onLinkActivated: link => { if (/^https?:\/\//.test(link)) Qt.openUrlExternally(link) }
+                    HoverHandler { cursorShape: parent.hoveredLink ? Qt.PointingHandCursor : Qt.IBeamCursor }
                 }
             }
             Component {
@@ -259,6 +263,8 @@ Column {
                         textFormat: TextEdit.RichText
                         text: row.modelData.html || ""
                         wrapMode: TextEdit.Wrap
+                        onLinkActivated: link => { if (/^https?:\/\//.test(link)) Qt.openUrlExternally(link) }
+                        HoverHandler { cursorShape: parent.hoveredLink ? Qt.PointingHandCursor : Qt.IBeamCursor }
                     }
                 }
             }
@@ -280,6 +286,8 @@ Column {
                         textFormat: TextEdit.RichText
                         text: row.modelData.quote || ""
                         wrapMode: TextEdit.Wrap
+                        onLinkActivated: link => { if (/^https?:\/\//.test(link)) Qt.openUrlExternally(link) }
+                        HoverHandler { cursorShape: parent.hoveredLink ? Qt.PointingHandCursor : Qt.IBeamCursor }
                     }
                 }
             }
@@ -355,6 +363,8 @@ Column {
                                             textFormat: TextEdit.RichText
                                             text: modelData.html || ""
                                             wrapMode: TextEdit.NoWrap
+                                            onLinkActivated: link => { if (/^https?:\/\//.test(link)) Qt.openUrlExternally(link) }
+                                            HoverHandler { cursorShape: parent.hoveredLink ? Qt.PointingHandCursor : Qt.IBeamCursor }
                                         }
                                     }
                                 }

@@ -108,6 +108,8 @@ class BookTest(unittest.TestCase):
                   start=2, visual=False, topic="electromagnetism reference"):
         result = self.bridge.planBookLink(self.url, parent, title, topic, start, visual)
         self.assertNotIn("error", result, result)
+        if result.get("already"):  # same book: a new start page reuses its note's title
+            title = self.bridge.planBookLinkAnother()["title"]
         out = self.apply_and_wait()
         self.assertTrue(out.get("ok"), out)
         node = next(k for k in self.memory.children(parent) if k["title"] == title)
@@ -165,8 +167,8 @@ class BookTest(unittest.TestCase):
         node2 = self.link_book(parent="skills", title="Electromagnetism procedures", start=4, visual=True)
         ref1 = self.memory.book_ref(node1["id"])
         ref2 = self.memory.book_ref(node2["id"])
-        self.assertEqual((ref1["start"], ref1["visual"]), (2, False))
-        self.assertEqual((ref2["start"], ref2["visual"]), (4, True))
+        self.assertEqual(ref1["start"], 2)
+        self.assertEqual(ref2["start"], 4)
         self.assertEqual(ref1["path"], ref2["path"])
 
     def test_changed_file_refusal(self):
@@ -518,7 +520,8 @@ class BookDescriptionTest(unittest.TestCase):
         system = next(m["content"] for m in body["messages"] if m["role"] == "system")
         self.assertIn("index entries", system, "the describebook system prompt is used")
         user = next(m for m in body["messages"] if m["role"] == "user")
-        content = user["content"] if isinstance(user["content"], str) else json.dumps(user["content"])
+        content = user["content"] if isinstance(user["content"], str) else next(
+            part["text"] for part in user["content"] if part.get("type") == "text")
         payload = json.loads(content.split("The data as JSON:\n", 1)[1])
         pages = [p["page"] for p in payload["samplePages"]]
         self.assertEqual(pages, sorted(set(pages)), "no duplicate sample pages")
@@ -603,7 +606,9 @@ class BookVisualTest(unittest.TestCase):
         node2 = self.link(self.dense, "Dense textbook", vision="yes")
         ref2 = self.memory.book_ref(node2["id"])
         self.assertFalse(ref2["visual"], "dense text pages must not be flagged visual")
-        node3 = self.link(self.slides, "Slides no vision", vision="no")
+        other = self.root / "other.pdf"
+        write_slide_pdf(other, ["Adder", "Decoder", "Latch"])
+        node3 = self.link(other, "Slides no vision", vision="no")
         ref3 = self.memory.book_ref(node3["id"])
         self.assertFalse(ref3["visual"], "no auto-visual without a vision-capable model")
 
@@ -623,7 +628,9 @@ class BookVisualTest(unittest.TestCase):
         self.assertEqual(len(images), 1, "a sparse slide page must travel as an image")
         self.assertTrue(images[0])
 
-    def test_dense_page_stays_text_for_vision_model(self):
+    def test_dense_page_also_travels_as_image_for_vision_model(self):
+        # pages are always read as images unless the model is known text-only;
+        # density no longer decides
         node = self.link(self.dense, "Dense textbook", vision="yes")
         written = []
         replies = [
@@ -633,9 +640,10 @@ class BookVisualTest(unittest.TestCase):
         server = make_smart_server(written, route_replies=replies)
         self.addCleanup(server.shutdown)
         outcome = self.route_and_wait(0, {"api": "openai", "port": server.server_port},
-                                      "flux question", vision="yes")
-        self.assertFalse(outcome["session"].get("bookImages"),
-                         "dense pages are text even for vision-capable models")
+                                      "what does the dense textbook say", vision="yes")
+        self.assertEqual(outcome.get("error"), "")
+        images = outcome["session"].get("bookImages") or []
+        self.assertEqual(len(images), 1, "every PDF page travels as an image for a vision model")
 
     def test_non_vision_model_gets_text_and_one_notice(self):
         node = self.link(self.slides, "Chapter 4 Slides", vision="yes")

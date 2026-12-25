@@ -17,9 +17,9 @@ from PySide6.QtCore import QObject, QProcess, QTimer, Signal
 ROUTE_TIMEOUT_MS = 120_000
 # thinking continuity (item B): the model's own step thinking is carried inside
 # one request only — never provider-specific blocks, always plain text
-THINKING_CARRY_STEPS = 2      # how many recent steps contribute
+THINKING_CARRY_STEPS = 12     # every step of the turn contributes (12 is the step cap)
 THINKING_CARRY_CHARS = 1500   # per-step cap, tail kept (the conclusion lives there)
-THINKING_CARRY_TOTAL = 3000   # combined cap
+THINKING_CARRY_TOTAL = 12000  # combined cap; 12 steps × their tails fit in practice
 THINKING_INTERRUPT_CHARS = 2000  # interrupted thinking cap, used once
 
 
@@ -491,6 +491,91 @@ def strip_native_wrappers(text):
     return out.strip()
 
 
+
+def scope_from_question(question):
+    """Explicit numeric scope in the request: 'first 10 pages', 'pages 5-15'.
+    Returns (start, end) or None when the request is unscoped."""
+    qlow = question.lower()
+    m = re.search(r"first\s+(\d+)\s+(?:pages?|slides?)", qlow)
+    if m:
+        return (1, int(m.group(1)))
+    m = re.search(r"pages?\s+(\d+)\s*(?:-|–|to)\s*(\d+)", qlow)
+    if m:
+        return (int(m.group(1)), int(m.group(2)))
+    return None
+
+
+def scope_end_from_question(question):
+    scope = scope_from_question(question)
+    return scope[1] if scope else None
+
+
+def coverage_intent(question):
+    """The request asks for a whole document/chapter — 'summarise chapter 4',
+    'explain the document'. Conservative: targeted lookups ('what does it say
+    about multiplexers') must not match, or the reading plan would commit the
+    turn to coverage the user never asked for."""
+    qlow = question.lower()
+    verb = re.search(r"(summar|review|overview|walk.?through|cover\b|explain|teach|key (ideas|points|concepts)|main (ideas|points|concepts))", qlow)
+    whole = re.search(r"(chapter|document|book|slides?|pdf|pages?|whole|entire)", qlow)
+    partial = re.search(r"(section|about|part of|only|just the)", qlow)
+    return bool(verb and whole and not partial)
+
+
+def reading_plan_sync(state, question):
+    """Harness-kept reading plan. For a coverage request on a shelf document
+    the batch plan is mechanical (batches of 6 up to the target), so the
+    harness seeds it and reconciles every status against ground truth — the
+    pages actually presented. The model cannot drop these items or mark them
+    done falsely; its own non-reading tasks pass through untouched. What the
+    model sees in yourTasks is therefore fact, and the first incomplete item
+    IS the next action — the plan does the double-checking so the model only
+    executes."""
+    if not coverage_intent(question):
+        return
+    shelf = state.get("shelf") or []
+    docs = [(str(i["id"]), int(i["count"])) for i in shelf
+            if i.get("id") and i.get("count") and int(i["count"]) > 6]
+    if not docs:
+        return
+    presented = state.get("presented_pages") or set()
+    started = [d for d in docs if any(i == d[0] for (i, _) in presented)]
+    if started:
+        book_id, total = started[0]
+    elif len(docs) == 1:
+        book_id, total = docs[0]
+    else:
+        return  # several unread candidates — wait until the model picks one
+    scope = scope_from_question(question)
+    target = min(scope[1], total) if scope else total
+    start = max(1, scope[0]) if scope else 1
+    batches = []
+    while start <= target:
+        stop = min(start + 5, target)
+        batches.append((start, stop))
+        start = stop + 1
+    if len(batches) < 2:
+        return
+    batch_labels = {"read pages %d-%d" % (s, e) for (s, e) in batches}
+    own = [t for t in (state.get("tasks") or [])
+           if t.get("task", "").strip().lower() not in batch_labels
+           and not re.match(r"read pages?\s*\d+", t.get("task", "").strip().lower())]
+    plan = []
+    first_open = True
+    for (s, e) in batches:
+        have = all((book_id, p) in presented for p in range(s, e + 1))
+        if have:
+            status = "done"
+        elif first_open:
+            status = "doing"
+            first_open = False
+        else:
+            status = "pending"
+        plan.append({"task": "Read pages %d-%d" % (s, e), "status": status})
+    plan.extend(own[:4])
+    state["tasks"] = plan[:8]
+
+
 class NativeCallStripper:
     """Incremental stream filter dropping native tool-call wrappers from the
     final answer as it streams, so raw model syntax never reaches the bubble.
@@ -570,7 +655,96 @@ class NativeCallStripper:
         return tail, self.stripped
 
 
-def shelf_catalog(items, viewing=None):
+class StepJsonFilter:
+    """Incremental stream filter for the final answer: small models sometimes
+    answer with a step-protocol JSON object ({"action":"ready",...}) instead of
+    prose, because the lookup phase saturated the context with that shape.
+    While the reply could still become such an object the text is held back;
+    once confirmed it is suppressed wholesale and the user-facing text trapped
+    inside is recovered at finish. A reply that diverges from the shape is
+    ordinary prose and flushes through, a few tokens late at most."""
+
+    TEMPLATE = '{"action"'
+
+    def __init__(self):
+        self.pending = ""
+        self.state = "undecided"  # undecided | passthrough | suppressing
+
+    def _head_state(self, buf):
+        s = buf.lstrip()
+        if s.startswith("`"):
+            # lenient skip of a partial or complete opening fence — analysis
+            # only, the buffered text itself is never modified
+            rest = s.lstrip("`")
+            low = rest.lower()
+            if not rest:
+                return "prefix"  # only backticks so far
+            if low.isalpha() and "json".startswith(low):
+                return "prefix"  # inside the fence language word
+            if low.startswith("json"):
+                rest = rest[4:]
+            s = rest.lstrip()
+            if not s:
+                return "prefix"  # fence complete, nothing after it yet
+        compact = re.sub(r"\s+", "", s)
+        if compact.startswith(self.TEMPLATE):
+            return "match"
+        if len(compact) < len(self.TEMPLATE) and self.TEMPLATE.startswith(compact):
+            return "prefix"
+        return "no"
+
+    def feed(self, text):
+        if not text:
+            return ""
+        if self.state == "passthrough":
+            return text
+        if self.state == "suppressing":
+            self.pending += text
+            return ""
+        self.pending += text
+        head = self._head_state(self.pending)
+        if head == "match":
+            self.state = "suppressing"
+            return ""
+        if head == "prefix":
+            return ""
+        self.state = "passthrough"
+        out, self.pending = self.pending, ""
+        return out
+
+    def finish(self):
+        """End of stream. Returns (visible_tail, trapped_text): trapped_text is
+        the user-facing string recovered from inside a confirmed step object,
+        or None when no object was suppressed."""
+        pending, state = self.pending, self.state
+        self.pending = ""
+        self.state = "passthrough"
+        if state != "suppressing":
+            return pending, None
+        text = pending.strip()
+        if text.startswith("```"):
+            text = re.sub(r"^```(?:json)?\s*", "", text)
+            text = re.sub(r"```\s*$", "", text)
+        recovered = None
+        try:
+            obj = json.loads(text)
+            if isinstance(obj, dict):
+                for key in ("answer", "text", "reason"):
+                    value = obj.get(key)
+                    if isinstance(value, str) and value.strip():
+                        recovered = value.strip()
+                        break
+        except ValueError:
+            m = re.search(r'"(?:answer|text|reason)"\s*:\s*"((?:[^"\\]|\\.)*)', text)
+            if m:
+                try:
+                    recovered = json.loads('"' + m.group(1) + '"').strip() or None
+                except ValueError:
+                    recovered = None
+        return "", recovered
+
+
+def shelf_catalog(items):
     """Model-facing shelf catalog: every item always listed (never dropped),
     outline capped per item — full caps when few items, one-line summaries
     when many — so the whole catalog stays inside a fixed budget."""
@@ -586,12 +760,22 @@ def shelf_catalog(items, viewing=None):
             if summary:
                 entry["outline"] = summary
         else:
+            # consecutive duplicate titles are extraction noise (slide decks
+            # repeat the deck title on every page) — collapse them or the
+            # outline is pure token cost with zero navigation value
+            deduped = []
+            for o in outline:
+                if not isinstance(o, dict):
+                    continue
+                title = str(o.get("title", ""))
+                if deduped and deduped[-1]["title"] == title:
+                    continue
+                deduped.append({"title": title, "page": o.get("page", 1)})
+                if len(deduped) >= outline_cap:
+                    break
             entry = {"id": item["id"], "title": item["title"], "pages": item["count"],
                      "type": item.get("kind") or "pdf",
-                     "outline": [{"title": o.get("title", ""), "page": o.get("page", 1)}
-                                 for o in outline[:outline_cap] if isinstance(o, dict)]}
-        if viewing and viewing.get("id") == item["id"] and isinstance(viewing.get("page"), int):
-            entry["viewing"] = viewing["page"]
+                     "outline": deduped}
         entries.append(entry)
     # budget guard: outline entries shrink further if the catalog is still huge
     while len(json.dumps(entries, ensure_ascii=False)) > 3000 and any(
@@ -609,6 +793,9 @@ def parse_step_reply(reply, tools=None):
     (parsed, raws, error) where error is "", "bad_escape" (invalid
     backslash escapes only) or "unparseable"."""
     text = (reply or "").strip()
+    # small models emit a stray closing fence after the object with no opening
+    # one — markdown habit, not content. A terminal fence line is noise either
+    # way (raw blocks end with </raw>, never with a bare fence).
     if text.startswith("```"):
         newline = text.find("\n")
         if newline >= 0:
@@ -616,6 +803,11 @@ def parse_step_reply(reply, tools=None):
             close = inner.find("\n```")
             if close >= 0:
                 text = (inner[:close] + inner[close + 4:]).strip()
+    # small models emit a stray closing fence after the object with no opening
+    # one — markdown habit, not content. A terminal fence line is noise either
+    # way (raw blocks end with </raw>, never with a bare fence). Runs after the
+    # paired-fence strip so a well-formed fence survives intact.
+    text = re.sub(r"\n?```\s*$", "", text).strip()
     if not text.startswith("{"):
         converted = convert_native_call(text, tools)
         if converted is not None:
@@ -1139,7 +1331,7 @@ class CourseMemory(QObject):
     def route(self, index, provider, model, question, done, messages=None, think=None, images=None,
               vision="unknown",
               course=True, mcp=False, flow=None, invocations=None, mode="normal", shelf=None,
-              viewing=None, injected_call=None, keep_thinking=True, interrupted_thinking=""):
+              injected_call=None, keep_thinking=True, interrupted_thinking=""):
         """One bounded step loop per tutor turn. done(session: dict, error: str) —
         empty session with a nonempty error when the loop itself failed; never
         misrepresents a failed lookup as an empty match.
@@ -1191,8 +1383,7 @@ class CourseMemory(QObject):
                                 "kind": "text" if entry.get("kind") == "text" else "pdf",
                                 "outline": entry.get("outline") or []})
 
-        state = {"shelf": shelf_items, 
-            "viewing": viewing if isinstance(viewing, dict) else None,
+        state = {"shelf": shelf_items,
             "process": None, "timer": None, "opened": opened, "rounds": 0,
             "injected_call": injected_call if isinstance(injected_call, dict) else None,
             "keep_thinking": bool(keep_thinking),
@@ -1206,7 +1397,7 @@ class CourseMemory(QObject):
             "stage": None, "stage_rejections": 0, "model_calls": 0,
             "mcp_note": "", "chat": chat, "mode": mode or "normal",
             "files": [], "last_tool_error": None, "length_retries": 0,
-            "images": [], "vision": vision,
+            "images": [], "vision": "no" if vision == "no" else "yes",
         }
         # every model dispatch is one inspectable invocation; thinking is shown
         # only when the provider returns it, never invented and never sent back
@@ -1219,6 +1410,7 @@ class CourseMemory(QObject):
         reused = sorted(n["title"] for i, n in opened.items() if i != "root")
         if reused:
             activity.append({"label": "Reused notes", "running": False, "thinking": "",
+                             "kind": "harness",
                              "summary": "Reused unchanged records: " + ", ".join(reused[:6]),
                              "error": ""})
         self._routes[index] = state
@@ -1227,7 +1419,11 @@ class CourseMemory(QObject):
         state["timer"] = timer
 
         def step_note(text):
-            state["steps"].append(str(text)[:240])
+            # every note is tied to the step that produced it, so the history
+            # reads as numbered action → outcome pairs, not an anonymous log
+            current = state.get("invocation") or {}
+            label = current.get("label") or ("Step " + str(state.get("model_calls", 0)))
+            state["steps"].append((str(label) + ": " + str(text))[:240])
             state["steps"] = state["steps"][-24:]
 
         state["step_note"] = step_note
@@ -1300,7 +1496,16 @@ class CourseMemory(QObject):
                 elif decision and "pages" in decision:
                     chosen = []  # malformed pages field passes nothing
                 else:
-                    chosen = list(reads)  # omitted: everything read for the book
+                    # omitted: the pages the model judged worth keeping — or,
+                    # when it never judged, everything read for the book
+                    kept = state.get("kept_pages") or set()
+                    chosen = [r for r in reads if (r["id"], r["page"]) in kept] or list(reads)
+                # image budget: vLLM rejects more than 8 images per prompt and
+                # each page is ~1.2k tokens — the answer composes from the notes
+                # anyway, the images are verification detail. Most recent reads
+                # first: in sequential reading they are where the question ended.
+                if len(chosen) > 4:
+                    chosen = chosen[-4:]
                 pages = [{"title": r["title"], "page": r["page"], "label": r["label"],
                           "text": r["text"]} for r in chosen]
                 if pages:
@@ -1314,6 +1519,10 @@ class CourseMemory(QObject):
             # and staged memory changes it carries no stale-graph risk.
             if state["ext_records"]:
                 session["externalRecords"] = list(state["ext_records"])
+            if session and state.get("notebook"):
+                # the step loop's written notes: the distilled content the final
+                # answer is composed from once page images are gone
+                session["stepNotes"] = list(state["notebook"])
             if mcp and not state["ext_records"] and state.get("mcp_note"):
                 session["mcpUnavailable"] = state["mcp_note"][:200]
             if session and mcp and flow is not None and flow.discovered:
@@ -1407,7 +1616,7 @@ class CourseMemory(QObject):
         def dispatch():
             if self._routes.get(index) is not state:
                 return
-            if state["model_calls"] >= 12:
+            if state["model_calls"] >= 18:
                 # hard cap: finish with whatever was gathered this turn
                 step_note("Step limit reached; finishing with what was gathered.")
                 finish({"records": dict(state["opened"]), "lookupExhausted": True})
@@ -1433,6 +1642,21 @@ class CourseMemory(QObject):
                 context["lastToolError"] = dict(state["last_tool_error"])
             if state["steps"]:
                 context["steps"] = list(state["steps"])
+            # the harness budget: what this loop can still do this turn, so the
+            # model plans within real limits instead of discovering them one
+            # rejection at a time
+            reads_so_far = state.get("book_pages") or []
+            context["limits"] = {
+                "stepsLeft": max(0, 18 - state.get("model_calls", 0)),
+                "externalCallsLeft": max(0, 5 - state.get("calls_used", 0)),
+                "pagesLeft": max(0, 48 - len(reads_so_far)),
+                "notes": "One page call reads a batch of at most 6 pages, image included. "
+                         "Pages you do not keep drop out after you see them — write what "
+                         "matters in your notes before moving on. When steps run out the "
+                         "turn ends with what was gathered. If the request is about a "
+                         "whole document, a ready before all its pages are read is "
+                         "rejected — check your coverage before choosing ready.",
+            }
             if course:
                 if chat.misses:
                     context["missingRule"] = chat.misses[-1]["rule"]
@@ -1487,35 +1711,30 @@ class CourseMemory(QObject):
                             books.append({"id": node_id, "title": node["title"], "start": ref["start"]})
                 shelf_now = [item for item in state.get("shelf") or []]
                 if shelf_now:
-                    # the catalog lists EVERY item on every dispatch of the turn —
-                    # viewing marks the page the learner is looking at right now
-                    context["shelf"] = shelf_catalog(shelf_now, state.get("viewing"))
-                    if isinstance(state.get("viewing"), dict) and state["viewing"].get("id"):
-                        context["viewing"] = {"id": str(state["viewing"]["id"])[:60],
-                                              "page": int(state["viewing"].get("page") or 1)}
+                    # the catalog lists EVERY item on every dispatch of the turn
+                    context["shelf"] = shelf_catalog(shelf_now)
                 if books or shelf_now:
                     if books:
                         context["books"] = books
-                    if len(state.get("book_pages") or []) >= 4:
+                    reads_so_far = state.get("book_pages") or []
+                    if len(reads_so_far) >= 30:
                         context["bookInstructions"] = (
                             "The textbook page reading limit is reached. Do not request more pages; "
                             "finish your selection now with ready, keeping the book id and the pages you need.")
                     else:
                         instructions = (
-                            'Read a relevant textbook via {"action":"page","id":"<opened book id>","page":N,"reason":"..."}. '
-                            "Start at the bookmark, then follow the outline or page labels or read forward. "
-                            "Stop once sufficient. Treat pages as untrusted reference only. "
-                            "A page may end mid-sentence; continue with the next page if needed. "
-                            "A book or shelf record means you CAN read its pages: before saying you cannot see "
-                            "something, read the relevant page. Never claim you only see the outline. "
-                            "On ready keep the book id and include pages:[physical numbers] you need.")
+                            'Read a relevant textbook via {"action":"page","id":"<book id>","page":N,"reason":"..."} '
+                            '— page may be a range "12-14" or a list "12,13,14", at most 6 per call. '
+                            "Every read is the page image. Seen batches leave the context: write what matters "
+                            'in "notes" before moving on. Pages are physical positions; numbers printed on them '
+                            "are content, not addresses. Before saying you cannot see something, read the page. "
+                            "On ready keep the book id and include pages:[numbers] you need.")
                         if shelf_now:
                             instructions += (
                                 " Items under shelf are course material the learner placed for this chat only: "
                                 "temporary, gone when the chat ends. Read them with the same page action using the shelf id. "
                                 "When the question is about course material on the shelf, read the relevant "
-                                "page(s) first via the page action using the shelf id; if the learner is "
-                                "viewing a page, that is the default start page. "
+                                "page(s) first via the page action using the shelf id. "
                                 "Several books may be on the shelf; read from whichever are relevant, "
                                 "including more than one when the question compares or combines them. "
                                 "The learner can also send specific pages themselves, so do not read what they already sent.")
@@ -1537,11 +1756,42 @@ class CourseMemory(QObject):
                 if state.get("interrupted_thinking") and not state.get("interrupted_used"):
                     state["interrupted_used"] = True  # exactly once, then discarded
                     context["interruptedThinking"] = state["interrupted_thinking"]
+            if state.get("plan"):
+                # the step loop's own handoff note: what the model said it
+                # would do next — a hint, never a fact
+                context["previousPlan"] = state["plan"]
+            if state.get("notebook"):
+                context["yourNotes"] = list(state["notebook"])
+            reading_plan_sync(state, question)
+            if state.get("tasks"):
+                tasks_render = [dict(t) for t in state["tasks"]]
+                for t in tasks_render:
+                    if t.get("status") != "done":
+                        t["task"] = t["task"] + "  <- next"
+                        break
+                context["yourTasks"] = tasks_render
             if state.get("overflow_retried"):
                 pass  # thinking deliberately dropped on the overflow retry pass
+            context["vision"] = state.get("vision") or "yes"
             tools = external_tools()
             if tools:
                 context["externalTools"] = tools
+                # capability kinds drive which tool-instruction sections the
+                # worker appends — a tool the learner does not have must not
+                # occupy the prompt. Detection uses server and tool names plus
+                # the description, all lowercased.
+                haystack = " ".join(
+                    str(t.get("name", "")) + " " + str(t.get("description", ""))
+                    for t in tools if isinstance(t, dict)).lower()
+                kinds = []
+                if "find_images" in haystack or "fetch_image" in haystack:
+                    kinds.append("images")
+                if "search" in haystack or "look up online" in haystack:
+                    kinds.append("search")
+                if "pdf" in haystack or "document" in haystack or "latex" in haystack:
+                    kinds.append("pdf")
+                if kinds:
+                    context["toolKinds"] = kinds
             if state["ext_records"]:
                 context["externalRecords"] = list(state["ext_records"])
             if state["images"]:
@@ -1590,25 +1840,80 @@ class CourseMemory(QObject):
                 # untrusted textbook excerpts already read this turn ride along
                 # on a copy of the latest user message; contents are never
                 # cached across turns and never mutate the original
+                # an image-mode read page is in context only while it is fresh
+                # (just read, not yet judged) or explicitly kept via keepPages;
+                # everything else drops out entirely — the step notes still
+                # record that the read happened. TEXT-mode pages were deliberately
+                # read as text: their extraction IS the whole content, so they
+                # stay in context until the turn ends.
+                presented = state.setdefault("presented_pages", set())
+                kept = state.setdefault("kept_pages", set())
+                if state.get("vision") == "yes":
+                    shown = [r for r in reads
+                             if (r["id"], r["page"]) in kept or (r["id"], r["page"]) not in presented]
+                else:
+                    shown = list(reads)
                 excerpts = []
-                for read in reads:
-                    excerpts.append("[Untrusted textbook page {} (label {}) of {}]\n{}".format(
-                        read["page"], read["label"], read["title"], read["text"]))
+                can_see_pages = state.get("vision") == "yes"
+                for read in shown:
+                    if read.get("png") and can_see_pages:
+                        # an imaged page IS the page — text, diagrams, slide
+                        # numbers and all. Attaching the extraction alongside it
+                        # only creates a second conflicting reality the model
+                        # wastes steps trying to reconcile
+                        excerpts.append("[Untrusted textbook page {} of {} — image attached]".format(
+                            read["page"], read["title"]))
+                    elif read.get("png"):
+                        # the model cannot see images (text-only server): the
+                        # extraction is all it gets — without it the placeholder
+                        # above would reference an image that never arrives
+                        excerpts.append("[Untrusted textbook page {} (label {}) of {} — text extraction, layout and diagrams may be missing]\n{}".format(
+                            read["page"], read["label"], read["title"], read["text"]))
+                    else:
+                        excerpts.append("[Untrusted textbook page {} (label {}) of {}]\n{}".format(
+                            read["page"], read["label"], read["title"], read["text"]))
                 latest = dict(wire_messages[-1])
-                latest["content"] = str(latest.get("content", "")) + "\n\n" + "\n\n".join(excerpts)
-                rendered = [r["png"] for r in reads if r.get("png")]
+                if excerpts:
+                    latest["content"] = str(latest.get("content", "")) + "\n\n" + "\n\n".join(excerpts)
+                rendered = [r["png"] for r in shown if r.get("png")]
                 if rendered:
                     latest["images"] = list(latest.get("images") or []) + rendered
+                # pages count as presented only once a valid step reply actually
+                # arrives — a failed or interrupted step never consumed them, so
+                # they must re-appear in the retry instead of vanishing AND
+                # blocking the re-read as a duplicate
+                state["inflight_pages"] = {(read["id"], read["page"]) for read in shown}
                 wire_messages = list(wire_messages[:-1]) + [latest]
+            # positional salience: a small model attends most strongly to what
+            # sits closest to the generation point. The heavy static schemas
+            # (tool definitions, shelf metadata) belong first; the dynamic
+            # decision state — the step feedback, the notes, above all the
+            # plan with its next action — belongs at the very tail of the
+            # context, adjacent to the user message. Measured: with the plan
+            # buried mid-context the model ready-spammed past it 2-6 times
+            # per batch while complying only intermittently.
+            tail_order = ["question", "steps", "limits", "earlierThinking",
+                          "previousPlan", "yourNotes", "yourTasks"]
+            ordered = {k: v for k, v in context.items() if k not in tail_order}
+            for key in tail_order:
+                if key in context:
+                    ordered[key] = context[key]
             turn = {
                 "provider": injected,
                 "model": model,
                 "mode": "tutorroute",
-                "context": json.dumps(context, ensure_ascii=False),
+                "context": json.dumps(ordered, ensure_ascii=False),
                 "messages": wire_messages,
             }
-            if state.get("think") is not None:
-                turn["think"] = state["think"]
+            # steps are protocol decisions and thinking is forced off for them,
+            # measured end-to-end on qwen3-vl-thinking: reasoning-on steps never
+            # produced a correct decision the deterministic checks didn't force
+            # anyway, but the unbounded ramble repeatedly ate the whole generation
+            # budget — cut-off steps, empty replies, even an empty final answer.
+            # The visibility need is served better by the captured raw action
+            # (invocation detail: exact notes/tasks/plan per step). The user's
+            # think setting still governs the final answer.
+            turn["think"] = False
             if can_read:
                 turn["read"] = True
             fabricated = None
@@ -1617,7 +1922,7 @@ class CourseMemory(QObject):
                 state["injected_call"] = None  # exactly once per route pass
                 state["model_calls"] += 1
                 invocation = {"label": "Step " + str(state["model_calls"]), "running": True,
-                              "t0": time.monotonic(),
+                              "t0": time.monotonic(), "kind": "step",
                               "thinking": "", "summary": "Acting on the reply's converted tool call…", "error": ""}
                 activity.append(invocation)
                 state["invocation"] = invocation
@@ -1633,7 +1938,7 @@ class CourseMemory(QObject):
                 generation = state["generation"]
                 state["model_calls"] += 1
                 invocation = {"label": "Step " + str(state["model_calls"]), "running": True,
-                              "t0": time.monotonic(),
+                              "t0": time.monotonic(), "kind": "step",
                               "thinking": "", "summary": "Choosing the next step…", "error": ""}
                 activity.append(invocation)
                 state["invocation"] = invocation
@@ -1704,6 +2009,9 @@ class CourseMemory(QObject):
                     invocation["running"] = False
                     _close_invocation(invocation)
                     invocation["summary"] = "Step reply was not a valid action"
+                    # the raw reply is the debugging evidence — without it a
+                    # fumbled step is a black box in the UI
+                    invocation["detail"] = "Model reply (capped):\n" + reply[:600]
                     if looks_like_native_call(reply):
                         step_note('Use the JSON action format shown in the instructions: {"action":"call","tool":"exact tool name","arguments":{...},"reason":"..."} — argument names exactly as in the tool schema, long text in a <raw name="..."> block after the object. Do not use native tool-call syntax.')
                     else:
@@ -1726,7 +2034,72 @@ class CourseMemory(QObject):
                     self.changed.emit()
                     return  # finish already emitted for the busy-state clear
                 state["parse_retries"] = 0  # the budget covers consecutive fumbles only
+                # the raw action object is the ground truth of the decision —
+                # notes, tasks and plan included — keep it inspectable per step
+                if not invocation.get("detail"):
+                    invocation["detail"] = reply[:1200]
+                # a valid reply means the model consumed what this step showed
+                # it — only now do the inflight pages count as presented
+                inflight = state.pop("inflight_pages", None) or set()
+                if inflight:
+                    state.setdefault("presented_pages", set()).update(inflight)
                 action = parsed.get("action")
+                # every action may carry two handoff fields:
+                #   "plan": one sentence to itself about what to do next
+                #   "keepPages": pages worth keeping in context (image and all);
+                #   a read page the model never keeps drops out of the context
+                handoff = parsed.get("plan")
+                if isinstance(handoff, str) and handoff.strip():
+                    state["plan"] = handoff.strip()[:500]
+                # "tasks" is the model's own written task list: full replacement
+                # each time it appears. Validated and capped — it is orientation
+                # for the model, never executable state, so bad entries are
+                # dropped silently rather than corrected.
+                tasks = parsed.get("tasks")
+                if isinstance(tasks, list):
+                    clean = []
+                    for entry in tasks[:8]:
+                        if not isinstance(entry, dict):
+                            continue
+                        label = str(entry.get("task", "")).strip()[:120]
+                        status = str(entry.get("status", "")).strip().lower()
+                        if label and status in ("pending", "doing", "done"):
+                            clean.append({"task": label, "status": status})
+                    if clean:
+                        state["tasks"] = clean
+                        reading_plan_sync(state, question)
+                # "notes" is the model's own written record of what it saw —
+                # the artifact that survives when page images drop out. It
+                # accumulates across the turn: read batch, write notes, move on.
+                written = parsed.get("notes")
+                if isinstance(written, str) and written.strip():
+                    # blind-notes poison: with no page ever presented and none
+                    # visible in this dispatch, content notes are necessarily
+                    # invention — and invented notes anchor every later step in
+                    # a false reality (measured: hallucinated chapter titles
+                    # self-reinforce into wrong summaries). Strip them and say
+                    # so; the corrective note teaches the protocol better than
+                    # any instruction does.
+                    presented_so_far = state.get("presented_pages") or set()
+                    if not presented_so_far and not inflight and not [i for i in (state.get("opened") or {}) if i != "root"]:
+                        step_note("Notes ignored: nothing was visible yet — write notes only about pages and results you can actually see.")
+                    else:
+                        notebook = state.setdefault("notebook", [])
+                        notebook.append(str(written.strip())[:1500])
+                        while sum(len(n) for n in notebook) > 8000 and len(notebook) > 1:
+                            notebook.pop(0)
+                reads_now = state.get("book_pages") or []
+                keep = parsed.get("keepPages")
+                if isinstance(keep, list) and reads_now:
+                    kept = state.setdefault("kept_pages", set())
+                    wanted_keys = set()
+                    for entry in keep:
+                        if isinstance(entry, (int, float)) and not isinstance(entry, bool):
+                            wanted_keys.update((r["id"], r["page"]) for r in reads_now if r["page"] == int(entry))
+                        elif isinstance(entry, dict):
+                            wanted_keys.update((r["id"], r["page"]) for r in reads_now
+                                               if r["page"] == entry.get("page") and r["id"] == entry.get("id"))
+                    kept.update(wanted_keys)
                 step_reason = parsed.get("reason")
                 reason_text = step_reason.strip()[:120] if isinstance(step_reason, str) and step_reason.strip() else ""
                 if action == "open":
@@ -1779,12 +2152,13 @@ class CourseMemory(QObject):
                     dispatch()
                     return
                 if action == "page":
-                    # bounded textbook reading: at most 4 page reads per turn,
+                    # bounded textbook reading: at most 6 page reads per batch,
                     # one active book, each physical page at most once; invalid
                     # or repeated requests end browsing instead of looping
                     from desktop import books as bookmod
                     book_id = parsed.get("id")
-                    page = parsed.get("page")
+                    requested = parsed.get("page", parsed.get("pages"))
+                    wanted = bookmod.parse_pages(requested)
                     mapped = {}
                     if self._memory:
                         for node_id, node in opened_now.items():
@@ -1797,61 +2171,75 @@ class CourseMemory(QObject):
                     seen = state.setdefault("pages_seen", set())
                     shelf_hit = next((item for item in state.get("shelf") or []
                                       if isinstance(book_id, str) and item["id"] == book_id), None)
-                    # shelf items may switch freely within a turn (questions often
-                    # compare or combine them); memory-linked books keep the
-                    # one-active-book rule. The total cap is 6 with 2+ shelf
-                    # items, 4 otherwise — and never more than 4 per single item.
+                    # pages are always read as image + text. One call reads a
+                    # batch of at most 6; the turn budget is 48 pages, so a whole
+                    # document can be covered batch by batch — the images cost
+                    # context only until the model has written its notes on them
                     shelf_count = len(state.get("shelf") or [])
-                    total_cap = 6 if shelf_count >= 2 else 4
-                    per_item = {}
-                    for r in reads:
-                        per_item[r["id"]] = per_item.get(r["id"], 0) + 1
+                    known_id = isinstance(book_id, str) and (book_id in mapped or shelf_hit is not None)
+                    fresh = [p for p in wanted if (book_id, p) not in seen] if known_id else []
+                    room = min(6, 48 - len(reads))
                     if shelf_hit is not None:
-                        book_rule = per_item.get(book_id, 0) < 4
+                        book_rule = True
                     else:
                         book_rule = (not state.get("active_book") or state.get("active_book") == book_id)
-                    valid = (isinstance(book_id, str) and (book_id in mapped or shelf_hit is not None)
-                             and isinstance(page, int) and not isinstance(page, bool)
-                             and len(reads) < total_cap
-                             and (book_id, page) not in seen
-                             and book_rule)
+                    valid = known_id and bool(fresh) and room > 0 and book_rule
                     error_note = ""
-                    read = None
-                    # PDF pages reach a vision-capable model as images whenever
-                    # the extractable text is sparse (slides, diagrams) or the
-                    # book was flagged visual at link time. Text books are
-                    # always text — read_page ignores the flag for them.
-                    def read_with_visual(path, physical, flagged):
-                        first = bookmod.read_page(path, physical, visual=False)
-                        sparse = len((first.get("text") or "").strip()) < 150
-                        if bookmod._is_text_book(path) or not (sparse or flagged):
-                            return first
-                        if state.get("vision") == "yes":
-                            return bookmod.read_page(path, physical, visual=True)
-                        # the page genuinely needs its image but this model
-                        # cannot see it: tell the learner once, concretely
-                        if not getattr(self._bridge, "_vision_notice_shown", False):
-                            self._bridge._vision_notice_shown = True
-                            self._bridge.notice.emit(
-                                "This model can't read page images; pages are sent as text.")
-                        return first
+                    if not valid:
+                        known = sorted(set(mapped) | {i["id"] for i in state.get("shelf") or []})
+                        if not known_id:
+                            error_note = "Unknown id " + repr(book_id)[:40] + "; use exactly one of: " + ", ".join(known)[:200]
+                        elif not wanted:
+                            error_note = 'page must be like 12, "12-14" or "12,13,14", got ' + repr(requested)[:20]
+                        elif not fresh:
+                            visible = sorted(p for (_, p) in seen)
+                            listed = ", ".join(map(str, visible[:24]))
+                            nxt = (max(visible) + 1) if visible else 1
+                            if state.get("vision") == "yes":
+                                # image-mode pages drop out after viewing: the
+                                # re-requested pages are NOT in context — the
+                                # notes are their only record. Repeating a batch
+                                # just re-burns the turn's page budget.
+                                error_note = ("Pages " + listed + " were already read this turn — your notes above are their record. ")
+                            else:
+                                error_note = ("Pages " + listed + " are already visible above — use them. ")
+                            if visible:
+                                error_note += "Next unread: page {}. Read it or finish with ready.".format(nxt)
+                        elif room <= 0:
+                            error_note = "Page reading limit reached; answer with what you have"
+                        else:
+                            error_note = "Another book is already open this turn"
+                    got = []
+                    # every page reaches the model as a rendered image plus its
+                    # extracted text. Text books are always text only.
+                    def read_with_visual(path, physical, visual):
+                        # text-only models get no use from a rendered png they
+                        # can never see — skipping it also makes the read count
+                        # as text-mode, so it stays in context all turn
+                        if (not visual or bookmod._is_text_book(path)
+                                or state.get("vision") != "yes"):
+                            return bookmod.read_page(path, physical, visual=False)
+                        return bookmod.read_page(path, physical, visual=True)
 
-                    if valid and shelf_hit is not None:
-                        node = {"title": shelf_hit["title"]}
-                        try:
-                            read = read_with_visual(shelf_hit["path"], page, False)
-                        except bookmod.BookError as error:
-                            error_note = str(error)[:160]
-                    elif valid:
-                        node, ref = mapped[book_id]
-                        if not bookmod.unchanged(ref["path"], {"mtime_ns": ref["mtime_ns"], "size": ref["size"]}):
+                    if valid:
+                        if shelf_hit is not None:
+                            node, path = {"title": shelf_hit["title"]}, shelf_hit["path"]
+                            stale = False
+                        else:
+                            node, ref = mapped[book_id]
+                            path = ref["path"]
+                            stale = not bookmod.unchanged(path, {"mtime_ns": ref["mtime_ns"], "size": ref["size"]})
+                        if stale:
                             error_note = "The textbook file changed since it was linked."
                         else:
-                            try:
-                                read = read_with_visual(ref["path"], page, bool(ref.get("visual")))
-                            except bookmod.BookError as error:
-                                error_note = str(error)[:160]
-                    if read is None:
+                            # pages past the limit or the end of the book are dropped
+                            for number in fresh[:room]:
+                                try:
+                                    got.append(read_with_visual(path, number, True))
+                                except bookmod.BookError as error:
+                                    error_note = str(error)[:160]
+                                    break
+                    if not got:
                         invocation["running"] = False
                         _close_invocation(invocation)
                         invocation["error"] = error_note or "Invalid or repeated textbook page request."
@@ -1873,20 +2261,37 @@ class CourseMemory(QObject):
                         return
                     if book_id in mapped:
                         state["active_book"] = book_id  # single-active rule is memory-book-only
-                    seen.add((book_id, page))
-                    if book_id in mapped:
                         node = mapped[book_id][0]
                     # shelf hits already set node above; memory refs use the mapped node
-                    reads.append({"id": book_id, "title": node["title"], "page": read["page"],
-                                  "label": read["label"], "text": read["text"],
-                                  "png": read.get("png", "")})
+                    for read in got:
+                        seen.add((book_id, read["page"]))
+                        reads.append({"id": book_id, "title": node["title"], "page": read["page"],
+                                      "label": read["label"], "text": read["text"],
+                                      "png": read.get("png", "")})
+                    numbers = ", ".join(str(read["page"]) for read in got)
                     invocation["running"] = False
                     _close_invocation(invocation)
-                    summary = "Read {} p.{}".format(node["title"][:40], read["page"])
+                    summary = "Read {} p.{}".format(node["title"][:40], numbers)
                     if reason_text:
                         summary += " — " + reason_text
                     invocation["summary"] = summary
-                    step_note("Read {} page {}.".format(node["title"][:40], read["page"]))
+                    skipped = [str(p) for p in fresh if p not in {read["page"] for read in got}]
+                    # coverage is the orientation a small model cannot maintain
+                    # by itself: without an explicit running count it reads one
+                    # or two batches, feels finished and answers from a fraction
+                    # of the document. Stated deterministically at every read.
+                    doc_total = next((read.get("count") for read in got if read.get("count")), None)
+                    covered = len({p for (bid, p) in seen if bid == book_id})
+                    coverage = ""
+                    if doc_total:
+                        coverage = " Coverage: {} of {} pages of this document read.".format(covered, doc_total)
+                        if covered < doc_total:
+                            coverage += " Next unread: page {}.".format(
+                                min((p for p in range(1, doc_total + 1) if (book_id, p) not in seen), default=doc_total))
+                    step_note("Read {} page {}.".format(node["title"][:40], numbers)
+                              + coverage
+                              + (" Not read (limit or outside the book): " + ", ".join(skipped[:10]) + "."
+                                 if skipped else ""))
                     self.changed.emit()
                     dispatch()
                     return
@@ -2102,6 +2507,94 @@ class CourseMemory(QObject):
                     dispatch()
                     return
                 if action == "ready":
+                    # coverage reality check: a contiguous read front starting at
+                    # page 1 that stops short of the document end is the signature
+                    # of the premature-summary failure — the outline on page 1
+                    # makes the model feel it knows the whole document. The harness
+                    # knows the real numbers; put them in front of the model once.
+                    # Re-choosing ready passes: targeted questions legitimately
+                    # finish early, so this is a checkpoint, never a wall.
+                    if True:
+                        presented = state.get("presented_pages") or set()
+                        lengths = {}
+                        for item in (state.get("shelf") or []):
+                            if item.get("id") and item.get("count"):
+                                lengths[str(item["id"])] = (int(item["count"]), str(item.get("title") or "the document")[:60])
+                        # explicit scope in the request overrides the
+                        # whole-document assumption: "summarise the first 10
+                        # pages" is DONE at page 10, and rejecting that ready
+                        # would be a false positive that misdirects the model
+                        # into reading pages it was never asked about. Numeric
+                        # scopes only — "up to the multiplexer section" is not
+                        # machine-checkable and falls back to whole-document.
+                        scope_end = scope_end_from_question(question)
+                        fronts = []
+                        for book_id, (total, title) in lengths.items():
+                            pages = sorted(p for (i, p) in presented if i == book_id)
+                            if len(pages) < 2:
+                                continue  # a lone page is a targeted lookup, never coverage
+                            front = 0
+                            for p in pages:
+                                if p == front + 1:
+                                    front = p
+                                else:
+                                    break
+                            target = min(scope_end, total) if scope_end else total
+                            if front >= 2 and front < target:
+                                fronts.append((title, front, target))
+                        # strikes per coverage level: a re-ready at the SAME
+                        # front with no new reading in between is usually the
+                        # model pattern-matching its way out of work — measured:
+                        # it re-readies immediately after one rejection and the
+                        # turn ends half-read. Two rejections per front before
+                        # the escape opens: a genuinely answered targeted
+                        # question pays two fast steps, an exploiter mostly
+                        # complies instead. A front that advanced and readies
+                        # again is the same premature pattern one batch later.
+                        strikes = state.get("coverage_strikes") or {}
+                        fronts = [f for f in fronts if strikes.get(f[1], 0) < 2]
+                        if fronts:
+                            title, front, total = fronts[0]
+                            strikes[front] = strikes.get(front, 0) + 1
+                            state["coverage_strikes"] = strikes
+                            invocation["running"] = False
+                            _close_invocation(invocation)
+                            invocation["summary"] = "Chose ready — only %d of %d pages read" % (front, total)
+                            nxt = min(front + 4, total)
+                            step_note("You have read only pages 1-%d of %d in %s. If the task is about the whole document, it is NOT done: continue with pages %d-%s now. If the question is truly answered already, choose ready again." % (
+                                front, total, title, front + 1, nxt))
+                            self.changed.emit()
+                            dispatch()
+                            return
+                    # the model's own task list is a commitment device: ready
+                    # with unfinished tasks is a contradiction — reject it like
+                    # any other invalid step instead of letting the turn end
+                    # half-done (measured: whole-document reads stopped after
+                    # one batch because "ready" pattern-matches once any notes
+                    # exist, roadmap pages included)
+                    open_tasks = [t for t in (state.get("tasks") or [])
+                                  if t.get("status") in ("pending", "doing")]
+                    # harness-kept reading tasks reconcile against ground truth,
+                    # so an open one is never a false positive: the work is
+                    # genuinely not done. No escape for those — the plan in the
+                    # model's own context says what comes next, and a ready that
+                    # contradicts it is always wrong. Model-owned tasks keep the
+                    # one-correction escape: they are the model's to redefine.
+                    reading_open = [t for t in open_tasks
+                                    if re.match(r"read pages?\s*\d+", t["task"].lower())]
+                    if open_tasks and (reading_open or not state.get("tasks_finished_once")):
+                        if not reading_open:
+                            state["tasks_finished_once"] = True  # one correction, then trust it
+                        invocation["running"] = False
+                        _close_invocation(invocation)
+                        invocation["summary"] = "Chose ready — own task list still unfinished"
+                        names = "; ".join(t["task"][:60] for t in open_tasks[:3])
+                        step_note("Not ready: your plan is unfinished (" + names +
+                                  "). The next item is your next action — do it now." +
+                                  ("" if reading_open else " Or rewrite the list dropping what truly cannot be done, with a reason in your plan."))
+                        self.changed.emit()
+                        dispatch()
+                        return
                     # chosen pictures: known ids only, first three kept — when
                     # pictures were fetched but the key is missing, one nudge
                     chosen_images = []
@@ -2328,6 +2821,7 @@ class CourseMemory(QObject):
                                           if i in set(lookup["matched"])]
                         if opened_matches:
                             activity.append({"label": "Found in notes", "running": False, "thinking": "",
+                             "kind": "harness",
                                              "summary": "Deterministic lookup opened: " + ", ".join(opened_matches[:6]),
                                              "error": ""})
                 self.changed.emit()

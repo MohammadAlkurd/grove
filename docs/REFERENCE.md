@@ -26,9 +26,9 @@ Notes and skills live in a graph, stored in `~/.local/share/grove/memory.db`. No
 - **Bigger jobs** go to the planner on the Memory page, which works through a task list and shows the whole batch for approval.
 - **Pinned notes** are short preferences sent with every message in the modes you choose.
 
-## Textbooks
+## Textbooks and course material
 
-Drop a PDF into the chat to attach one page or link the book to a topic. A link stores a starting page, not a range. The tutor starts there and can read forward or jump using the outline. Printed page numbers often differ from PDF page numbers, so the dialog shows both. Models never see where a file is stored.
+Add a PDF or text file to the Course material panel to read it, send pages to the chat, or link it to memory. A link stores a starting page, and the model reads on from there. It reads the first pages to give the note a title and description, which you approve before saving. A book that is already linked is not described again. PDF pages are sent as images unless the model is known to be text-only. Models never see where a file is stored.
 
 ## Tools
 

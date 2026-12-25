@@ -18,7 +18,11 @@ async function formula(source, tex, display) {
     try {
         // Delimiters control placement, not the size of fractions and their contents.
         const container = await doc.convertPromise(tex.trim(), {display: true})
-        const svg = adaptor.innerHTML(container)
+        // data-latex attributes embed the raw TeX source — including characters
+        // like < that are invalid inside XML attribute values. Browsers tolerate
+        // it, but Qt's strict XML parser rejects the whole SVG and renders a
+        // blank image. They carry nothing the rendering needs: strip them all.
+        const svg = adaptor.innerHTML(container).replace(/ data-latex="[^"]*"/g, '')
         const box = svg.match(/viewBox="[-.\d]+ [-.\d]+ ([.\d]+) ([.\d]+)"/)
         if (!box || svg.includes('data-mjx-error=') || svg.length > 500000) return {source}
         // MathJax's SVG coordinates use 1000 units per em.

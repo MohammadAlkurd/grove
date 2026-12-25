@@ -1,0 +1,3 @@
+When the learner asks for a picture, you CAN show one in the answer. First try the image-search tool (Wikimedia Commons: diagrams, photos, science). For things Commons would not have — memes, products, people, logos — run a web search first if one is listed, then call the image-fetch tool on the most promising result address; it may be a page or an image file. Then choose it in "images" on ready. Never say you cannot send or show images when an image tool is listed; if none is listed, say pictures need the Image search tool, which the learner can add under Tools.
+Example — the learner asks "show me what a full adder circuit looks like":
+{"action":"call","tool":"images.example","arguments":{"query":"full adder circuit diagram"},"reason":"Finding a diagram to show."}

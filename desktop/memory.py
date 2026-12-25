@@ -768,6 +768,26 @@ class PinnedMemory:
         except (OSError, sqlite3.Error):
             return None
 
+    def book_ref_entries(self):
+        """Every linked-textbook mapping with its node title, for duplicate
+        detection when linking. Local use only: paths never enter prompts."""
+        if self._broken():
+            return []
+        try:
+            db = self._connect()
+            try:
+                rows = db.execute(
+                    """SELECT b.node_id, n.title, b.path, b.start, b.size, b.mtime_ns
+                       FROM book_refs b JOIN nodes n ON n.id=b.node_id""").fetchall()
+                return [{"id": row[0], "title": row[1], "path": row[2],
+                         "start": row[3], "size": row[4], "mtime_ns": row[5]} for row in rows]
+            except sqlite3.Error:
+                return []
+            finally:
+                db.close()
+        except (OSError, sqlite3.Error):
+            return []
+
     def count_book_refs(self, path):
         """How many memory notes link to this exact file path."""
         if self._broken():

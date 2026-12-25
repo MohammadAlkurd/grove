@@ -152,6 +152,9 @@ ApplicationWindow {
         conversation.saveState()
         current = i
         conversation.restoreState()
+        // the shelf belongs to whichever chat is shown: a reader left open on
+        // another chat's book must not follow the switch
+        if (shelfPanel) shelfPanel.backToList()
     }
     function newChat() {
         const id = typeof localChat !== "undefined" ? localChat.newChatId() : ""
@@ -276,6 +279,7 @@ ApplicationWindow {
                     visible: app.live && !models.ready
                     implicitWidth: 7; implicitHeight: 7; radius: 4; color: "#CD8A39"
                 }
+                ContextRing { Layout.alignment: Qt.AlignVCenter }
                 Btn {
                     objectName: "modelPicker"
                     text: app.memoryActive ? models.memory.model : models.model

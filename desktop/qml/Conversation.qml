@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
+import QtQuick.Dialogs
 
 Item {
     id: pane
@@ -31,6 +32,14 @@ Item {
         Qt.callLater(() => thread.contentY = app.chat.scroll || 0)
         editor.forceActiveFocus()
         Qt.callLater(refreshCourse)
+        // the context ring measures the active chat's latest turn — reseed it
+        // from history so it does not show a different chat's numbers
+        const msgs = app.chat.messages || []
+        let usage = {}
+        for (let j = msgs.length - 1; j >= 0; j--) {
+            if (msgs[j].usage && msgs[j].usage.prompt_eval_count) { usage = msgs[j].usage; break }
+        }
+        app.lastUsage = usage
     }
     function scrollToReply() {
         Qt.callLater(() => thread.contentY = Math.max(0, thread.contentHeight-thread.height))
@@ -326,12 +335,18 @@ Item {
             && (messages[active.index].pictures || []).length
         let activeHistoryPos = -1
         const history = []
-        // Never turn a cancelled answer or a scripted preview into model history.
+        // A scripted preview never becomes history. A stopped or failed request
+        // does: the model sees what was asked and any partial reply, marked unfinished.
         for (let i = 1; i < messages.length; i += 2) {
             if (messages[i].usage && !messages[i].error) {
                 if (activeLive && i - 1 === active.index) activeHistoryPos = history.length
                 history.push({role: "user", content: messages[i-1].body},
                              {role: "assistant", content: messages[i].body})
+            } else if (messages[i].error) {
+                const partial = String(messages[i].body || "").slice(0, 1500)
+                history.push({role: "user", content: messages[i-1].body},
+                             {role: "assistant", content: (partial ? partial + "\n\n" : "")
+                                 + "[This reply did not finish: " + String(messages[i].error).slice(0, 160) + "]"})
             }
         }
         const tail = history.slice(-12)
@@ -362,11 +377,6 @@ Item {
         if (pane.courseEnabled()) {
             const shelfExtra = ((app.chat && app.chat.extra) || {}).shelf || []
             if (shelfExtra.length) turn.shelf = shelfExtra
-            // the page open in the shelf viewer right now is the model's
-            // default starting point for questions about course material
-            const panel = app.shelfPanel
-            if (shelfExtra.length && panel && panel.mode === "reader" && panel.current && panel.current.id)
-                turn.viewing = {id: panel.current.id, page: panel.page}
         }
         const updates = {messages, retryTurn: null, draft: "", attachments: [], title: app.chat.title === "New chat" ? (input || files.items[0].name).slice(0,42) : app.chat.title}
         if (pictures.length) updates.activeImages = {index: messages.length, key: modelKey}
@@ -649,7 +659,27 @@ Item {
                                     MouseArea {
                                         anchors.fill: parent
                                         cursorShape: Qt.PointingHandCursor
+                                        hoverEnabled: true
                                         onClicked: sentImagePopup.show({source: replyPic.source, name: modelData.title || ""})
+                                    }
+                                    // stays hovered over the button too, so it does not flicker
+                                    HoverHandler { id: picHover }
+                                    Btn {
+                                        id: picDownload
+                                        objectName: "replyImageDownload"
+                                        // hover-only on wide windows; thumbs are small at 760, so
+                                        // the button stays visible there instead of hiding the picture
+                                        visible: picHover.hovered || pane.width <= 760
+                                        anchors { top: parent.top; right: parent.right; margins: 5 }
+                                        width: 24; height: 24
+                                        symbol: "download"; iconSize: 13; ink: app.ink
+                                        fill: app.dark ? "#CC1B2430" : "#CCEDF1F8"
+                                        tip: "Download"
+                                        onClicked: {
+                                            imageDownloader.imageData = modelData.data || ""
+                                            imageDownloader.imageName = modelData.title || "picture"
+                                            imageDownloader.open()
+                                        }
                                     }
                                 }
                             }
@@ -780,6 +810,21 @@ Item {
                     entries: pane.liveInvocations
                     collapseCompleted: true
                     reviewPending: !!pane.mcpReview.tool
+                }
+                FileDialog {
+                    id: imageDownloader
+                    property string imageData: ""
+                    property string imageName: "picture"
+                    title: "Download picture"
+                    fileMode: FileDialog.SaveFile
+                    defaultSuffix: "png"
+                    nameFilters: ["PNG images (*.png)"]
+                    currentFile: imageName.replace(/[^A-Za-z0-9 _.-]/g, "").trim() + ".png"
+                    onAccepted: {
+                        if (typeof localChat !== "undefined" && localChat.saveImageCopy(imageData, selectedFile))
+                            app.toast("Downloaded")
+                        else app.toast("Could not download the picture")
+                    }
                 }
                 Rectangle {
                     objectName: "mcpReviewCard"

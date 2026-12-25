@@ -204,7 +204,7 @@ class ShelfFullPathTest(ShelfTest):
         self.bridge.failed.connect(lambda *a: self.terminal.append("failed"))
 
     def send_and_wait(self, server, shelf, question="explain the multiplexer truth table",
-                      mcp=False, mode="normal", viewing=None, timeout=40):
+                      mcp=False, mode="normal", timeout=40):
         provider = {"api": "openai", "port": server.server_port}
         self.bridge.setCourseEnabled(0, True, provider, "demo")
         self.terminal.clear()
@@ -212,8 +212,6 @@ class ShelfFullPathTest(ShelfTest):
                 "context": "{}", "files": [], "mcp": mcp,
                 "messages": [{"role": "user", "content": question}], "chatIndex": 0,
                 "shelf": shelf}
-        if viewing:
-            turn["viewing"] = viewing
         self.bridge.send(turn)
         deadline = time.time() + timeout
         while time.time() < deadline and not self.terminal:
@@ -303,17 +301,6 @@ class ShelfFullPathTest(ShelfTest):
         self.addCleanup(server.shutdown)
         self.send_and_wait(server, restored)
         self.assertIn("truth table", json.dumps(self.final_post(written)).lower())
-        self.assert_no_paths(written)
-
-    def test_viewing_reaches_step_context(self):
-        written = []
-        shelf = [self.shelf_entry(self.pdf, "sh-pdf")]
-        server = make_smart_server(written, route_replies=[json.dumps({"action": "ready"})])
-        self.addCleanup(server.shutdown)
-        self.send_and_wait(server, shelf, viewing={"id": "sh-pdf", "page": 2})
-        ctx = self.context_of(self.step_posts(written)[0])
-        self.assertEqual(ctx.get("viewing"), {"id": "sh-pdf", "page": 2})
-        self.assertEqual(ctx["shelf"][0].get("viewing"), 2)
         self.assert_no_paths(written)
 
     def test_two_shelf_books_both_read_in_one_turn(self):

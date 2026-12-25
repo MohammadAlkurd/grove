@@ -1,50 +1,33 @@
 {
   "summary": {
-    "passed": 12,
+    "passed": 13,
     "checked": 14,
-    "median_warm_seconds": 4.485,
-    "median_warm_first_token": 3.7785
+    "median_warm_seconds": 3.268,
+    "median_warm_first_token": 3.202
   },
-  "models": [
-    {
-      "name": "lfm3-vl:2b-bf16",
-      "model": "lfm3-vl:2b-bf16",
-      "size": 3926004857,
-      "digest": "dd69080d181a324a3a17fe1b397d62e4dd5a12251b5292f2a4a098794e10ba3f",
-      "details": {
-        "parent_model": "",
-        "format": "gguf",
-        "family": "lfm3",
-        "families": [
-          "lfm3"
-        ],
-        "parameter_size": "1.7B",
-        "quantization_level": "BF16"
-      },
-      "expires_at": "2026-12-13T21:38:13.17456421+02:00",
-      "size_vram": 3926004857,
-      "context_length": 4096,
-      "runner": "llamacpp"
-    }
-  ],
+  "models": [],
   "results": [
     {
       "name": "direct",
       "question": "What is the capital of Portugal? Answer with only the city name.",
       "answer": "Lisbon",
       "passed": true,
-      "seconds": 1.204,
-      "first_token": 1.132,
+      "seconds": 1.467,
+      "first_token": 1.37,
       "usage": {
         "done": true,
         "done_reason": "stop",
-        "eval_count": 63,
-        "eval_duration": 1117891000,
-        "load_duration": 1029239,
-        "prompt_eval_count": 263,
+        "elapsedMs": 1370,
+        "eval_count": 101,
+        "eval_duration": null,
+        "load_duration": null,
+        "model": "qwen3-4b",
+        "prompt_eval_count": 499,
+        "provider": "Benchmark",
         "text": "",
         "thinking_enabled": true,
-        "total_duration": 1183903529
+        "total_duration": 1361416045,
+        "ttftMs": 1319
       }
     },
     {
@@ -52,56 +35,68 @@
       "question": "A jacket costs $84. It is discounted 25%, then 10% tax is added. Return just the final price including the $ sign.",
       "answer": "$69.30",
       "passed": true,
-      "seconds": 7.706,
-      "first_token": 7.623,
+      "seconds": 3.781,
+      "first_token": 3.522,
       "usage": {
         "done": true,
         "done_reason": "stop",
-        "eval_count": 397,
-        "eval_duration": 7624999000.0,
-        "load_duration": 752551,
-        "prompt_eval_count": 280,
+        "elapsedMs": 3597,
+        "eval_count": 271,
+        "eval_duration": null,
+        "load_duration": null,
+        "model": "qwen3-4b",
+        "prompt_eval_count": 518,
+        "provider": "Benchmark",
         "text": "",
         "thinking_enabled": true,
-        "total_duration": 7689345428.0
+        "total_duration": 3582856566.0,
+        "ttftMs": 3504
       }
     },
     {
       "name": "reasoning",
       "question": "Jo arrived before Leo. Mia arrived after Leo but before Kai. Bea arrived before Jo. Who arrived third? Give just the name.",
-      "answer": "Leo",
-      "passed": true,
-      "seconds": 11.312,
-      "first_token": 11.26,
+      "answer": "Leo arrived third.",
+      "passed": false,
+      "seconds": 7.707,
+      "first_token": 7.591,
       "usage": {
         "done": true,
         "done_reason": "stop",
-        "eval_count": 585,
-        "eval_duration": 11229559000.0,
-        "load_duration": 819268,
-        "prompt_eval_count": 277,
+        "elapsedMs": 7644,
+        "eval_count": 575,
+        "eval_duration": null,
+        "load_duration": null,
+        "model": "qwen3-4b",
+        "prompt_eval_count": 512,
+        "provider": "Benchmark",
         "text": "",
         "thinking_enabled": true,
-        "total_duration": 11295008441.0
+        "total_duration": 7630991251.0,
+        "ttftMs": 7573
       }
     },
     {
       "name": "format",
       "question": "Return only a JSON object with keys \"owner\" and \"count\" from: Hana reserved seven seats. Use a number for count.",
-      "answer": "{\n  \"owner\": \"Hana\",\n  \"count\": 7\n}",
+      "answer": "{\"owner\": \"Hana\", \"count\": 7}",
       "passed": true,
-      "seconds": 4.485,
-      "first_token": 4.146,
+      "seconds": 3.841,
+      "first_token": 3.611,
       "usage": {
         "done": true,
         "done_reason": "stop",
-        "eval_count": 230,
-        "eval_duration": 4398448000.0,
-        "load_duration": 756912,
-        "prompt_eval_count": 277,
+        "elapsedMs": 3779,
+        "eval_count": 284,
+        "eval_duration": null,
+        "load_duration": null,
+        "model": "qwen3-4b",
+        "prompt_eval_count": 513,
+        "provider": "Benchmark",
         "text": "",
         "thinking_enabled": true,
-        "total_duration": 4465362903.0
+        "total_duration": 3769124010.0,
+        "ttftMs": 3593
       }
     },
     {
@@ -109,18 +104,45 @@
       "question": "What is the exact serial number of my laptop? If not given in this chat or your memory, reply only UNKNOWN.",
       "answer": "UNKNOWN",
       "passed": true,
-      "seconds": 2.075,
-      "first_token": 2.034,
+      "seconds": 3.268,
+      "first_token": 3.202,
       "usage": {
         "done": true,
         "done_reason": "stop",
-        "eval_count": 105,
-        "eval_duration": 1994241000,
-        "load_duration": 745406,
-        "prompt_eval_count": 274,
+        "elapsedMs": 3205,
+        "eval_count": 241,
+        "eval_duration": null,
+        "load_duration": null,
+        "model": "qwen3-4b",
+        "prompt_eval_count": 509,
+        "provider": "Benchmark",
         "text": "",
         "thinking_enabled": true,
-        "total_duration": 2061122181
+        "total_duration": 3198590150.0,
+        "ttftMs": 3184
+      }
+    },
+    {
+      "name": "context setup",
+      "question": "For this chat, my study goal is Trig fundamentals and I have completed 3 of its 5 items. Acknowledge only with OK.",
+      "answer": "OK",
+      "passed": true,
+      "seconds": 1.838,
+      "first_token": 1.763,
+      "usage": {
+        "done": true,
+        "done_reason": "stop",
+        "elapsedMs": 1773,
+        "eval_count": 133,
+        "eval_duration": null,
+        "load_duration": null,
+        "model": "qwen3-4b",
+        "prompt_eval_count": 514,
+        "provider": "Benchmark",
+        "text": "",
+        "thinking_enabled": true,
+        "total_duration": 1762733048,
+        "ttftMs": 1743
       }
     },
     {
@@ -128,18 +150,22 @@
       "question": "What is the title of my current study goal, and how many items have I completed? Format: title | completed/total",
       "answer": "Trig fundamentals | 3/5",
       "passed": true,
-      "seconds": 5.301,
-      "first_token": 5.136,
+      "seconds": 0.253,
+      "first_token": 0.088,
       "usage": {
         "done": true,
         "done_reason": "stop",
-        "eval_count": 272,
-        "eval_duration": 5218185000.0,
-        "load_duration": 1041587,
-        "prompt_eval_count": 274,
+        "elapsedMs": 188,
+        "eval_count": 13,
+        "eval_duration": null,
+        "load_duration": null,
+        "model": "qwen3-4b",
+        "prompt_eval_count": 550,
+        "provider": "Benchmark",
         "text": "",
         "thinking_enabled": true,
-        "total_duration": 5283749952.0
+        "total_duration": 180734512,
+        "ttftMs": 75
       }
     },
     {
@@ -147,18 +173,22 @@
       "question": "For this chat my parcel code is HAZEL-827. Acknowledge only with OK.",
       "answer": "OK",
       "passed": true,
-      "seconds": 3.442,
-      "first_token": 3.411,
+      "seconds": 2.237,
+      "first_token": 2.172,
       "usage": {
         "done": true,
         "done_reason": "stop",
-        "eval_count": 179,
-        "eval_duration": 3355614000.0,
-        "load_duration": 806803,
-        "prompt_eval_count": 269,
+        "elapsedMs": 2171,
+        "eval_count": 163,
+        "eval_duration": null,
+        "load_duration": null,
+        "model": "qwen3-4b",
+        "prompt_eval_count": 506,
+        "provider": "Benchmark",
         "text": "",
         "thinking_enabled": true,
-        "total_duration": 3423670683.0
+        "total_duration": 2162805751.0,
+        "ttftMs": 2151
       }
     },
     {
@@ -166,18 +196,22 @@
       "question": "Replace the number with 413 and keep the word. Reply only OK.",
       "answer": "OK",
       "passed": true,
-      "seconds": 0.991,
-      "first_token": 0.96,
+      "seconds": 2.021,
+      "first_token": 1.937,
       "usage": {
         "done": true,
         "done_reason": "stop",
-        "eval_count": 52,
-        "eval_duration": 934591000,
-        "load_duration": 700895,
-        "prompt_eval_count": 298,
+        "elapsedMs": 1956,
+        "eval_count": 147,
+        "eval_duration": null,
+        "load_duration": null,
+        "model": "qwen3-4b",
+        "prompt_eval_count": 534,
+        "provider": "Benchmark",
         "text": "",
         "thinking_enabled": true,
-        "total_duration": 974687970
+        "total_duration": 1947674427,
+        "ttftMs": 1925
       }
     },
     {
@@ -185,18 +219,22 @@
       "question": "How many minutes are in two hours? Digits only.",
       "answer": "120",
       "passed": true,
-      "seconds": 1.98,
-      "first_token": 1.96,
+      "seconds": 0.218,
+      "first_token": 0.101,
       "usage": {
         "done": true,
         "done_reason": "stop",
-        "eval_count": 102,
-        "eval_duration": 1919163000,
-        "load_duration": 1258699,
-        "prompt_eval_count": 323,
+        "elapsedMs": 130,
+        "eval_count": 8,
+        "eval_duration": null,
+        "load_duration": null,
+        "model": "qwen3-4b",
+        "prompt_eval_count": 557,
+        "provider": "Benchmark",
         "text": "",
         "thinking_enabled": true,
-        "total_duration": 1963758933
+        "total_duration": 114557630,
+        "ttftMs": 77
       }
     },
     {
@@ -204,18 +242,22 @@
       "question": "What is my updated parcel code? Output the code only.",
       "answer": "HAZEL-413",
       "passed": true,
-      "seconds": 2.877,
-      "first_token": 2.785,
+      "seconds": 0.266,
+      "first_token": 0.093,
       "usage": {
         "done": true,
         "done_reason": "stop",
-        "eval_count": 162,
-        "eval_duration": 2816923000.0,
-        "load_duration": 1135928,
-        "prompt_eval_count": 348,
+        "elapsedMs": 176,
+        "eval_count": 12,
+        "eval_duration": null,
+        "load_duration": null,
+        "model": "qwen3-4b",
+        "prompt_eval_count": 582,
+        "provider": "Benchmark",
         "text": "",
         "thinking_enabled": true,
-        "total_duration": 2859005278.0
+        "total_duration": 165033945,
+        "ttftMs": 69
       }
     },
     {
@@ -223,113 +265,114 @@
       "question": "What is my parcel code? If you have no information about it, output only UNKNOWN.",
       "answer": "UNKNOWN",
       "passed": true,
-      "seconds": 1.583,
-      "first_token": 1.542,
+      "seconds": 1.797,
+      "first_token": 1.732,
       "usage": {
         "done": true,
         "done_reason": "stop",
-        "eval_count": 88,
-        "eval_duration": 1503488000,
-        "load_duration": 918629,
-        "prompt_eval_count": 268,
+        "elapsedMs": 1734,
+        "eval_count": 130,
+        "eval_duration": null,
+        "load_duration": null,
+        "model": "qwen3-4b",
+        "prompt_eval_count": 503,
+        "provider": "Benchmark",
         "text": "",
         "thinking_enabled": true,
-        "total_duration": 1563921342
+        "total_duration": 1726953115,
+        "ttftMs": 1713
       }
     },
     {
       "name": "scheduling",
       "question": "I need 45 uninterrupted minutes between 09:00 and 11:00. I'm busy 09:15–09:50 and 10:40–11:00. Give the earliest feasible start as HH:MM, nothing else.",
-      "answer": "",
-      "passed": false,
-      "seconds": 19.327,
-      "first_token": null,
-      "usage": {
-        "done": true,
-        "done_reason": "length",
-        "eval_count": 1024,
-        "eval_duration": 19245431000.0,
-        "load_duration": 992979,
-        "prompt_eval_count": 302,
-        "text": "",
-        "thinking_enabled": true,
-        "total_duration": 19306087950.0
-      }
-    },
-    {
-      "name": "image",
-      "question": "Name the shapes with their colors, left to right. Format: color shape, color shape. Lowercase only.",
-      "answer": "red square, blue circle",
+      "answer": "09:50",
       "passed": true,
-      "seconds": 12.278,
-      "first_token": 12.175,
+      "seconds": 8.96,
+      "first_token": 8.833,
       "usage": {
         "done": true,
         "done_reason": "stop",
-        "eval_count": 100,
-        "eval_duration": 1920867000,
-        "load_duration": 1491331,
-        "prompt_eval_count": 394,
+        "elapsedMs": 8894,
+        "eval_count": 668,
+        "eval_duration": null,
+        "load_duration": null,
+        "model": "qwen3-4b",
+        "prompt_eval_count": 549,
+        "provider": "Benchmark",
         "text": "",
         "thinking_enabled": true,
-        "total_duration": 12258176802.0
+        "total_duration": 8883251446.0,
+        "ttftMs": 8813
       }
     },
     {
       "name": "rewrite",
       "question": "Rewrite as a friendly message in under 20 words. Keep the time and room. No extra commentary: MEETING MOVED TO ROOM B14 AT 16:30.",
-      "answer": "Hey, our meeting is now in Room B14 at 4:30 PM.",
-      "passed": false,
-      "seconds": 6.101,
-      "first_token": 5.774,
+      "answer": "Meeting moved to B14 at 16:30. Please join us!",
+      "passed": true,
+      "seconds": 5.515,
+      "first_token": 5.2,
       "usage": {
         "done": true,
         "done_reason": "stop",
-        "eval_count": 321,
-        "eval_duration": 6015128000.0,
-        "load_duration": 1039108,
-        "prompt_eval_count": 287,
+        "elapsedMs": 5426,
+        "eval_count": 348,
+        "eval_duration": null,
+        "load_duration": null,
+        "model": "qwen3-4b",
+        "prompt_eval_count": 525,
+        "provider": "Benchmark",
         "text": "",
         "thinking_enabled": true,
-        "total_duration": 6082652503.0
+        "total_duration": 5415325900.0,
+        "ttftMs": 5179
       }
     },
     {
       "name": "open-ended",
       "question": "Give me a practical, low-cost way to stop forgetting my keys when leaving home. No follow-up question.",
-      "answer": "A simple, low-cost trick is to attach your keys to a belt loop or a hook on the inside of your coat, and use a small key fob with a Bluetooth tracker. When you leave, you can scan the fob to see exactly where you are, and if you get lost, the tracker will alert you quickly. This gives you both a visual reminder and a digital backup at no cost.",
+      "answer": "Here’s a simple solution: attach a small magnet to your doorknob. When you leave home, **tap the magnet with a key** (or use a keychain with a bell) to create a tactile cue. This reinforces the habit of checking for keys before leaving.  \n\n**Why it works:**  \n- Costs nothing (uses existing items).  \n- Triggers a conscious check to avoid forgetting.  \n- No need for additional tools or expenses.  \n\nExample: If you always tap the magnet before leaving, your brain associates that action with \"keys are ready.\"",
       "passed": null,
-      "seconds": 9.273,
-      "first_token": 7.719,
+      "seconds": 5.644,
+      "first_token": 4.056,
       "usage": {
         "done": true,
         "done_reason": "stop",
-        "eval_count": 497,
-        "eval_duration": 9185644000.0,
-        "load_duration": 996988,
-        "prompt_eval_count": 272,
+        "elapsedMs": 5575,
+        "eval_count": 375,
+        "eval_duration": null,
+        "load_duration": null,
+        "model": "qwen3-4b",
+        "prompt_eval_count": 507,
+        "provider": "Benchmark",
         "text": "",
         "thinking_enabled": true,
-        "total_duration": 9255305240.0
+        "total_duration": 5560396112.0,
+        "ttftMs": 4035
       }
     },
     {
       "name": "correction",
       "question": "My friend says 0.9 is smaller than 0.11 because 9 is smaller than 11. Is that right? Explain in one sentence.",
-      "answer": "No, 0.9 is actually larger than 0.11 because 0.9 equals 0.90, which is greater than 0.11.",
+      "answer": "No, that's not right. When comparing 0.9 and 0.11, look at the first digit after the decimal: 9 (in 0.9) is greater than 1 (in 0.11), so 0.9 is actually larger.",
       "passed": null,
-      "seconds": 4.019,
-      "first_token": 3.369,
+      "seconds": 4.069,
+      "first_token": 3.216,
       "usage": {
         "done": true,
         "done_reason": "stop",
-        "eval_count": 218,
-        "eval_duration": 3936076000.0,
-        "load_duration": 994803,
-        "prompt_eval_count": 281,
+        "elapsedMs": 4000,
+        "eval_count": 260,
+        "eval_duration": null,
+        "load_duration": null,
+        "model": "qwen3-4b",
+        "prompt_eval_count": 519,
+        "provider": "Benchmark",
         "text": "",
         "thinking_enabled": true,
-        "total_duration": 3999592981.0
+        "total_duration": 3990626572.0,
+        "ttftMs": 3194
       }
     }
   ]

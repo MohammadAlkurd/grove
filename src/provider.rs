@@ -149,6 +149,32 @@ fn cloud_vision(cloud: Cloud, id: &str) -> Option<bool> {
 }
 
 fn cloud_efforts(cloud: Cloud, id: &str) -> Vec<Value> {
+    // OpenAI reasoning models: reasoning_effort is a real Chat Completions
+    // field, but the catalog never advertises it — the values are
+    // model-family knowledge. low/medium/high is the universally accepted
+    // subset across o-series and gpt-5/6 families; fancier values
+    // (minimal/xhigh/max) differ per model and are deliberately not offered.
+    if cloud == Cloud::Openai {
+        let reasoning = id.starts_with('o') && id.chars().nth(1).is_some_and(|c| c.is_ascii_digit())
+            || id.starts_with("gpt-5")
+            || id.starts_with("gpt-6");
+        return if reasoning {
+            vec![json!("low"), json!("medium"), json!("high")]
+        } else {
+            vec![]
+        };
+    }
+    // Claude effort (output_config.effort) exists on Opus/Sonnet 4.5+ and all
+    // 5.x — Haiku 4.5 notably lacks it. Offered conservatively; an unsupported
+    // model surfaces the API's own 400 rather than a silent no-op.
+    if cloud == Cloud::Anthropic {
+        let supported = id.starts_with("claude") && !id.contains("haiku-4-5") && !id.contains("haiku-3");
+        return if supported {
+            vec![json!("low"), json!("medium"), json!("high")]
+        } else {
+            vec![]
+        };
+    }
     if cloud != Cloud::Gemini {
         return vec![];
     }
@@ -217,7 +243,7 @@ impl Provider {
         if self.cloud == Some(Cloud::Anthropic) {
             request
                 .header("x-api-key", self.token.trim())
-                .header("anthropic-version", "2023-06-01")
+                .header("anthropic-version", "2026-10-21")
         } else {
             request.header("Authorization", format!("Bearer {}", self.token.trim()))
         }
@@ -326,6 +352,24 @@ impl Provider {
         Ok(model)
     }
 
+    fn probe_vision(&self, id: &str) -> Option<bool> {
+        const PIXEL: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+        let body = json!({
+            "model": id,
+            "max_tokens": 1,
+            "messages": [{"role":"user","content":[
+                {"type":"text","text":"hi"},
+                {"type":"image_url","image_url":{"url":PIXEL}}
+            ]}]
+        });
+        let url = self.url("/v1/chat/completions").ok()?;
+        match agent(8).post(url).send_json(body) {
+            Ok(_) => Some(true),
+            Err(ureq::Error::StatusCode(_)) => Some(false),
+            Err(_) => Some(false),
+        }
+    }
+
     fn describe(&self, id: &str, data: &Value) -> Model {
         let caps = data["capabilities"].as_array();
         let remote = self.cloud.is_none()
@@ -350,7 +394,7 @@ impl Provider {
         let options = if let Some(cloud) = self.cloud {
             cloud_efforts(cloud, id)
         } else {
-            values
+            let advertised: Vec<Value> = values
                 .into_iter()
                 .flatten()
                 .filter(|v| {
@@ -358,10 +402,28 @@ impl Provider {
                         || v.as_str().is_some_and(|s| !s.is_empty() && s.len() <= 32)
                 })
                 .cloned()
-                .collect()
+                .collect();
+            // Plain OpenAI-compatible servers (TensorRT-LLM, vLLM and friends)
+            // publish bare catalog entries with no reasoning metadata, yet most
+            // of them gate thinking through the chat template. Offer a plain
+            // on/off rather than no control at all — see request() for how the
+            // boolean is put on the wire.
+            if advertised.is_empty() && self.api == Api::OpenAi {
+                vec![json!(false), json!(true)]
+            } else {
+                advertised
+            }
         };
         let vision = if let Some(cloud) = self.cloud {
             cloud_vision(cloud, id)
+        } else if self.api == Api::OpenAi {
+            // OpenAI-compatible servers publish no capability metadata, and the
+            // failure is asymmetric: image parts sent to a text-only model
+            // hard-error the whole turn (vLLM and TensorRT-LLM answer HTTP 400
+            // for every such request), while a vision model treated as
+            // text-only merely degrades to extracted text. Probe with a 1-pixel
+            // image; any rejection or timeout means text-only, the safe side.
+            self.probe_vision(id)
         } else {
             caps.map(|c| c.contains(&json!("vision")))
         };
