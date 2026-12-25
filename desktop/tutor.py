@@ -11,6 +11,7 @@ committed without explicit approval and a successful database write.
 import json
 import time
 import re
+from pathlib import Path
 
 from PySide6.QtCore import QObject, QProcess, QTimer, Signal
 
