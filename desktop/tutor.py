@@ -2666,6 +2666,7 @@ class CourseMemory(QObject):
                 invocation["summary"] = "Pages {}-{} — transcription cached".format(start, stop)
                 invocation["ms"] = 0
                 activity.append(invocation)
+                pipe["used_vision"] = True  # only vision transcriptions are cached
                 pipe.setdefault("transcriptions", {})[key] = cached
                 pipe["idx"] += 1
                 self.changed.emit()
