@@ -272,6 +272,78 @@ class PdfPipelineTest(unittest.TestCase):
         self.assertTrue(any(str(i.get("label")) == "Step 1" for i in activity),
                         "pipeline helper calls must not consume the re-entered tool-call budget")
 
+
+    def test_compressed_pipeline_evidence_requires_external_tool_review(self):
+        long_pdf = self.root / "private-long.pdf"
+        line = "private study fact with several words and a concrete detail 123456789"
+        pages = []
+        for page in range(12):
+            body = "Chapter 1: long document\n" if page == 0 else "Chapter 1 continued\n"
+            body += "\n".join("p{} {} {}".format(page + 1, row, line) for row in range(18))
+            pages.append(body)
+        write_pdf(long_pdf, pages)
+
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        class Mock(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+            def do_GET(self):
+                self.send_response(200); self.end_headers()
+                self.wfile.write(json.dumps({"data": [{"id": "demo"}]}).encode())
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                wire = json.dumps(body)
+                if "Compress this transcript section" in wire or "Update the running digest" in wire:
+                    content = "compressed private digest [Page 1]"
+                else:
+                    content = json.dumps({"action": "ready", "selected": [], "pages": []})
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                chunk = json.dumps({"choices": [{"delta": {"content": content}, "finish_reason": "stop"}]})
+                self.wfile.write(("data: " + chunk + "\n\n").encode())
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Mock)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+
+        from desktop.grove import ChatBridge
+        from desktop.memory import PinnedMemory
+        bridge = ChatBridge(memory=PinnedMemory(self.root / "memory-private.db"))
+        self.addCleanup(bridge.close)
+        outcome = {}
+        captured = {}
+        class FakeFlow:
+            discovered = True
+            discovery_error = ""
+            def tools_context(self):
+                return [{"name": "web.search", "input_schema": {"type": "object", "properties": {"query": {"type": "string"}}}}]
+            def is_local_tool(self, tool):
+                return False
+            def discover(self, turn, activity, done):
+                done(self)
+            def execute(self, tool, arguments, reason, done, notes_open=False):
+                captured["notes_open"] = notes_open
+                done({"record": None, "tool": tool, "error": "test stop"})
+        flow = FakeFlow()
+        doc = {"path": str(long_pdf), "count": 12, "title": "long", "outline": [], "id": "private", "kind": "pdf"}
+        from unittest import mock
+        with mock.patch("desktop.tutor.PIPELINE_TEXT_BATCH_PAGES", 1):
+            bridge._course.route(0, {"api": "openai", "port": server.server_port}, "demo", "summarise the pdf",
+                                 lambda session, error: outcome.update(session=session, error=error),
+                                 course=False, mcp=True, shelf=[doc],
+                                 vision="no", flow=flow,
+                                 injected_call={"action": "call", "tool": "web.search",
+                                                "arguments": {"query": "unrelated"}, "reason": "test"})
+        deadline = time.time() + 10
+        while time.time() < deadline and "notes_open" not in captured:
+            QTest.qWait(30)
+        self.assertIs(captured.get("notes_open"), True, captured)
+        deadline = time.time() + 4
+        while time.time() < deadline and "session" not in outcome and "error" not in outcome:
+            QTest.qWait(30)
+        self.assertIn("session", outcome, outcome)
+
     def test_length_limited_compression_is_not_treated_as_complete(self):
         long_pdf = self.root / "limited.pdf"
         line = "alphabetical study fact with several words and a concrete detail 123456789"

@@ -1699,7 +1699,8 @@ class CourseMemory(QObject):
         state["finish"] = finish
 
         def notes_open():
-            return bool([i for i in state["opened"] if i != "root"]) or bool(state.get("book_pages"))
+            return (bool([i for i in state["opened"] if i != "root"]) or bool(state.get("book_pages"))
+                    or bool(state.get("pipeline_notes")))
 
         def can_stage():
             if not course or not self._memory:
