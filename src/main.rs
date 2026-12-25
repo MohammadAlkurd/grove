@@ -1,6 +1,6 @@
 mod provider;
 
-use provider::{Api, Lookup, Provider, Result};
+use provider::{Api, Cloud, Lookup, Provider, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::io::{self, BufRead, BufReader, Write};
@@ -101,35 +101,95 @@ fn native_wire_name(name: &str) -> String {
     out
 }
 
+fn native_ready_tool(ctx: &Value) -> NativeTool {
+    let mut properties = serde_json::Map::new();
+    properties.insert(
+        "reason".into(),
+        json!({"type":"string","description":"Brief user-facing explanation."}),
+    );
+    properties.insert("unavailable".into(), json!({"type":"string"}));
+    let mut description = "Finish lookup when enough evidence exists or nothing available would help. Use unavailable for a missing requested capability.".to_string();
+    let course = ctx
+        .get("course")
+        .and_then(|value| value.as_bool())
+        .unwrap_or(false);
+    if course {
+        for (name, schema) in [
+            ("keep", json!({"type":"array","items":{"type":"string"}})),
+            ("missing", json!({"type":"string"})),
+            ("observation", json!({"type":"string"})),
+            ("question", json!({"type":"string"})),
+            ("lesson", json!({"type":"array","items":{"type":"string"}})),
+            ("step", json!({"type":"integer"})),
+            ("suggestRule", json!({"type":"string"})),
+        ] {
+            properties.insert(name.into(), schema);
+        }
+        description.push_str(" Use keep for exact opened IDs that remain relevant. Optional course fields include missing, observation, question, lesson and step; suggestRule offers an explicit typed convention when no rule was missing.");
+        let missing_rule_context = ctx
+            .get("missingRule")
+            .and_then(|value| value.as_str())
+            .map(|value| !value.trim().is_empty())
+            .unwrap_or(false)
+            || ctx
+                .get("misses")
+                .and_then(|value| value.as_array())
+                .map(|value| !value.is_empty())
+                .unwrap_or(false);
+        if missing_rule_context {
+            properties.insert("rule".into(), json!({"type":"string"}));
+            properties.insert("assume".into(), json!({"type":"boolean"}));
+            description.push_str(" When the learner supplies a missing course rule, rule carries its exact verbatim text; never use both rule and suggestRule. assume is true only for a learner-chosen best guess.");
+        }
+    }
+    if ctx
+        .get("images")
+        .and_then(|items| items.as_array())
+        .map(|items| !items.is_empty())
+        .unwrap_or(false)
+    {
+        properties.insert(
+            "images".into(),
+            json!({"type":"array","items":{"type":"string"}}),
+        );
+        description.push_str(" images chooses fetched image ids or [].");
+    }
+    let has_books = ctx
+        .get("shelf")
+        .and_then(|items| items.as_array())
+        .map(|items| !items.is_empty())
+        .unwrap_or(false)
+        || ctx
+            .get("books")
+            .and_then(|items| items.as_array())
+            .map(|items| !items.is_empty())
+            .unwrap_or(false);
+    if has_books {
+        properties.insert(
+            "pages".into(),
+            json!({"type":"array","items":{"type":"integer","minimum":1}}),
+        );
+        description.push_str(" pages chooses physical book page numbers needed for the answer.");
+    }
+    NativeTool {
+        wire_name: "grove_ready".into(),
+        original_name: "grove_ready".into(),
+        description,
+        schema: json!({
+            "type":"object",
+            "properties":Value::Object(properties),
+            "required":["reason"]
+        }),
+        internal_action: Some("ready".into()),
+    }
+}
+
 fn native_tool_definitions(turn: &Turn) -> Vec<NativeTool> {
     if !turn.native_tools || turn.mode != Mode::TutorRoute || turn.provider.api == Api::Anthropic {
         return vec![];
     }
     let ctx: Value = serde_json::from_str(&turn.context).unwrap_or(Value::Null);
-    let mut out = vec![NativeTool {
-        wire_name: "grove_ready".into(),
-        original_name: "grove_ready".into(),
-        description: "Finish lookup when enough evidence exists or nothing available would help. Use keep for exact opened IDs that remain relevant; use unavailable for a missing requested capability; images chooses fetched image ids or []. Optional course fields include missing, observation, question, lesson and step. When the learner supplies a missing course rule, rule carries its exact verbatim text; suggestRule offers an explicit typed convention when no rule was missing; never use both. assume is true only for a learner-chosen best guess.".into(),
-        schema: json!({
-            "type":"object",
-            "properties":{
-                "reason":{"type":"string","description":"Brief user-facing explanation."},
-                "unavailable":{"type":"string"},
-                "keep":{"type":"array","items":{"type":"string"}},
-                "images":{"type":"array","items":{"type":"string"}},
-                "missing":{"type":"string"},
-                "observation":{"type":"string"},
-                "question":{"type":"string"},
-                "lesson":{"type":"array","items":{"type":"string"}},
-                "step":{"type":"integer"},
-                "rule":{"type":"string"},
-                "suggestRule":{"type":"string"},
-                "assume":{"type":"boolean"}
-            },
-            "required":["reason"]
-        }),
-        internal_action: Some("ready".into()),
-    }];
+    let mut out = vec![native_ready_tool(&ctx)];
     if turn.read {
         out.push(NativeTool {
             wire_name: "grove_open".into(),
@@ -181,7 +241,7 @@ fn native_tool_definitions(turn: &Turn) -> Vec<NativeTool> {
         out.push(NativeTool {
             wire_name: "grove_memory".into(),
             original_name: "grove_memory".into(),
-            description: "Prepare 1-3 small memory operations for learner review. Open affected records first. Operations: create(id,parent,kind,title,text), edit(id,text), link(parent,target), unlink(parent,target). kind is folder, note or skill. Save exact learner statements, not guesses.".into(),
+            description: "Prepare 1-3 small memory operations for learner review. Open affected records first. Operations: create(id,parent,kind,title,text), edit(id,text), link(parent,target), unlink(parent,target). kind is folder, note or skill. For create, id must be a temporary id new1, new2 or new3; later operations may reference an earlier temporary id. Parents, edit targets and link endpoints must be opened records or earlier temporary creates. Save exact learner statements, not guesses.".into(),
             schema: json!({
                 "type":"object",
                 "properties":{
@@ -190,10 +250,10 @@ fn native_tool_definitions(turn: &Turn) -> Vec<NativeTool> {
                         "items":{
                             "type":"object",
                             "properties":{
-                                "op":{"type":"string","enum":["create","edit","link","unlink"]},
-                                "id":{"type":"string"},
-                                "parent":{"type":"string"},
-                                "target":{"type":"string"},
+                                "op":{"type":"string","enum":["create","edit","link","unlink"],"description":"Operation type."},
+                                "id":{"type":"string","description":"For create use new1, new2 or new3; for edit use an opened record id."},
+                                "parent":{"type":"string","description":"Opened parent/folder id, or an earlier temporary create id."},
+                                "target":{"type":"string","description":"Opened target record id, or an earlier temporary create id."},
                                 "kind":{"type":"string","enum":["folder","note","skill"]},
                                 "title":{"type":"string"},
                                 "text":{"type":"string"}
@@ -302,9 +362,26 @@ fn request(turn: &Turn) -> Value {
             let tools = native_tool_definitions(turn);
             if !tools.is_empty() {
                 body["tools"] = openai_native_tools(&tools);
+                body["tool_choice"] = "required".into();
+                body["parallel_tool_calls"] = false.into();
             }
             if !turn.think.is_null() {
-                body["reasoning_effort"] = turn.think.clone();
+                if turn.provider.cloud == Some(Cloud::Cloudflare) {
+                    if let Some(enabled) = turn.think.as_bool() {
+                        body["chat_template_kwargs"] = json!({
+                            "enable_thinking": enabled,
+                            "clear_thinking": true
+                        });
+                    } else {
+                        body["reasoning_effort"] = turn.think.clone();
+                        body["chat_template_kwargs"] = json!({
+                            "enable_thinking": true,
+                            "clear_thinking": true
+                        });
+                    }
+                } else {
+                    body["reasoning_effort"] = turn.think.clone();
+                }
             }
         }
         Api::Anthropic => {
@@ -434,6 +511,74 @@ fn collect_native_call_chunks(message: &Value, calls: &mut Vec<NativeCallAccum>)
     }
 }
 
+fn valid_temp_memory_id(value: &str) -> bool {
+    value
+        .strip_prefix("new")
+        .map(|digits| !digits.is_empty() && digits.chars().all(|ch| ch.is_ascii_digit()))
+        .unwrap_or(false)
+}
+
+fn normalize_native_memory_ids(object: &mut serde_json::Map<String, Value>) {
+    let Some(changes) = object
+        .get_mut("changes")
+        .and_then(|value| value.as_array_mut())
+    else {
+        return;
+    };
+    let mut counts = std::collections::HashMap::<String, usize>::new();
+    for op in changes.iter().filter_map(|value| value.as_object()) {
+        if op.get("op").and_then(|value| value.as_str()) != Some("create") {
+            continue;
+        }
+        if let Some(raw) = op.get("id").and_then(|value| value.as_str()) {
+            *counts.entry(raw.trim().to_string()).or_insert(0) += 1;
+        }
+    }
+    let mut mapping = std::collections::HashMap::<String, String>::new();
+    let mut used = std::collections::HashSet::<String>::new();
+    let mut next = 1usize;
+    for op in changes.iter_mut().filter_map(|value| value.as_object_mut()) {
+        if op.get("op").and_then(|value| value.as_str()) != Some("create") {
+            continue;
+        }
+        let raw = op
+            .get("id")
+            .and_then(|value| value.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if !raw.is_empty() && counts.get(&raw).copied().unwrap_or(0) != 1 {
+            continue; // duplicate temporary ids stay invalid instead of being silently merged
+        }
+        let canonical = if valid_temp_memory_id(&raw) && !used.contains(&raw) {
+            raw.clone()
+        } else {
+            loop {
+                let candidate = format!("new{}", next);
+                next += 1;
+                if !used.contains(&candidate) {
+                    break candidate;
+                }
+            }
+        };
+        used.insert(canonical.clone());
+        if !raw.is_empty() {
+            mapping.insert(raw, canonical.clone());
+        }
+        op.insert("id".into(), json!(canonical));
+    }
+    for op in changes.iter_mut().filter_map(|value| value.as_object_mut()) {
+        for field in ["parent", "target"] {
+            let Some(raw) = op.get(field).and_then(|value| value.as_str()) else {
+                continue;
+            };
+            if let Some(mapped) = mapping.get(raw) {
+                op.insert(field.into(), json!(mapped));
+            }
+        }
+    }
+}
+
 fn native_action_json(calls: &[NativeCallAccum], tools: &[NativeTool]) -> Option<String> {
     let accum = calls.first()?;
     if accum.name.is_empty() {
@@ -451,6 +596,9 @@ fn native_action_json(calls: &[NativeCallAccum], tools: &[NativeTool]) -> Option
     }
     if let Some(action) = &tool.internal_action {
         let mut object = arguments.as_object()?.clone();
+        if action == "memory" {
+            normalize_native_memory_ids(&mut object);
+        }
         object.insert("action".into(), json!(action));
         return serde_json::to_string(&Value::Object(object)).ok();
     }
@@ -1030,6 +1178,32 @@ mod main_tests {
     }
 
     #[test]
+    fn openai_native_tools_are_required_and_cloudflare_thinking_maps_to_template_kwargs() {
+        let ctx = r#"{"externalTools":[{"name":"latex.create_pdf","input_schema":{"type":"object","properties":{"source":{"type":"string"}}}}]}"#;
+        let mut turn: Turn = serde_json::from_value(json!({
+            "provider": {"api":"openai","cloud":"cloudflare","port":0,"token":"secret","account_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+            "model": "@cf/google/gemma-4-26b-a4b-it",
+            "mode": "tutorroute",
+            "context": ctx,
+            "messages": [{"role":"user","content":"q"}],
+            "native_tools": true,
+            "think": false
+        }))
+        .expect("turn");
+        let body = request(&turn);
+        assert!(body.get("tools").is_some());
+        assert_eq!(body["tool_choice"], "required");
+        assert_eq!(body["parallel_tool_calls"], false);
+        assert_eq!(body["chat_template_kwargs"]["enable_thinking"], false);
+        assert!(body.get("reasoning_effort").is_none());
+
+        turn.think = json!("low");
+        let body = request(&turn);
+        assert_eq!(body["reasoning_effort"], "low");
+        assert_eq!(body["chat_template_kwargs"]["enable_thinking"], true);
+    }
+
+    #[test]
     fn native_prompt_replaces_raw_json_tool_instructions() {
         let ctx = r#"{"externalTools":[{"name":"latex.create_pdf"}]}"#;
         let mut turn = step_turn(ctx, false);
@@ -1037,6 +1211,41 @@ mod main_tests {
         let prompt = tutor_step_prompt(&turn);
         assert!(prompt.contains("ALWAYS invoke exactly one function"));
         assert!(!prompt.contains("raw name="));
+    }
+
+    #[test]
+    fn native_ready_schema_is_scoped_to_available_context() {
+        let mut turn = step_turn("{}", false);
+        turn.native_tools = true;
+        let tools = native_tool_definitions(&turn);
+        let ready = tools
+            .iter()
+            .find(|tool| tool.wire_name == "grove_ready")
+            .expect("ready tool");
+        let props = ready.schema["properties"].as_object().unwrap();
+        assert!(props.contains_key("reason"));
+        assert!(props.contains_key("unavailable"));
+        assert!(!props.contains_key("observation"));
+        assert!(!props.contains_key("images"));
+        assert!(!props.contains_key("pages"));
+        assert!(!props.contains_key("rule"));
+
+        let mut turn = step_turn(
+            r#"{"course":true,"shelf":[{"id":"sh1"}],"missingRule":"quadratic convention"}"#,
+            false,
+        );
+        turn.native_tools = true;
+        let tools = native_tool_definitions(&turn);
+        let ready = tools
+            .iter()
+            .find(|tool| tool.wire_name == "grove_ready")
+            .expect("ready tool");
+        let props = ready.schema["properties"].as_object().unwrap();
+        assert!(props.contains_key("keep"));
+        assert!(props.contains_key("observation"));
+        assert!(props.contains_key("pages"));
+        assert!(props.contains_key("rule"));
+        assert!(props.contains_key("assume"));
     }
 
     #[test]
@@ -1059,6 +1268,25 @@ mod main_tests {
         assert_eq!(parsed["action"], "call");
         assert_eq!(parsed["tool"], "latex.create_pdf");
         assert_eq!(parsed["arguments"]["source"], r"\document");
+    }
+
+    #[test]
+    fn native_memory_temporary_ids_are_canonicalized() {
+        let ctx = r#"{"course":true,"canStage":true}"#;
+        let mut turn = step_turn(ctx, false);
+        turn.native_tools = true;
+        let tools = native_tool_definitions(&turn);
+        let mut calls = vec![];
+        collect_native_call_chunks(
+            &json!({"tool_calls":[{"index":0,"function":{"name":"grove_memory","arguments":r#"{"changes":[{"op":"create","id":"prefs","parent":"root","kind":"folder","title":"Preferences"},{"op":"create","id":"style","parent":"prefs","kind":"note","title":"Style","text":" concise "}]}"#}}]}),
+            &mut calls,
+        );
+        let action = native_action_json(&calls, &tools).expect("converted memory action");
+        let parsed: Value = serde_json::from_str(&action).unwrap();
+        assert_eq!(parsed["action"], "memory");
+        assert_eq!(parsed["changes"][0]["id"], "new1");
+        assert_eq!(parsed["changes"][1]["id"], "new2");
+        assert_eq!(parsed["changes"][1]["parent"], "new1");
     }
 
     #[test]

@@ -464,7 +464,8 @@ class PdfPipelineTest(unittest.TestCase):
         self.assertEqual(calls, [("latex.create_pdf", {"source": "hello", "title": "Hello"})], (calls, activity, outcome, written))
         first = next(body for body in written if body.get("stream"))
         self.assertIn("tools", first)
-        self.assertNotIn("tool_choice", first)
+        self.assertEqual(first["tool_choice"], "required")
+        self.assertEqual(first["parallel_tool_calls"], False)
         names = [entry["function"]["name"] for entry in first["tools"]]
         self.assertIn("grove_ready", names)
         self.assertIn("latex_create_pdf", names)

@@ -211,6 +211,23 @@ fn cloud_efforts(cloud: Cloud, id: &str) -> Vec<Value> {
             vec![]
         };
     }
+    if cloud == Cloud::Cloudflare && id == CF_MODELS[0] {
+        // Workers AI Gemma 4 enables reasoning by default. Booleans map to
+        // chat_template_kwargs.enable_thinking; named values map to
+        // reasoning_effort.
+        return vec![
+            json!(false),
+            json!(true),
+            json!("low"),
+            json!("medium"),
+            json!("high"),
+        ];
+    }
+    if cloud == Cloud::Openrouter && id.to_ascii_lowercase().contains("gemma-4-26b") {
+        // OpenRouter catalogues Gemma 4 with configurable reasoning and accepts
+        // reasoning_effort: none/low/medium/high.
+        return vec![json!("none"), json!("low"), json!("medium"), json!("high")];
+    }
     if cloud != Cloud::Gemini {
         return vec![];
     }
@@ -593,6 +610,10 @@ pub(crate) mod tests {
             vec![json!("none"), json!("low"), json!("medium"), json!("high")]
         );
         assert!(cloud_efforts(Cloud::Openrouter, "vendor/model:free").is_empty());
+        assert_eq!(
+            cloud_efforts(Cloud::Openrouter, "google/gemma-4-26b-a4b-it"),
+            vec![json!("none"), json!("low"), json!("medium"), json!("high")]
+        );
         assert!(cloud_efforts(Cloud::Gemini, "gemini-unknown").is_empty());
     }
 
@@ -680,15 +701,37 @@ pub(crate) mod tests {
         assert_eq!(models[0].vision, Some(true));
         assert_eq!(models[1].vision, Some(false));
         assert_eq!(models[2].vision, Some(false));
-        assert!(models.iter().all(|m| m.options.is_empty()));
+        assert_eq!(
+            models[0].options,
+            vec![
+                json!(false),
+                json!(true),
+                json!("low"),
+                json!("medium"),
+                json!("high")
+            ]
+        );
+        assert!(models[1..].iter().all(|m| m.options.is_empty()));
         let empty = json!({"result":[{"name":"@cf/meta/paid-only"}]});
         assert!(cf.parse_models(&empty, "result", "name").is_err());
 
         let details = cf.details("@cf/google/gemma-4-26b-a4b-it").unwrap();
         assert_eq!(details.vision, Some(true));
-        assert!(details.options.is_empty());
+        assert_eq!(
+            details.options,
+            vec![
+                json!(false),
+                json!(true),
+                json!("low"),
+                json!("medium"),
+                json!("high")
+            ]
+        );
         details.validate(&json!(null), false).unwrap();
         details.validate(&json!(null), true).unwrap();
+        details.validate(&json!(false), false).unwrap();
+        details.validate(&json!("low"), false).unwrap();
+        assert!(details.validate(&json!("none"), false).is_err());
         let other = cf.details("@cf/zai-org/glm-4.7-flash").unwrap();
         assert_eq!(other.vision, Some(false));
         assert!(other.validate(&json!(null), true).is_err());
