@@ -109,7 +109,7 @@ fn native_tool_definitions(turn: &Turn) -> Vec<NativeTool> {
     let mut out = vec![NativeTool {
         wire_name: "grove_ready".into(),
         original_name: "grove_ready".into(),
-        description: "Finish lookup when enough evidence exists or nothing available would help. Use keep for exact opened IDs that remain relevant; use unavailable for a missing requested capability; images chooses fetched image ids or []. Optional course fields include missing, observation, question, lesson and step.".into(),
+        description: "Finish lookup when enough evidence exists or nothing available would help. Use keep for exact opened IDs that remain relevant; use unavailable for a missing requested capability; images chooses fetched image ids or []. Optional course fields include missing, observation, question, lesson and step. When the learner supplies a missing course rule, rule carries its exact verbatim text; suggestRule offers an explicit typed convention when no rule was missing; never use both. assume is true only for a learner-chosen best guess.".into(),
         schema: json!({
             "type":"object",
             "properties":{
@@ -121,7 +121,10 @@ fn native_tool_definitions(turn: &Turn) -> Vec<NativeTool> {
                 "observation":{"type":"string"},
                 "question":{"type":"string"},
                 "lesson":{"type":"array","items":{"type":"string"}},
-                "step":{"type":"integer"}
+                "step":{"type":"integer"},
+                "rule":{"type":"string"},
+                "suggestRule":{"type":"string"},
+                "assume":{"type":"boolean"}
             },
             "required":["reason"]
         }),
