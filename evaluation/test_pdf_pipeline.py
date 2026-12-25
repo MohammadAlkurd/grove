@@ -132,6 +132,28 @@ class PdfPipelineTest(unittest.TestCase):
             bridge.close()
 
 
+
+    def test_pending_capture_does_not_block_shelf_answer_context(self):
+        from desktop.grove import ChatBridge
+        from desktop.memory import PinnedMemory
+        bridge = ChatBridge(memory=PinnedMemory(self.root / "memory.db"))
+        try:
+            class Capture:
+                def state(self):
+                    return {"status": "requested"}
+            bridge._captures[0] = Capture()
+            turn = {"provider": {"api": "ollama", "port": 11435}, "model": "demo",
+                    "context": "{}", "messages": [{"role": "user", "content": "summarise chapter 4"}]}
+            bridge._course_turn = turn
+            bridge._course_index = 0
+            bridge._loop_course = False
+            session = {"records": {}, "stepNotes": ["[Page 5]\nChapter 4 flood"]}
+            bridge._course_routed(turn, session, "")
+            context = json.loads(turn["context"])
+            self.assertEqual(context["session"]["ruleCapture"], "requested")
+        finally:
+            bridge.close()
+
     def test_scanned_pdf_without_vision_asks_for_pages_instead_of_claiming_coverage(self):
         from desktop.grove import ChatBridge
         from desktop.memory import PinnedMemory
