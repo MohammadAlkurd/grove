@@ -2950,7 +2950,7 @@ class CourseMemory(QObject):
             if self._routes.get(index) is not state:
                 return
             pipe_doc = pipe_candidate()
-            if pipe_doc is not None and start_document_pipeline(pipe_doc):
+            if state.get("injected_call") is None and pipe_doc is not None and start_document_pipeline(pipe_doc):
                 return
             if course:
                 # deterministic named-course lookup first — but ONLY when the model
