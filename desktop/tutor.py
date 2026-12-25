@@ -1923,6 +1923,10 @@ class CourseMemory(QObject):
                 if names:
                     tools_suffix = ("\n\n[Grove: tools connected right now: " + names +
                                     ". Earlier replies about missing tools may be out of date.]")
+            if state["files"]:
+                names = ", ".join(str(info.get("name", ""))[:60] for info in state["files"][:4])
+                tools_suffix += ("\n\n[Grove: files already created this turn: " + names[:300] +
+                                 ". Do not create them again; choose ready only when every requested output exists.]")
             if tools_suffix:
                 latest = dict(wire_messages[-1])
                 latest["content"] = str(latest.get("content", "")) + tools_suffix

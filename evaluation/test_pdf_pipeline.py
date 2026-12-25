@@ -603,15 +603,17 @@ class PdfPipelineTest(unittest.TestCase):
         while time.time() < deadline and "session" not in outcome and "error" not in outcome:
             QTest.qWait(30)
         self.assertIn("session", outcome, (outcome, activity))
-        return calls, activity, outcome
+        return calls, activity, outcome, written
 
     def test_file_creating_tool_is_not_reexecuted_in_same_turn(self):
-        calls, activity, _ = self._run_fileguard("Create a PDF", "memory-fileguard.db")
+        calls, activity, _, written = self._run_fileguard("Create a PDF", "memory-fileguard.db")
         self.assertEqual(len(calls), 1, (calls, activity))
         self.assertTrue(any("file already exists" in str(item.get("summary")) for item in activity), activity)
+        streamed = [body for body in written if body.get("stream")]
+        self.assertIn("files already created this turn", streamed[1]["messages"][-1]["content"])
 
     def test_plural_file_request_can_create_two_documents(self):
-        calls, activity, _ = self._run_fileguard(
+        calls, activity, _, _ = self._run_fileguard(
             "Create two PDFs: one saying hello and one saying goodbye", "memory-fileguard-plural.db")
         self.assertEqual(len(calls), 2, (calls, activity))
         self.assertFalse(any("file already exists" in str(item.get("summary")) for item in activity), activity)
