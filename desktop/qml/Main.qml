@@ -292,7 +292,7 @@ ApplicationWindow {
                 }
                 Btn {
                     objectName: "shelfToggle"
-                    visible: !app.memoryActive && app.live && !!localChat.courseMemory && conversation.courseEnabled()
+                    visible: !app.memoryActive && app.live && !!localChat.courseMemory
                     symbol: "book-open"; ink: app.shelfOpen ? app.green : app.muted; iconSize: 18
                     tip: "Course material for this chat"
                     onClicked: app.shelfOpen = !app.shelfOpen

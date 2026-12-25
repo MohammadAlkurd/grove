@@ -330,6 +330,14 @@ class StagedTest(unittest.TestCase):
         self.assertEqual(len(organizer.state["proposal"]), 3)
         self.assertEqual(memory.history(), [])
 
+    def test_plain_prose_is_never_a_memory_write_success(self):
+        organizer, memory, written = self.drive(["Note added to memory."])
+        self.assertEqual(memory.history(), [])
+        self.assertEqual(organizer.state["proposal"], [])
+        self.assertGreaterEqual(len(written), 2, "prose should be corrected back into the action protocol")
+        assistant_text = "\n".join(m["text"] for m in organizer.state["messages"] if m["role"] == "assistant")
+        self.assertNotIn("Note added to memory.", assistant_text)
+
     def test_plan_tool_unavailable_during_execution(self):
         # execution-phase plan changes must go through the explicit replan
         # action: the plan tool itself is not even registered for that role

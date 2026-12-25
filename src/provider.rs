@@ -52,6 +52,7 @@ pub struct Model {
     id: String,
     pub options: Vec<Value>,
     pub vision: Option<bool>,
+    pub tools: Option<bool>,
     pub unavailable: String,
 }
 
@@ -60,6 +61,22 @@ fn agent(seconds: u64) -> ureq::Agent {
         .timeout_global(Some(Duration::from_secs(seconds)))
         .proxy(None)
         .max_redirects(0)
+        .build()
+        .into()
+}
+
+fn stream_agent() -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .proxy(None)
+        .max_redirects(0)
+        .timeout_connect(Some(Duration::from_secs(10)))
+        .timeout_send_request(Some(Duration::from_secs(30)))
+        .timeout_send_body(Some(Duration::from_secs(30)))
+        // Streaming generation can legitimately take minutes on a CPU-local
+        // model. Bound transport stalls, not total answer length: every chunk
+        // restarts this read timeout. There is deliberately no separate header
+        // deadline; some local servers send no bytes until prefill finishes.
+        .timeout_per_read(Some(Duration::from_secs(300)))
         .build()
         .into()
 }
@@ -88,8 +105,17 @@ fn cloud_model_id(cloud: Cloud, id: &str) -> Option<String> {
                 || lower.starts_with("o3")
                 || lower.starts_with("o4");
             let blocked = [
-                "realtime", "audio", "image", "tts", "embedding", "whisper",
-                "moderation", "dall-e", "transcribe", "instruct", "search",
+                "realtime",
+                "audio",
+                "image",
+                "tts",
+                "embedding",
+                "whisper",
+                "moderation",
+                "dall-e",
+                "transcribe",
+                "instruct",
+                "search",
             ]
             .iter()
             .any(|word| lower.contains(word));
@@ -135,15 +161,23 @@ fn cloud_vision(cloud: Cloud, id: &str) -> Option<bool> {
                 Some(false)
             } else {
                 // current API ids carry the family after the prefix, e.g. claude-opus-4-1
-                lower
-                    .strip_prefix("claude-")
-                    .and_then(|rest| {
-                        rest.chars()
-                            .find(|c| c.is_ascii_digit())
-                            .map(|digit| digit.to_digit(10).unwrap_or(0) >= 3)
-                    })
+                lower.strip_prefix("claude-").and_then(|rest| {
+                    rest.chars()
+                        .find(|c| c.is_ascii_digit())
+                        .map(|digit| digit.to_digit(10).unwrap_or(0) >= 3)
+                })
             }
         }
+        _ => None,
+    }
+}
+
+fn cloud_tools(cloud: Cloud, id: &str) -> Option<bool> {
+    let lower = id.to_ascii_lowercase();
+    match cloud {
+        // Measured/catalogued function-calling support for the Gemma 4 tutor model.
+        Cloud::Cloudflare => Some(id == CF_MODELS[0]),
+        Cloud::Openrouter if lower.contains("gemma-4-26b") => Some(true),
         _ => None,
     }
 }
@@ -155,7 +189,8 @@ fn cloud_efforts(cloud: Cloud, id: &str) -> Vec<Value> {
     // subset across o-series and gpt-5/6 families; fancier values
     // (minimal/xhigh/max) differ per model and are deliberately not offered.
     if cloud == Cloud::Openai {
-        let reasoning = id.starts_with('o') && id.chars().nth(1).is_some_and(|c| c.is_ascii_digit())
+        let reasoning = id.starts_with('o')
+            && id.chars().nth(1).is_some_and(|c| c.is_ascii_digit())
             || id.starts_with("gpt-5")
             || id.starts_with("gpt-6");
         return if reasoning {
@@ -168,7 +203,8 @@ fn cloud_efforts(cloud: Cloud, id: &str) -> Vec<Value> {
     // 5.x — Haiku 4.5 notably lacks it. Offered conservatively; an unsupported
     // model surfaces the API's own 400 rather than a silent no-op.
     if cloud == Cloud::Anthropic {
-        let supported = id.starts_with("claude") && !id.contains("haiku-4-5") && !id.contains("haiku-3");
+        let supported =
+            id.starts_with("claude") && !id.contains("haiku-4-5") && !id.contains("haiku-3");
         return if supported {
             vec![json!("low"), json!("medium"), json!("high")]
         } else {
@@ -243,7 +279,7 @@ impl Provider {
         if self.cloud == Some(Cloud::Anthropic) {
             request
                 .header("x-api-key", self.token.trim())
-                .header("anthropic-version", "2026-10-21")
+                .header("anthropic-version", "2023-06-01")
         } else {
             request.header("Authorization", format!("Bearer {}", self.token.trim()))
         }
@@ -318,6 +354,22 @@ impl Provider {
         Ok(models)
     }
 
+    /// Capability-rich lookup for the model picker. Runtime `details` stays
+    /// cheap/static for cloud providers because the worker calls it before
+    /// every generation; OpenRouter's per-model tool support only exists in
+    /// the catalog, so selection-time lookup must consult that catalog.
+    pub fn lookup_details(&self, id: &str) -> Result<Model> {
+        if self.cloud == Some(Cloud::Openrouter) {
+            self.cloud_base()?;
+            return self
+                .models()?
+                .into_iter()
+                .find(|model| model.id == id)
+                .ok_or("Selected model is no longer listed".into());
+        }
+        self.details(id)
+    }
+
     pub fn details(&self, id: &str) -> Result<Model> {
         if let Some(cloud) = self.cloud {
             self.cloud_base()?;
@@ -325,6 +377,7 @@ impl Provider {
             let options = cloud_efforts(cloud, &id);
             let vision = cloud_vision(cloud, &id);
             return Ok(Model {
+                tools: cloud_tools(cloud, &id),
                 id,
                 options,
                 vision,
@@ -427,10 +480,25 @@ impl Provider {
         } else {
             caps.map(|c| c.contains(&json!("vision")))
         };
+        let tools = if let Some(cloud) = self.cloud {
+            let catalogued = (cloud == Cloud::Openrouter)
+                .then(|| {
+                    data["supported_parameters"]
+                        .as_array()
+                        .map(|params| params.iter().any(|param| param == "tools"))
+                })
+                .flatten();
+            cloud_tools(cloud, id).or(catalogued)
+        } else if self.api == Api::Ollama {
+            caps.map(|c| c.contains(&json!("tools")))
+        } else {
+            None
+        };
         Model {
             id: id.into(),
             options,
             vision,
+            tools,
             unavailable: unavailable.into(),
         }
     }
@@ -442,7 +510,7 @@ impl Provider {
             Api::Anthropic => "/v1/messages",
         };
         let cloud = self.is_cloud();
-        let mut request = agent(240).post(self.url(path)?);
+        let mut request = stream_agent().post(self.url(path)?);
         if cloud {
             request = self.authenticate(request);
         }
@@ -658,12 +726,16 @@ pub(crate) mod tests {
             "https://api.anthropic.com/v1/models"
         );
         // anthropic cloud must use the anthropic api shape, openai cloud the openai one
-        assert!(provider(json!({"api":"openai","cloud":"anthropic","port":0,"token":"x"}))
-            .url("/v1/messages")
-            .is_err());
-        assert!(provider(json!({"api":"anthropic","cloud":"openai","port":0,"token":"x"}))
-            .url("/v1/models")
-            .is_err());
+        assert!(
+            provider(json!({"api":"openai","cloud":"anthropic","port":0,"token":"x"}))
+                .url("/v1/messages")
+                .is_err()
+        );
+        assert!(
+            provider(json!({"api":"anthropic","cloud":"openai","port":0,"token":"x"}))
+                .url("/v1/models")
+                .is_err()
+        );
         match saved_openai {
             Some(value) => std::env::set_var("GROVE_TEST_OPENAI_BASE", value),
             None => std::env::remove_var("GROVE_TEST_OPENAI_BASE"),
@@ -676,7 +748,14 @@ pub(crate) mod tests {
 
     #[test]
     fn openai_catalog_filters_chat_capable_ids() {
-        for good in ["gpt-4o", "gpt-4o-mini", "gpt-4.1", "o4-mini", "chatgpt-4o-latest", "o3"] {
+        for good in [
+            "gpt-4o",
+            "gpt-4o-mini",
+            "gpt-4.1",
+            "o4-mini",
+            "chatgpt-4o-latest",
+            "o3",
+        ] {
             assert_eq!(cloud_model_id(Cloud::Openai, good).unwrap(), good);
         }
         for bad in [
@@ -709,14 +788,18 @@ pub(crate) mod tests {
         assert_eq!(cloud_vision(Cloud::Openai, "o4-mini"), Some(true));
         assert_eq!(cloud_vision(Cloud::Openai, "o3"), Some(false));
         assert_eq!(cloud_vision(Cloud::Openai, "gpt-5.2-nova"), None);
-        assert_eq!(cloud_vision(Cloud::Anthropic, "claude-opus-4-1"), Some(true));
+        assert_eq!(
+            cloud_vision(Cloud::Anthropic, "claude-opus-4-1"),
+            Some(true)
+        );
         assert_eq!(cloud_vision(Cloud::Anthropic, "claude-3-haiku"), Some(true));
         assert_eq!(cloud_vision(Cloud::Anthropic, "claude-2.1"), Some(false));
     }
 
-#[test]
+    #[test]
     fn anthropic_catalog_lists_claude_models() {
-        let anthropic = provider(json!({"api":"anthropic","cloud":"anthropic","port":0,"token":"x"}));
+        let anthropic =
+            provider(json!({"api":"anthropic","cloud":"anthropic","port":0,"token":"x"}));
         let sample = json!({"data":[
             {"id":"claude-opus-4-1"},
             {"id":"gpt-4o"},

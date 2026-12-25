@@ -338,25 +338,6 @@ FocusScope {
         }
     }
     function pickFiles() { shelfPicker.open() }
-    function courseOn() {
-        if (!app.live || typeof localChat === "undefined" || !localChat.courseMemory) return false
-        return !!localChat.courseEnabledFor(app.current, app.modelSettings.provider, app.modelSettings.model)
-    }
-    function enableCourse() {
-        if (typeof localChat === "undefined") return
-        localChat.setCourseEnabled(app.current, true, app.modelSettings.provider, app.modelSettings.model)
-        courseProbe.start()
-    }
-    // enabled state is not a property binding — probe lightly after toggles
-    property bool courseOnNow: false
-    function refreshCourseOn() { courseOnNow = courseOn() }
-    Timer {
-        id: courseProbe
-        interval: 300; repeat: false
-        onTriggered: shelf.refreshCourseOn()
-    }
-    Component.onCompleted: refreshCourseOn()
-
     // 'From library' inline list: library PDFs/text files, one click adds
     property bool libraryOpen: false
     property var libraryChoices: []
@@ -556,34 +537,6 @@ FocusScope {
                     }
                 }
 
-                // course-memory notice: the model can only read shelf material when it is on
-                Rectangle {
-                    visible: !shelf.courseOnNow
-                    Layout.fillWidth: true
-                    height: noticeRow.height + 16
-                    radius: 10
-                    color: app.inset
-                    border.color: app.line
-                    Row {
-                        id: noticeRow
-                        anchors { centerIn: parent; left: parent.left; leftMargin: 10 }
-                        width: parent.width - 20
-                        spacing: 8
-                        Txt {
-                            objectName: "shelfCourseNotice"
-                            text: "Turn on Course memory so Grove can read these."
-                            size: 12; color: app.muted; width: parent.width - 100
-                            wrapMode: Text.Wrap; anchors.verticalCenter: parent.verticalCenter
-                        }
-                        Btn {
-                            objectName: "shelfCourseEnable"
-                            text: "Turn on"; size: 12; height: 28; ink: app.green
-                            anchors.verticalCenter: parent.verticalCenter
-                            onClicked: shelf.enableCourse()
-                        }
-                    }
-                }
-
                 // inline 'From library' chooser: one click adds
                 Rectangle {
                     visible: shelf.libraryOpen
@@ -769,13 +722,6 @@ FocusScope {
                                             onClicked: shelf.removeItem(shelfRow.modelData.id)
                                         }
                                     }
-                                }
-                                // the subtle capability tag: only while course memory can actually read
-                                Txt {
-                                    visible: shelf.courseOnNow
-                                    anchors { right: parent.right; top: parent.top; rightMargin: 8; topMargin: 4 }
-                                    text: "Model can read this"
-                                    size: 9; color: app.green
                                 }
                                 MouseArea {
                                     anchors.fill: parent

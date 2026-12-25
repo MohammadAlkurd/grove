@@ -372,12 +372,13 @@ Item {
             files: snapshot.items,
             chatIndex: app.current,
             mcp: pane.mcpOn,
-            vision: app.modelSettings.vision
+            vision: app.modelSettings.vision,
+            nativeTools: app.modelSettings.nativeTools
         }
-        if (pane.courseEnabled()) {
-            const shelfExtra = ((app.chat && app.chat.extra) || {}).shelf || []
-            if (shelfExtra.length) turn.shelf = shelfExtra
-        }
+        // Shelf documents are user-attached chat material, not memory: send
+        // them even when Course memory is off so deterministic reading works.
+        const shelfExtra = ((app.chat && app.chat.extra) || {}).shelf || []
+        if (shelfExtra.length) turn.shelf = shelfExtra
         const updates = {messages, retryTurn: null, draft: "", attachments: [], title: app.chat.title === "New chat" ? (input || files.items[0].name).slice(0,42) : app.chat.title}
         if (pictures.length) updates.activeImages = {index: messages.length, key: modelKey}
         messages.push({mine: true, body: question, caption, pictures})
@@ -1397,7 +1398,7 @@ Item {
                     tip: (composeColumn.width < 720 ? "Tools, " + (pane.mcpOn ? "on" : "off") + ". " : "")
                          + "Online search, PDFs and other connected tools"
                     onClicked: {
-                        if (!localChat.mcpAvailable()) { app.dialog = "tools"; return }
+                        if (!localChat.mcpAvailable() && !app.modelSettings.toolSupport) { app.dialog = "tools"; return }
                         mcpMenu.open()
                     }
                     Popup {
@@ -1413,6 +1414,18 @@ Item {
                                 onClicked: {
                                     pane.mcpOn = !pane.mcpOn
                                     localChat.setMcpEnabled(pane.mcpOn)
+                                    mcpMenu.close()
+                                }
+                            }
+                            Btn {
+                                objectName: "mcpNativeTools"
+                                width: 230; start: true
+                                visible: app.modelSettings.toolSupport
+                                text: "Native tool calls"
+                                trailing: app.modelSettings.nativeTools ? "check" : ""
+                                tip: "Use the provider's tool-calling interface instead of textual JSON calls"
+                                onClicked: {
+                                    app.modelSettings.setNativeTools(!app.modelSettings.nativeTools)
                                     mcpMenu.close()
                                 }
                             }

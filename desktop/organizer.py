@@ -778,7 +778,10 @@ class Organizer(QObject):
             except (ValueError, RecursionError):
                 return malformed("Invalid JSON.")
         if not isinstance(parsed, dict):
-            if self._staged_mode and self._tasks and not plan_finished(self._tasks):
+            if self._staged_mode:
+                # Staged memory editing is an action protocol from the first
+                # planning call onward. Accepting prose here lets a small model
+                # claim "note added" without any operation or approval.
                 return self._staged_soft_fail(
                     provider, model, "Plain text is not an action. Return one JSON object for the current step.")
             # plain conversational prose is fine as a chat-only reply

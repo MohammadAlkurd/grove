@@ -16,6 +16,7 @@ QtObject {
         property string memory: ""
         property bool shared: true
         property string efforts: "{}"
+        property string nativeCalls: "{}"
     }
     readonly property var cloudProviders: [
         {name: "Gemini", api: "openai", cloud: "gemini", port: 0},
@@ -43,15 +44,23 @@ QtObject {
     readonly property string checkKey: JSON.stringify([key, effort])
     property var options: []
     property string vision: "unknown"
+    property bool toolSupport: false
     readonly property bool namedEffort: options.some(option => typeof option === "string")
     readonly property var effort: {
         if (overrideSelection) return overrideSelection.think
         const saved = JSON.parse(prefs.efforts)[key]
         if (options.includes(saved)) return saved
+        if (options.includes(true)) return true
         return options.includes(false) ? false : null
     }
+    readonly property bool nativeTools: {
+        if (!toolSupport) return false
+        if (overrideSelection && typeof overrideSelection.nativeTools === "boolean") return overrideSelection.nativeTools
+        const saved = JSON.parse(prefs.nativeCalls)[key]
+        return typeof saved === "boolean" ? saved : true
+    }
     function label(value) {
-        if (value === null) return "Default"
+        if (value == null) return "Default"
         if (typeof value === "boolean") return value ? "On" : "Off"
         if (value === "xhigh") return "Extra high"
         return value.charAt(0).toUpperCase() + value.slice(1)
@@ -60,6 +69,11 @@ QtObject {
         const saved = JSON.parse(prefs.efforts)
         saved[key] = value
         prefs.efforts = JSON.stringify(saved)
+    }
+    function setNativeTools(value) {
+        const saved = JSON.parse(prefs.nativeCalls)
+        saved[key] = !!value
+        prefs.nativeCalls = JSON.stringify(saved)
     }
     function select(index, modelId, forMemory) {
         const selection = JSON.stringify({index: index, model: modelId})
@@ -115,6 +129,7 @@ QtObject {
             store.options = store.ready ? entries[0].options : []
             store.vision = store.ready && entries[0].vision === true ? "yes"
                 : entries.length && entries[0].vision === false ? "no" : "unknown"
+            store.toolSupport = store.ready && entries[0].tools === true
         }
         function onCheckUpdate(text, done) {
             store.checkReport = text

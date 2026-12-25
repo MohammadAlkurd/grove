@@ -2252,12 +2252,22 @@ class ChatBridge(QObject):
                 self._course.changed.emit()
         # ONE step loop per turn: the model picks a tool, sees the result and
         # picks again — course records, textbook pages, external MCP calls and
-        # small memory changes are all actions inside the same loop. It runs
-        # when course memory is consented or MCP is on and configured; with
-        # neither, the turn goes straight to the answer.
+        # small memory changes are all actions inside the same loop. Shelf
+        # documents are user-attached chat material, not memory: they engage
+        # the document pipeline even when Course memory is off.
         mcp_on = bool(turn.pop("mcp", False)) and mcp_configured()
         course_on = course_index >= 0
-        if (self._course and (course_on or mcp_on)
+        shelf = []
+        for entry in (turn.pop("shelf", None) or []):
+            if isinstance(entry, dict) and entry.get("kind") == "image":
+                continue  # visual material: the model already saw the picture itself
+            if isinstance(entry, dict) and entry.get("path") and entry.get("id"):
+                shelf.append({"id": str(entry["id"]), "path": str(entry["path"]),
+                              "title": str(entry.get("title") or "")[:120],
+                              "count": int(entry.get("count") or 0),
+                              "kind": "text" if entry.get("kind") == "text" else "pdf",
+                              "outline": entry.get("outline") or []})
+        if (self._course and (course_on or mcp_on or shelf)
                 and turn.get("mode") in ("normal", "teach", "guide") and self.memory):
             question = ""
             for message in reversed(turn["messages"]):
@@ -2269,16 +2279,6 @@ class ChatBridge(QObject):
                 if message.get("role") in ("user", "assistant") and message.get("content"):
                     recent.append({"role": message["role"],
                                    "content": str(message["content"])[:1200]})
-            shelf = []
-            for entry in (turn.pop("shelf", None) or []):
-                if isinstance(entry, dict) and entry.get("kind") == "image":
-                    continue  # visual material: the model already saw the picture itself
-                if isinstance(entry, dict) and entry.get("path") and entry.get("id"):
-                    shelf.append({"id": str(entry["id"]), "path": str(entry["path"]),
-                                  "title": str(entry.get("title") or "")[:120],
-                                  "count": int(entry.get("count") or 0),
-                                  "kind": "text" if entry.get("kind") == "text" else "pdf",
-                                  "outline": entry.get("outline") or []})
             turn.pop("viewing", None)
 
             def run_route(injected_call=None):
@@ -2304,8 +2304,9 @@ class ChatBridge(QObject):
                                    invocations=self._turn_invocations,
                                    vision=str(turn.get("vision") or "unknown"),
                                    mode=turn.get("mode") or "normal",
-                                   shelf=shelf if course_on else [],
+                                   shelf=shelf,
                                    injected_call=injected_call,
+                                   native_tools=bool(turn.get("nativeTools")),
                                    keep_thinking=True,  # always on: multi-step gathering needs the continuity
                                    interrupted_thinking=(getattr(self, "_interrupted", {}) or {}).pop(index, "")
                                    if injected_call is None else "")
@@ -2415,7 +2416,9 @@ class ChatBridge(QObject):
             capture.changed.connect(self.courseCaptureChanged)
             self._captures[index] = capture
             self.courseCaptureChanged.emit()
-        if session and not error and loop_course:
+        include_session = loop_course or bool(session and (
+            session.get("stepNotes") or session.get("bookPages") or session.get("bookImages")))
+        if session and not error and include_session:
             records = [
                 {"id": n["id"], "title": n["title"], "text": n.get("text", ""), "kind": n.get("kind", "")}
                 for n in (session.get("records") or {}).values()
@@ -2475,7 +2478,8 @@ class ChatBridge(QObject):
             capture = self._captures.get(index)
             if capture is not None:
                 status = capture.state().get("status", "requested")
-                chat.capture_status = status
+                if chat is not None:
+                    chat.capture_status = status
                 session_data["ruleCapture"] = status
             elif chat is not None and chat.capture_status:
                 session_data["ruleCapture"] = chat.capture_status

@@ -11,6 +11,7 @@ committed without explicit approval and a successful database write.
 import json
 import time
 import re
+from pathlib import Path
 
 from PySide6.QtCore import QObject, QProcess, QTimer, Signal
 
@@ -36,6 +37,42 @@ def _is_context_overflow(error):
 
 ROUTE_OPEN_ROUNDS = 4
 ROUTE_OPEN_PER_ROUND = 4
+
+# Mechanical document coverage: extraction and compression batch sizes are
+# deliberately conservative because the local runtime may only have an 8k
+# context. Visual batches are lower because several servers cap images/prompt.
+PIPELINE_TEXT_BATCH_PAGES = 8
+PIPELINE_VISUAL_BATCH_LOCAL = 4
+PIPELINE_VISUAL_BATCH_CLOUD = 6
+PIPELINE_FINAL_CHARS = 16000
+
+
+def _norm_file_part(text):
+    return re.sub(r"[^\w]+", "", (text or "").casefold())
+
+
+def _file_call_shape(tool, arguments):
+    """Output-oriented duplicate fingerprint: labels plus normalized text content."""
+    title_keys = {"title", "filename", "file_name", "name", "output", "path"}
+    titles = []
+    content = []
+    for key, value in (arguments or {}).items():
+        if not isinstance(value, str):
+            continue
+        if str(key).casefold() in title_keys:
+            titles.append(value)
+        else:
+            content.append(value)
+    return (tool, _norm_file_part(" ".join(titles)), _norm_file_part(" ".join(content)))
+
+
+def _same_file_call(previous, current):
+    if previous[0] != current[0]:
+        return False
+    if previous[1] and previous[1] == current[1]:
+        return True
+    return bool(previous[2] and previous[2] == current[2])
+
 
 from desktop.memory import SCOPE_NODES
 from desktop.qtutil import delete_later
@@ -659,6 +696,213 @@ class NativeCallStripper:
         return tail, self.stripped
 
 
+
+def scope_from_question(question):
+    """Explicit numeric page scope: 'first 10 pages' or 'pages 5-15'."""
+    qlow = question.lower()
+    match = re.search(r"first\s+(\d+)\s+(?:pages?|slides?)", qlow)
+    if match:
+        return (1, int(match.group(1)))
+    match = re.search(r"pages?\s+(\d+)\s*(?:-|–|to)\s*(\d+)", qlow)
+    if match:
+        return (int(match.group(1)), int(match.group(2)))
+    match = re.search(r"from\s+(\d+)\s*(?:-|–|to)\s*(\d+)\s+pages?\b(?!\s+(?:long|length)\b)", qlow)
+    if match:
+        return (int(match.group(1)), int(match.group(2)))
+    return None
+
+
+def coverage_intent(question):
+    """True for whole-document/page-range/chapter summarisation requests."""
+    qlow = question.lower()
+    verb = re.search(r"(summar|review|overview|walk.?through|cover\b|explain|teach|key (ideas|points|concepts)|main (ideas|points|concepts))", qlow)
+    if not verb:
+        return False
+    if scope_from_question(question):
+        return True
+    return bool(re.search(r"(chapter|section|document|book|slides?|pdf|pages?|whole|entire)", qlow))
+
+
+def _norm_words(text):
+    return re.sub(r"[^a-z0-9]+", " ", (text or "").lower()).strip()
+
+
+def named_scope_from_question(question):
+    """('chapter', '4') or ('section', 'deadlock avoidance') when named."""
+    qlow = question.lower()
+    match = re.search(r"\bchapter\s+(\d+)\b", qlow)
+    if match:
+        return ("chapter", match.group(1))
+    match = re.search(r"\b(?:chapter|section)\s+(?:called\s+|named\s+)?[\"']?([^.,;?!\"']+)", qlow)
+    if match:
+        kind = "chapter" if qlow[match.start():].startswith("chapter") else "section"
+        name = match.group(1).strip()
+        name = re.sub(r"\s+(?:of|in|from)\s+(?:the\s+)?(?:pdf|document|book|slides?)\b.*$", "", name).strip()
+        if name and not name.isdigit() and len(_norm_words(name)) >= 3:
+            return (kind, name[:100])
+    return None
+
+
+def extract_text_pages(path, start, end):
+    """Extract physical page text in one document open where possible."""
+    from desktop import books as bookmod
+    if bookmod._is_text_book(path):
+        return {n: bookmod.read_page(path, n, visual=False)["text"] for n in range(start, end + 1)}
+    document = bookmod._load(path)
+    try:
+        count = document.pageCount()
+        out = {}
+        for number in range(max(1, start), min(end, count) + 1):
+            out[number] = bookmod._clean(document.getAllText(number - 1).text())[:bookmod.MAX_TEXT]
+        return out
+    finally:
+        document.close()
+
+
+def _next_numeric_chapter(page_texts, start, target):
+    for page in sorted(p for p in page_texts if p > start):
+        head = page_texts[page][:700]
+        match = re.search(r"\bchapter\s+(\d+)\b", head, re.I)
+        if match and int(match.group(1)) > int(target):
+            return page - 1
+    return None
+
+
+def resolve_document_scope(doc, question):
+    """Resolve whole/range/named-section coverage to physical pages.
+
+    The resolver is deliberately conservative but coverage-preserving: if a
+    named chapter cannot be resolved from outline or text headings, it falls
+    back to the whole document rather than silently reading too little.
+    """
+    total = int(doc.get("count") or 0)
+    explicit = scope_from_question(question)
+    if explicit:
+        start = max(1, explicit[0])
+        end = min(total, max(explicit[0], explicit[1]))
+        return {"start": start, "end": end, "label": "pages {}-{}".format(start, end), "resolved": True}
+    if total < 1:
+        return None
+    named = named_scope_from_question(question)
+    if not named:
+        return {"start": 1, "end": total, "label": "the whole document", "resolved": True}
+
+    kind, target = named
+    outline = [o for o in (doc.get("outline") or []) if isinstance(o, dict)]
+    start = 0
+    if kind == "chapter" and target.isdigit():
+        wanted = re.compile(r"\bchapter\s+" + re.escape(target) + r"\b", re.I)
+        for entry in outline:
+            if wanted.search(str(entry.get("title", ""))):
+                start = int(entry.get("page") or 0)
+                break
+    else:
+        wanted_norm = _norm_words(target)
+        for entry in outline:
+            title_norm = _norm_words(str(entry.get("title", "")))
+            if wanted_norm and (wanted_norm in title_norm or title_norm in wanted_norm):
+                start = int(entry.get("page") or 0)
+                break
+    if start:
+        later = []
+        for entry in outline:
+            page = int(entry.get("page") or 0)
+            if page <= start:
+                continue
+            title = str(entry.get("title", ""))
+            if kind == "chapter" and target.isdigit():
+                boundary = re.search(r"\bchapter\s+\d+\b", title, re.I) or re.search(
+                    r"\b(appendix|references|bibliography|glossary|index)\b", title, re.I)
+                if not boundary:
+                    continue  # subsection bookmarks belong to the chapter being read
+            later.append(page)
+        end = min(later) - 1 if later else total
+        end = max(start, min(total, end))
+        return {"start": start, "end": end, "label": "{} {}".format(kind, target), "resolved": True}
+
+    try:
+        texts = extract_text_pages(doc["path"], 1, total)
+    except Exception:
+        texts = {}
+    start = 0
+    if kind == "chapter" and target.isdigit():
+        wanted = re.compile(r"\bchapter\s+" + re.escape(target) + r"\b", re.I)
+        for page in sorted(texts):
+            if wanted.search(texts[page][:1200]):
+                start = page
+                break
+        if start:
+            end = _next_numeric_chapter(texts, start, target) or total
+            return {"start": start, "end": min(total, end), "label": "chapter " + target, "resolved": True}
+    else:
+        wanted_norm = _norm_words(target)
+        for page in sorted(texts):
+            if wanted_norm and wanted_norm in _norm_words(texts[page][:1600]):
+                start = page
+                break
+        if start:
+            end = total
+            for page in sorted(p for p in texts if p > start):
+                head = texts[page][:700]
+                first = next((line.strip() for line in head.split("\n") if line.strip()), "")
+                if re.search(r"\b(chapter|section|part|unit)\b", first, re.I) and wanted_norm not in _norm_words(head):
+                    end = page - 1
+                    break
+                if page - start >= 11:  # unresolved sections are bounded to 12 pages
+                    end = page
+                    break
+            return {"start": start, "end": max(start, min(total, end)), "label": target, "resolved": True}
+
+    # Coverage-preserving fallback: expensive, but never falsely claims the
+    # named part was read when navigation metadata is absent or unreliable.
+    return {"start": 1, "end": total, "label": "the whole document (section not found in outline)", "resolved": False}
+
+
+def _transcription_cache_file(doc_path):
+    import hashlib
+    cache_dir = Path.home() / ".local" / "share" / "grove" / "transcriptions"
+    try:
+        cache_dir.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return None
+    key = hashlib.sha256(str(doc_path).encode("utf-8")).hexdigest()[:16]
+    return cache_dir / (key + ".json")
+
+
+def load_transcriptions(doc_path):
+    path = _transcription_cache_file(doc_path)
+    if path is None:
+        return {}, None
+    try:
+        stat = Path(doc_path).stat()
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if data.get("mtime_ns") == stat.st_mtime_ns and data.get("size") == stat.st_size:
+            return dict(data.get("pages") or {}), (stat.st_mtime_ns, stat.st_size)
+    except Exception:
+        pass
+    try:
+        stat = Path(doc_path).stat()
+        return {}, (stat.st_mtime_ns, stat.st_size)
+    except OSError:
+        return {}, None
+
+
+def save_transcriptions(doc_path, key, pages):
+    path = _transcription_cache_file(doc_path)
+    if path is None or key is None or not pages:
+        return
+    try:
+        existing = {}
+        if path.exists():
+            old = json.loads(path.read_text(encoding="utf-8"))
+            if old.get("mtime_ns") == key[0] and old.get("size") == key[1]:
+                existing = dict(old.get("pages") or {})
+        existing.update(pages)
+        payload = {"path": str(doc_path), "mtime_ns": key[0], "size": key[1], "pages": existing}
+        path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    except Exception:
+        pass
+
 def shelf_catalog(items, viewing=None):
     """Model-facing shelf catalog: every item always listed (never dropped),
     outline capped per item — full caps when few items, one-line summaries
@@ -1228,7 +1472,8 @@ class CourseMemory(QObject):
     def route(self, index, provider, model, question, done, messages=None, think=None, images=None,
               vision="unknown",
               course=True, mcp=False, flow=None, invocations=None, mode="normal", shelf=None,
-              viewing=None, injected_call=None, keep_thinking=True, interrupted_thinking=""):
+              viewing=None, injected_call=None, keep_thinking=True, interrupted_thinking="",
+              native_tools=False):
         """One bounded step loop per tutor turn. done(session: dict, error: str) —
         empty session with a nonempty error when the loop itself failed; never
         misrepresents a failed lookup as an empty match.
@@ -1292,9 +1537,10 @@ class CourseMemory(QObject):
             "course": bool(course), "mcp": bool(mcp), "flow": flow,
             "steps": [], "ext_records": [], "ext_counter": 0,
             "calls_used": 0, "declined_tools": set(), "call_history": [],
-            "stage": None, "stage_rejections": 0, "model_calls": 0,
+            "stage": None, "stage_rejections": 0, "model_calls": 0, "native_tools": bool(native_tools),
             "mcp_note": "", "chat": chat, "mode": mode or "normal",
-            "files": [], "last_tool_error": None, "length_retries": 0,
+            "files": [], "file_calls": [],
+            "last_tool_error": None, "length_retries": 0,
             "images": [], "vision": vision,
         }
         # every model dispatch is one inspectable invocation; thinking is shown
@@ -1397,6 +1643,14 @@ class CourseMemory(QObject):
                     pngs = [r["png"] for r in chosen if r.get("png")]
                     if pngs:
                         session["bookImages"] = pngs
+            if session and state.get("pipeline_book_pages") and not session.get("bookPages"):
+                session["bookPages"] = [dict(page) for page in state["pipeline_book_pages"]]
+            if session and state.get("pipeline_notes"):
+                existing = [str(note) for note in session.get("stepNotes") or []]
+                for note in state["pipeline_notes"]:
+                    if note not in existing:
+                        existing.append(note)
+                session["stepNotes"] = existing
             # external evidence gathered this turn always reaches the answer —
             # even when a LATER step fails, is interrupted or times out: what was
             # genuinely kept is never silently discarded. Unlike records, pages
@@ -1475,7 +1729,8 @@ class CourseMemory(QObject):
         state["finish"] = finish
 
         def notes_open():
-            return bool([i for i in state["opened"] if i != "root"]) or bool(state.get("book_pages"))
+            return (bool([i for i in state["opened"] if i != "root"]) or bool(state.get("book_pages"))
+                    or bool(state.get("pipeline_notes")))
 
         def can_stage():
             if not course or not self._memory:
@@ -1522,6 +1777,8 @@ class CourseMemory(QObject):
                 context["lastToolError"] = dict(state["last_tool_error"])
             if state["steps"]:
                 context["steps"] = list(state["steps"])
+            if state.get("pipeline_notes"):
+                context["pipelineEvidence"] = "\n\n".join(state["pipeline_notes"])[:PIPELINE_FINAL_CHARS]
             if course:
                 if chat.misses:
                     context["missingRule"] = chat.misses[-1]["rule"]
@@ -1695,6 +1952,7 @@ class CourseMemory(QObject):
                 "mode": "tutorroute",
                 "context": json.dumps(context, ensure_ascii=False),
                 "messages": wire_messages,
+                "native_tools": bool(state.get("native_tools")),
             }
             if state.get("think") is not None:
                 turn["think"] = state["think"]
@@ -1793,7 +2051,9 @@ class CourseMemory(QObject):
                     invocation["running"] = False
                     _close_invocation(invocation)
                     invocation["summary"] = "Step reply was not a valid action"
-                    if looks_like_native_call(reply):
+                    if state.get("native_tools"):
+                        step_note("Your reply did not invoke exactly one available function. Invoke one function directly; never write answer text or JSON in the message content.")
+                    elif looks_like_native_call(reply):
                         step_note('Use the JSON action format shown in the instructions: {"action":"call","tool":"exact tool name","arguments":{...},"reason":"..."} — argument names exactly as in the tool schema, long text in a <raw name="..."> block after the object. Do not use native tool-call syntax.')
                     else:
                         step_note("Your reply was not a valid step. Reply with ONLY the JSON object for one action, nothing before or after it. Long text goes in a <raw> block after the object.")
@@ -1801,6 +2061,21 @@ class CourseMemory(QObject):
                     dispatch()
                     return
                 if parse_error or not isinstance(parsed, dict):
+                    if state.get("native_tools") and not state.get("native_fallback"):
+                        # Some small models intermittently emit an empty/malformed
+                        # native call around complex schemas. Native mode gets one
+                        # correction above; on the second failure continue the same
+                        # turn through the proven prompt-JSON transport.
+                        state["native_fallback"] = True
+                        state["native_tools"] = False
+                        state["parse_retries"] = 0
+                        invocation["running"] = False
+                        _close_invocation(invocation)
+                        invocation["summary"] = "Native calling failed; using JSON actions"
+                        step_note("Native function calling returned no usable action twice. Continue with JSON actions exactly as instructed.")
+                        self.changed.emit()
+                        dispatch()
+                        return
                     # an unroutable reply is a lookup failure — but deterministic
                     # course matches were opened locally before the model ran, so
                     # the tutor still receives them and the error stays visible
@@ -2033,6 +2308,9 @@ class CourseMemory(QObject):
                         problem = "unknown tool"
                     elif not isinstance(arguments, dict):
                         problem = "arguments must be an object"
+                    elif any(_same_file_call(previous, _file_call_shape(tool, arguments))
+                             for previous in state.get("file_calls", [])):
+                        problem = "the requested file already exists"
                     else:
                         from desktop.tools import _check_arguments
                         schema = (described.get(tool) or {}).get("input_schema") or {"type": "object", "properties": {}}
@@ -2043,6 +2321,8 @@ class CourseMemory(QObject):
                         _close_invocation(invocation)
                         invocation["summary"] = "Chose call — invalid: " + problem[:120]
                         note = "External call rejected: " + problem[:160]
+                        if problem == "the requested file already exists":
+                            note += " files already lists it; finish with ready now."
                         missing = problem.split(".")[-1] if problem.startswith("missing argument: arguments.") else ""
                         missing_shape = (schema.get("properties") or {}).get(missing) if missing else None
                         if missing and isinstance(missing_shape, dict) and missing_shape.get("type") == "string":
@@ -2096,6 +2376,9 @@ class CourseMemory(QObject):
                             # created documents: one factual record per file,
                             # paths held separately — never in any prompt,
                             # record text, step or history
+                            if outcome.get("files") or any(isinstance(rec, dict) and rec.get("kind") == "file"
+                                                           for rec in outcome["records"]):
+                                state["file_calls"].append(_file_call_shape(tool, arguments))
                             for rec in outcome["records"]:
                                 state["ext_counter"] += 1
                                 rec = dict(rec)
@@ -2390,8 +2673,374 @@ class CourseMemory(QObject):
         state["registry"] = self._registry(state)
         self.changed.emit()  # strip shows the loop is busy
 
+
+        # ── mechanical document coverage pipeline ───────────────────────
+        # Whole-document, explicit-range and named-section requests have a
+        # deterministic reading order. The harness therefore owns pagination;
+        # the model is used only for image transcription and compression,
+        # never to decide whether coverage is complete.
+        def pipe_candidate():
+            if not coverage_intent(question):
+                return None
+            docs = [item for item in (state.get("shelf") or [])
+                    if item.get("path") and int(item.get("count") or 0) > 0]
+            if len(docs) != 1:
+                return None
+            return docs[0]
+
+        def pipe_finish(session, error=""):
+            finish(session, error)
+
+        def pipe_continue_or_finish(session):
+            """Finish normally, or hand extracted evidence to a re-entered tool call.
+
+            A native tool call recovered from the final answer starts a second
+            route pass. The document still has to be read on that pass, but the
+            injected call must run afterwards; keeping the evidence in route
+            state prevents the tool correction/finish steps from losing it.
+            """
+            if state.get("injected_call") is None:
+                pipe_finish(session)
+                return
+            pages = [dict(page) for page in session.get("bookPages") or [] if isinstance(page, dict)]
+            notes = [str(note) for note in session.get("stepNotes") or [] if str(note).strip()]
+            if pages:
+                state["pipeline_book_pages"] = pages
+                state["book_pages"] = [dict(page) for page in pages]
+            if notes:
+                state["pipeline_notes"] = notes
+            dispatch()
+
+        def pipe_manual_fallback(reason):
+            detail = str(reason or "The PDF has little embedded text and this model cannot inspect page images.")[:300]
+            note = ("[Harness fallback] Grove could not reliably read the requested PDF pages: " + detail +
+                    " Ask the learner to send the needed pages as text, or as a small number of page images. "
+                    "Do not claim the PDF was read or summarize unseen pages.")
+            pipe_continue_or_finish({"records": dict(state["opened"]), "lookupExhausted": True,
+                                     "stepNotes": [note]})
+
+        def pipe_store_batch(key, transcript, cache=True):
+            pipe = state["pipe"]
+            pipe.setdefault("transcriptions", {})[key] = transcript
+            if cache:
+                pipe.setdefault("cache", {})[key] = transcript
+                save_transcriptions(pipe["doc"]["path"], pipe.get("cache_key"), {key: transcript})
+
+        def pipe_read_pages(start, stop):
+            from desktop import books as bookmod
+            pipe = state["pipe"]
+            doc = pipe["doc"]
+            pages = []
+            errors = []
+            can_see = state.get("vision") == "yes" and not bookmod._is_text_book(doc["path"])
+            for number in range(start, stop + 1):
+                try:
+                    read = bookmod.read_page(doc["path"], number, visual=False)
+                    sparse = len((read.get("text") or "").strip()) < 150
+                    if sparse and can_see:
+                        try:
+                            read = bookmod.read_page(doc["path"], number, visual=True)
+                        except Exception as error:
+                            errors.append(str(error)[:120])
+                    pages.append(read)
+                except Exception as error:
+                    errors.append("page {}: {}".format(number, str(error)[:120]))
+                    break
+            return pages, errors
+
+        def pipe_fire():
+            if self._routes.get(index) is not state:
+                return
+            pipe = state["pipe"]
+            if pipe["idx"] >= len(pipe["batches"]):
+                pipe_assemble()
+                return
+            start, stop = pipe["batches"][pipe["idx"]]
+            key = "b{}-{}".format(start, stop)
+            cached = (pipe.get("cache") or {}).get(key) if state.get("vision") == "yes" else ""
+            invocation = {"label": "Reading pages {}-{}".format(start, stop), "running": False,
+                          "t0": time.monotonic(), "kind": "step", "thinking": "", "error": ""}
+            if cached:
+                invocation["summary"] = "Pages {}-{} — transcription cached".format(start, stop)
+                invocation["ms"] = 0
+                activity.append(invocation)
+                pipe["used_vision"] = True  # only vision transcriptions are cached
+                pipe.setdefault("transcriptions", {})[key] = cached
+                pipe["idx"] += 1
+                self.changed.emit()
+                pipe_fire()
+                return
+
+            pages, read_errors = pipe_read_pages(start, stop)
+            if read_errors:
+                pipe.setdefault("errors", []).extend(read_errors)
+            sparse_text_pages = [p for p in pages if len((p.get("text") or "").strip()) < 150]
+            if sparse_text_pages and state.get("vision") != "yes":
+                pipe.setdefault("errors", []).append(
+                    "some pages have sparse embedded text; diagrams or equations may be missing without a vision model")
+            if not pages:
+                invocation["summary"] = "Pages {}-{} could not be read".format(start, stop)
+                invocation["error"] = "; ".join(read_errors)[:180] or "No readable pages"
+                activity.append(invocation)
+                pipe["idx"] += 1
+                self.changed.emit()
+                pipe_fire()
+                return
+
+            pngs = [p.get("png") for p in pages if p.get("png")]
+            if pngs:
+                pipe["used_vision"] = True
+            extracted_chars = sum(len((p.get("text") or "").strip()) for p in pages)
+            if not pngs and extracted_chars < max(60, 35 * len(pages)) and state.get("vision") != "yes":
+                invocation["summary"] = "Pages need manual text/image fallback"
+                invocation["error"] = "Little embedded text and no vision-capable model"
+                invocation["ms"] = int((time.monotonic() - invocation["t0"]) * 1000)
+                activity.append(invocation)
+                self.changed.emit()
+                pipe_manual_fallback("little embedded text was extractable and the selected model cannot inspect page images")
+                return
+            if not pngs:
+                # Exact embedded text needs no model transcription at all. This
+                # is the common PDF/textbook path and is both faster and more
+                # faithful than asking a small model to copy text.
+                transcript = "\n\n".join(
+                    "[Page {}]\n{}".format(p["page"], (p.get("text") or "")[:2200]) for p in pages)
+                invocation["summary"] = "Extracted embedded text from pages {}-{}".format(start, stop)
+                invocation["ms"] = int((time.monotonic() - invocation["t0"]) * 1000)
+                activity.append(invocation)
+                for p in pages:
+                    pipe.setdefault("exact_pages", []).append(
+                        {"id": pipe["doc"]["id"], "title": pipe["doc"]["title"], "page": p["page"],
+                         "label": p.get("label") or str(p["page"]), "text": (p.get("text") or "")[:3500]})
+                pipe_store_batch(key, transcript, cache=False)
+                pipe["idx"] += 1
+                self.changed.emit()
+                pipe_fire()
+                return
+
+            # Sparse/scanned pages use vision once, then the transcript is cached.
+            invocation.update({"running": True,
+                               "summary": "Transcribing pages {}-{} with vision…".format(start, stop)})
+            activity.append(invocation)
+            self.changed.emit()
+            text_layer = "\n\n".join(
+                "[Page {} text layer]\n{}".format(p["page"], (p.get("text") or "")[:1200])
+                for p in pages if (p.get("text") or "").strip())
+            prompt_text = (
+                "Transcribe pages {}-{} of this document exactly enough for study notes. "
+                "Preserve reading order and begin every page with [Page N]. Include headings, equations, "
+                "diagram labels and table values. Do not summarise, omit repeated boilerplate only.\n\n" +
+                (text_layer if text_layer else "Use the page images as the source."))
+            user_msg = {"role": "user", "content": prompt_text, "images": pngs}
+            pipe_model_call([user_msg], invocation, lambda text, err="": pipe_read_done(key, text, err), mode="tutorread")
+
+        def pipe_read_done(key, text, error=""):
+            pipe = state.get("pipe")
+            if pipe is None or self._routes.get(index) is not state:
+                return
+            transcript = text.strip()
+            if transcript:
+                pipe_store_batch(key, transcript)
+            elif error:
+                pipe.setdefault("errors", []).append(error[:160])
+            pipe["idx"] += 1
+            pipe_fire()
+
+        def pipe_assemble():
+            pipe = state["pipe"]
+            keys = ["b{}-{}".format(b[0], b[1]) for b in pipe["batches"]]
+            parts = [pipe.get("transcriptions", {}).get(k, "") for k in keys]
+            parts = [part for part in parts if part.strip()]
+            corpus = "\n\n".join(parts)
+            if not corpus.strip():
+                detail = "; ".join(pipe.get("errors") or [])[:180]
+                pipe_manual_fallback("the document pages could not be transcribed" + (": " + detail if detail else "."))
+                return
+            if len(corpus) <= PIPELINE_FINAL_CHARS:
+                pipe_finish_corpus(corpus)
+                return
+            pipe["corpus_parts"] = parts
+            pipe["digest"] = ""
+            pipe_compress_roll(0)
+
+        def pipe_finish_corpus(corpus):
+            pipe = state["pipe"]
+            exact = pipe.get("exact_pages") or []
+            use_exact_pages = exact and len(exact) <= 10 and not pipe.get("used_vision")
+            notes = []
+            if pipe.get("errors"):
+                notes.append("[Harness warning] Some pages or batches failed: " + "; ".join(pipe["errors"])[:500])
+            if not use_exact_pages:
+                notes.append(corpus)
+            session = {"records": dict(state["opened"]), "lookupExhausted": True,
+                       "stepNotes": notes}
+            if use_exact_pages:
+                session["bookPages"] = exact
+            pipe_continue_or_finish(session)
+
+        def pipe_compress_roll(part_idx):
+            pipe = state["pipe"]
+            parts = pipe.get("corpus_parts") or []
+            if part_idx >= len(parts):
+                digest = pipe.get("digest", "").strip()[:PIPELINE_FINAL_CHARS]
+                if not digest:
+                    pipe_manual_fallback(
+                        "the pages were read, but the model could not compress them within its output limit; "
+                        "ask for a smaller page range or send the important pages as text/images")
+                    return
+                notes = []
+                if pipe.get("errors"):
+                    notes.append("[Harness warning] Some pages or batches failed: " + "; ".join(pipe["errors"])[:500])
+                notes.append(digest)
+                pipe_continue_or_finish({"records": dict(state["opened"]), "lookupExhausted": True,
+                                         "stepNotes": notes})
+                return
+            invocation = {"label": "Compressing transcript", "running": True,
+                          "t0": time.monotonic(), "kind": "step", "thinking": "",
+                          "summary": "Folding section {} of {} into the digest…".format(part_idx + 1, len(parts)),
+                          "error": ""}
+            activity.append(invocation)
+            self.changed.emit()
+            citation_rule = "Preserve page citations in the form [Page N] for every important fact. "
+            if pipe.get("digest"):
+                prompt_text = (
+                    "Update the running digest using the next transcript section. Keep the complete digest under 1200 words. " + citation_rule +
+                    "Keep everything needed to answer this request: " + question[:240] +
+                    "\n\nRunning digest:\n" + pipe["digest"] +
+                    "\n\nNext transcript section:\n" + parts[part_idx])
+            else:
+                prompt_text = (
+                    "Compress this transcript section into a dense study digest. Keep it under 1200 words. " + citation_rule +
+                    "Keep everything needed to answer this request: " + question[:240] +
+                    "\n\nTranscript section:\n" + parts[part_idx])
+            pipe_model_call([{"role": "user", "content": prompt_text}], invocation,
+                            lambda text, err="": pipe_folded(text, err, part_idx), mode="tutorcompress")
+
+        def pipe_folded(text, error, part_idx):
+            pipe = state.get("pipe")
+            if pipe is None or self._routes.get(index) is not state:
+                return
+            if text.strip():
+                pipe["digest"] = text.strip()
+            elif error:
+                pipe.setdefault("errors", []).append("compression section {}: {}".format(part_idx + 1, error[:120]))
+            pipe_compress_roll(part_idx + 1)
+
+        def pipe_model_call(messages, invocation, on_complete, mode):
+            process = QProcess(self)
+            state["process"] = process
+            events_local = []
+            state["generation"] += 1
+            generation = state["generation"]
+            # Mechanical transcription/compression is bounded by the requested
+            # coverage, not by the agent's 12-decision budget. Counting these
+            # helper calls would let a long document consume the budget before a
+            # re-entered external tool call can execute.
+            completed = {"done": False}
+            turn = {"provider": injected, "model": model, "mode": mode,
+                    "context": "{}", "messages": messages, "think": think}
+
+            def drain():
+                while process.canReadLine():
+                    line = bytes(process.readLine()).decode("utf-8", errors="replace")
+                    try:
+                        event = json.loads(line)
+                    except ValueError:
+                        event = {"invalid": True}
+                    events_local.append(event)
+                    piece = event.get("thinking") if isinstance(event, dict) else None
+                    if isinstance(piece, str) and piece:
+                        room = 65536 - len(invocation["thinking"])
+                        if room > 0:
+                            invocation["thinking"] += piece[:room]
+                            self.changed.emit()
+
+            def complete():
+                if completed["done"]:
+                    return
+                completed["done"] = True
+                drain()
+                if generation != state["generation"]:
+                    delete_later(process)
+                    return
+                if state.get("process") is process:
+                    state["process"] = None
+                timer.stop()
+                stderr = bytes(process.readAllStandardError()).decode(errors="replace")
+                failed_start = process.error() == QProcess.FailedToStart
+                exit_code = process.exitCode()
+                delete_later(process)
+                invocation["running"] = False
+                _close_invocation(invocation)
+                text = "".join(e.get("text", "") for e in events_local if isinstance(e.get("text"), str))
+                err_text = ""
+                if failed_start or exit_code != 0:
+                    err_text = _sanitize(stderr, bool(injected.get("cloud"))) or "The provider worker failed."
+                else:
+                    for event in events_local:
+                        if isinstance(event, dict) and event.get("error"):
+                            err_text = str(event.get("error"))[:200]
+                            break
+                limited = any(isinstance(event, dict) and event.get("done_reason") == "length"
+                              for event in events_local)
+                if limited and not err_text:
+                    err_text = "The provider stopped at its output limit before finishing."
+                if err_text:
+                    invocation["summary"] = "Provider error"
+                    invocation["error"] = err_text[:220]
+                else:
+                    invocation["summary"] = invocation.get("label", "Model call") + " — done"
+                invocation["detail"] = text[:2000]
+                self.changed.emit()
+                on_complete("" if err_text else text, err_text)
+
+            process.finished.connect(complete)
+            process.errorOccurred.connect(lambda error: complete() if error == QProcess.FailedToStart else None)
+            process.readyReadStandardOutput.connect(drain)
+            timer.start(ROUTE_TIMEOUT_MS)
+            process.start(str(self._worker), [])
+            process.write(json.dumps(turn, ensure_ascii=False).encode("utf-8"))
+            process.closeWriteChannel()
+
+        def start_document_pipeline(doc):
+            scope = resolve_document_scope(doc, question)
+            if not scope or scope["end"] < scope["start"]:
+                return False
+            if not scope.get("resolved") and scope["end"] - scope["start"] + 1 > 24:
+                pipe_manual_fallback(
+                    "the requested section could not be located in embedded text or the outline; "
+                    "send the section pages as text/images or ask for an explicit page range")
+                return True
+            from desktop import books as bookmod
+            vision_possible = state.get("vision") == "yes" and not bookmod._is_text_book(doc["path"])
+            if vision_possible:
+                cloud = bool(injected.get("cloud"))
+                size = PIPELINE_VISUAL_BATCH_CLOUD if cloud else PIPELINE_VISUAL_BATCH_LOCAL
+            else:
+                size = PIPELINE_TEXT_BATCH_PAGES
+            batches = []
+            start = scope["start"]
+            while start <= scope["end"]:
+                stop = min(start + size - 1, scope["end"])
+                batches.append((start, stop))
+                start = stop + 1
+            cached, cache_key = load_transcriptions(doc["path"])
+            state["pipe"] = {"doc": doc, "scope": scope, "batches": batches, "idx": 0,
+                             "cache": cached, "cache_key": cache_key, "errors": [],
+                             "transcriptions": {}, "exact_pages": [], "used_vision": False}
+            activity.append({"label": "Reading pipeline", "running": False, "thinking": "", "kind": "harness", "ms": 0,
+                             "summary": "Coverage request — reading {} (pages {}-{}) mechanically in {} batches".format(
+                                 scope["label"], scope["start"], scope["end"], len(batches)),
+                             "error": ""})
+            self.changed.emit()
+            pipe_fire()
+            return True
+
         def begin():
             if self._routes.get(index) is not state:
+                return
+            pipe_doc = pipe_candidate()
+            if pipe_doc is not None and start_document_pipeline(pipe_doc):
                 return
             if course:
                 # deterministic named-course lookup first — but ONLY when the model
