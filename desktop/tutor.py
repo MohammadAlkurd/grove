@@ -14,7 +14,16 @@ import re
 
 from PySide6.QtCore import QObject, QProcess, QTimer, Signal
 
-ROUTE_TIMEOUT_MS = 480_000  # thinking-on steps measure in minutes, not seconds — generation alone hit 119s of the old 120s budget
+ROUTE_TIMEOUT_MS = 480_000
+# mechanical reading pipeline: coverage questions on a shelf document bypass
+# the agentic step loop entirely — the batches are a for-loop, so the harness
+# drives them and the model only ever writes notes. Every failure mode of the
+# agentic loop (ready-spam, navigation confusion, parse failures) was a
+# decision failure; there are no decisions here.
+PIPELINE_BATCH_VISION = 12   # pages per batch with images (~1170 tok each)
+PIPELINE_BATCH_TEXT = 20     # extraction-only pages are far cheaper
+PIPELINE_CONTEXT_HEADROOM = 5000   # compress when this close to the window
+PIPELINE_DEFAULT_WINDOW = 24576    # local vllm max-model-len; conservative for cloud  # thinking-on steps measure in minutes, not seconds — generation alone hit 119s of the old 120s budget
 # thinking continuity (item B): the model's own step thinking is carried inside
 # one request only — never provider-specific blocks, always plain text
 THINKING_CARRY_STEPS = 12     # every step of the turn contributes (12 is the step cap)
@@ -795,6 +804,46 @@ def _repair_json_escapes(text):
     literal backslash. Valid escapes (\\n \\t \\" \\\\ \\uXXXX ...) are
     untouched; only lone/invalid backslashes double up."""
     return re.sub(r'\\(?![\\"/bfnrt]|u[0-9a-fA-F]{4})', r'\\\\', text)
+
+
+
+_window_cache = {}
+
+def probe_context_window(provider):
+    """The batch budget depends on the server's window, which is a deployment
+    choice, not a model constant — measured: the local server dropped from
+    24576 to 16384 between sessions and oversized batches failed every read.
+    OpenAI-shaped servers report max_model_len in /models; anything unreachable
+    or unparseable falls back conservative (local) or generous-but-capped
+    (cloud — gemma-4 on cloudflare really serves 128k)."""
+    key = json.dumps({k: provider.get(k) for k in ("api", "port", "host", "baseUrl", "name")}, sort_keys=True)
+    if key in _window_cache:
+        return _window_cache[key]
+    window = 0
+    try:
+        import urllib.request
+        port = provider.get("port")
+        host = provider.get("host") or "127.0.0.1"
+        if port:
+            url = "http://{}:{}/v1/models".format(host, port)
+            req = urllib.request.Request(url)
+            token = provider.get("token") or provider.get("apiKey") or ""
+            if token:
+                req.add_header("Authorization", "Bearer " + str(token))
+            with urllib.request.urlopen(req, timeout=4) as response:
+                data = json.loads(response.read().decode("utf-8"))
+            for entry in data.get("data") or []:
+                length = entry.get("max_model_len")
+                if isinstance(length, int) and length > 0:
+                    window = length
+                    break
+    except Exception:
+        window = 0
+    if not window:
+        local = bool(provider.get("port")) or "localhost" in str(provider.get("baseUrl") or "") or "127.0.0.1" in str(provider.get("baseUrl") or "")
+        window = 16384 if local else 65536
+    _window_cache[key] = window
+    return window
 
 
 
@@ -2904,9 +2953,274 @@ class CourseMemory(QObject):
         state["registry"] = self._registry(state)
         self.changed.emit()  # strip shows the loop is busy
 
+        # ── mechanical reading pipeline ──────────────────────────────────
+        # Coverage questions on a single shelf document: the reading order is
+        # trivially mechanical, so the harness drives it and the model only
+        # writes notes — free text, no JSON, no navigation, no decisions.
+        # When the estimated context approaches the window minus headroom the
+        # notes fold into a running digest (rolling compression, one model
+        # call) and reading continues; the finish path is the ordinary answer
+        # composition, which receives the notes as stepNotes.
+        def pipe_candidate():
+            if not coverage_intent(question):
+                return None
+            docs = [i for i in (state.get("shelf") or [])
+                    if i.get("count") and i.get("path") and int(i.get("count") or 0) > 2]
+            if len(docs) != 1:
+                return None  # zero or several documents — judgment needed, agentic loop keeps those
+            return docs[0]
+
+        def pipe_estimate_tokens(exchanges, extra_images, extra_text):
+            # crude but conservative: 4 chars per text token, ~1170 per page
+            # image at the server's pixel budget. Only a trigger threshold —
+            # never a correctness condition.
+            chars = sum(len(e.get("output", "")) + len(e.get("prompt", "")) for e in exchanges) + len(extra_text)
+            return chars // 4 + extra_images * 1170 + 1200  # system+question overhead
+
+        def pipe_fire():
+            pipe = state["pipe"]
+            if self._routes.get(index) is not state:
+                return
+            batches = pipe["batches"]
+            if pipe["idx"] >= len(batches):
+                # all batches read — hand everything gathered to the ordinary
+                # answer composition: notes reach it as stepNotes, exactly the
+                # path the agentic loop used
+                finish({"records": dict(state["opened"]), "lookupExhausted": True})
+                return
+            start, stop = batches[pipe["idx"]]
+            doc = pipe["doc"]
+            from desktop import books as bookmod
+            visual = state.get("vision") == "yes" and not bookmod._is_text_book(doc["path"])
+            pages = []
+            for number in range(start, stop + 1):
+                try:
+                    pages.append(bookmod.read_page(doc["path"], number, visual=visual))
+                except Exception:
+                    break
+            if not pages:
+                finish({"records": dict(state["opened"]), "lookupExhausted": True})
+                return
+            first = pipe["idx"] == 0
+            total = int(doc.get("count") or 0)
+            if first:
+                prompt_text = ("The learner asked: " + question + "\n\n"
+                               "You are reading \"" + str(doc.get("title") or "the document")[:80] +
+                               "\" (" + str(total) + " pages) to answer it, a batch at a time. "
+                               "Here are pages " + str(pages[0]["page"]) + "-" + str(pages[-1]["page"]) +
+                               ". Write thorough structured notes on them now — everything important, "
+                               "page by page.")
+            else:
+                prompt_text = ("Pages " + str(pages[0]["page"]) + "-" + str(pages[-1]["page"]) +
+                               ". Continue your notes — same thoroughness.")
+            # compression: the projected next request approaches the window —
+            # fold the accumulated notes into a running digest first
+            window = probe_context_window(state.get("provider") or {})
+            est = pipe_estimate_tokens(pipe["exchanges"], len(pages) if visual else 0, prompt_text)
+            if pipe["exchanges"] and est > window - PIPELINE_CONTEXT_HEADROOM and not pipe.get("compressing"):
+                pipe["compressing"] = True
+                pipe_fire_compress(prompt_text, pages, visual)
+                return
+            pipe_fire_read(prompt_text, pages, visual)
+
+        def pipe_fire_compress(pending_prompt, pending_pages, pending_visual):
+            pipe = state["pipe"]
+            invocation = {"label": "Compressing notes", "running": True,
+                          "t0": time.monotonic(), "kind": "step",
+                          "thinking": "", "summary": "Compressing notes so far into a running digest…", "error": ""}
+            activity.append(invocation)
+            self.changed.emit()
+            messages = []
+            for e in pipe["exchanges"]:
+                messages.append({"role": "user", "content": e["prompt"]})
+                messages.append({"role": "assistant", "content": e["output"]})
+            messages.append({"role": "user", "content":
+                "Compress all your notes so far into one running digest: every concept, equation and "
+                "fact worth keeping, in as few words as possible. This digest replaces the detailed "
+                "notes — nothing important may be lost."})
+            pipe_model_call(messages, invocation, lambda text, err="": pipe_compressed(text, pending_prompt, pending_pages, pending_visual))
+
+        def pipe_compressed(text, pending_prompt, pending_pages, pending_visual):
+            pipe = state["pipe"]
+            pipe["compressing"] = False
+            if text.strip():
+                # the digest becomes the single memory of everything read so
+                # far; detailed exchanges drop out of the replay entirely
+                pipe["exchanges"] = [{"prompt": "Your running digest of everything read so far.", "output": text.strip()}]
+                pipe["digests"] = pipe.get("digests", 0) + 1
+            pipe_fire_read(pending_prompt, pending_pages, pending_visual)
+
+        def pipe_fire_read(prompt_text, pages, visual):
+            pipe = state["pipe"]
+            start, stop = pipe["batches"][pipe["idx"]]
+            invocation = {"label": "Reading pages {}-{}".format(start, stop), "running": True,
+                          "t0": time.monotonic(), "kind": "step",
+                          "thinking": "", "summary": "Reading pages {}-{} of {}".format(start, stop, pipe["doc"].get("title", "")[:40]), "error": ""}
+            activity.append(invocation)
+            self.changed.emit()
+            messages = []
+            for e in pipe["exchanges"]:
+                messages.append({"role": "user", "content": e["prompt"]})
+                messages.append({"role": "assistant", "content": e["output"]})
+            user_msg = {"role": "user", "content": prompt_text}
+            if visual:
+                pngs = [p["png"] for p in pages if p.get("png")]
+                if pngs:
+                    user_msg["images"] = pngs
+            else:
+                # text mode: extraction rides in the message itself
+                user_msg["content"] = prompt_text + "\n\n" + "\n\n".join(
+                    "[Page {}]\n{}".format(p["page"], p.get("text", "")[:1800]) for p in pages)
+            messages.append(user_msg)
+            pipe_model_call(messages, invocation, lambda text, err="": pipe_read_done(text, prompt_text, err))
+
+        def pipe_read_done(text, prompt_text, error=""):
+            pipe = state["pipe"]
+            notes = text.strip()
+            if notes:
+                pipe["exchanges"].append({"prompt": prompt_text, "output": notes})
+                notebook = state.setdefault("notebook", [])
+                notebook.append(notes[:1500])
+                while sum(len(n) for n in notebook) > 8000 and len(notebook) > 1:
+                    notebook.pop(0)
+            elif error:
+                # a provider error is never silently retried: 400s are
+                # deterministic, 429s demand backoff — both are surfaced on
+                # the invocation and the turn answers with what was gathered
+                finish({"records": dict(state["opened"]), "lookupExhausted": True})
+                return
+            elif pipe.get("retry_idx") != pipe["idx"]:
+                # one empty retry — a blank notes pass with NO error is almost
+                # always a transient truncation, and skipping silently loses pages
+                pipe["retry_idx"] = pipe["idx"]
+                pipe_fire()
+                return
+            pipe["idx"] += 1
+            pipe_fire()
+
+        def pipe_model_call(messages, invocation, on_complete):
+            # every call owns its process and its event list LOCALLY — shared
+            # state corruption under overlap was the first pipeline bug:
+            # completions no-op'd against the process guard and the turn hung
+            process = QProcess(self)
+            state["process"] = process
+            events_local = []
+            state["generation"] += 1
+            generation = state["generation"]
+            state["model_calls"] += 1
+            timer = state["timer"]
+            completed = {"done": False}
+
+            turn = {
+                "provider": injected,
+                "model": model,
+                "mode": "tutorread",
+                "context": "{}",
+                "messages": messages,
+            }
+            if state.get("think") is not None:
+                turn["think"] = state.get("think")
+
+            def drain():
+                while process.canReadLine():
+                    line = bytes(process.readLine()).decode("utf-8", errors="replace")
+                    try:
+                        event = json.loads(line)
+                    except ValueError:
+                        event = {"invalid": True}
+                    events_local.append(event)
+                    piece = event.get("thinking") if isinstance(event, dict) else None
+                    if isinstance(piece, str) and piece:
+                        room = 65536 - len(invocation["thinking"])
+                        if room > 0:
+                            invocation["thinking"] += piece[:room]
+                            self.changed.emit()
+
+            def complete():
+                if completed["done"]:
+                    return
+                completed["done"] = True
+                drain()
+                if generation != state["generation"]:
+                    delete_later(process)
+                    return
+                if state.get("process") is process:
+                    state["process"] = None
+                timer.stop()
+                delete_later(process)
+                invocation["running"] = False
+                _close_invocation(invocation)
+                text = "".join(e.get("text", "") for e in events_local if isinstance(e.get("text"), str))
+                # provider errors are not empty replies — a 400 will fail
+                # forever, a 429 demands backoff not repetition. Surface the
+                # real error and let the caller decide; blind immediate retry
+                # of these is what turned a payload rejection into a
+                # rate-limiting cascade on cloudflare (measured, Dec 2025)
+                err_text = ""
+                for e in events_local:
+                    if isinstance(e, dict) and e.get("error"):
+                        err_text = str(e["error"])[:200]
+                        if not err_text or err_text in ("{}", "null"):
+                            err_text = str(e.get("message") or e)[:200]
+                        break
+                if err_text and not text.strip():
+                    invocation["summary"] = "Provider error"
+                    invocation["error"] = err_text
+                else:
+                    invocation["summary"] = (invocation.get("label", "") + " — done") if text.strip() else "Empty reply"
+                invocation["detail"] = text[:2000]
+                self.changed.emit()
+                on_complete(text, err_text)
+
+            process.finished.connect(complete)
+            process.errorOccurred.connect(lambda error: complete() if error == QProcess.FailedToStart else None)
+            process.readyReadStandardOutput.connect(drain)
+            timer.start(ROUTE_TIMEOUT_MS)
+            process.start(str(self._worker), [])
+            process.write(json.dumps(turn, ensure_ascii=False).encode("utf-8"))
+            process.closeWriteChannel()
+
         def begin():
             if self._routes.get(index) is not state:
                 return
+            pipe_doc = pipe_candidate()
+            if pipe_doc is not None:
+                scope = scope_from_question(question)
+                total = int(pipe_doc.get("count") or 0)
+                pstart = max(1, scope[0]) if scope else 1
+                ptarget = min(scope[1], total) if scope else total
+                window = probe_context_window(state.get("provider") or {})
+                if state.get("vision") == "yes":
+                    # reserve: system+question ~1.5k, notes replay growth ~2k,
+                    # generation headroom for thinking ~4k, plus the 5k trigger
+                    # margin — whatever is left divides by the per-image cost
+                    budget = max(1170, window - PIPELINE_CONTEXT_HEADROOM - 5500)
+                    size = max(3, min(30, budget // 1170))
+                    prov = state.get("provider") or {}
+                    is_local = bool(prov.get("port")) or "127.0.0.1" in str(prov.get("baseUrl") or "") or "localhost" in str(prov.get("baseUrl") or "")
+                    if not is_local:
+                        # cloud vision endpoints cap images per request well
+                        # below what their token windows allow — measured on
+                        # cloudflare gemma: 10-image batches rejected instantly,
+                        # 6-image accepted
+                        size = min(size, 6)
+                else:
+                    size = PIPELINE_BATCH_TEXT
+                batches = []
+                while pstart <= ptarget:
+                    stop = min(pstart + size - 1, ptarget)
+                    batches.append((pstart, stop))
+                    pstart = stop + 1
+                if batches:
+                    state["pipe"] = {"doc": pipe_doc, "batches": batches, "idx": 0, "exchanges": []}
+                    activity.append({"label": "Reading pipeline", "running": False, "thinking": "",
+                                     "kind": "harness",
+                                     "summary": "Coverage request — reading {} pages mechanically in {} batches".format(
+                                         batches[-1][1] - batches[0][0] + 1, len(batches)),
+                                     "error": ""})
+                    self.changed.emit()
+                    pipe_fire()
+                    return
             if course:
                 # deterministic named-course lookup first — but ONLY when the model
                 # is not picking sources itself: with MCP on, matches are listed as
