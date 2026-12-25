@@ -52,7 +52,7 @@ QtObject {
         return options.includes(false) ? false : null
     }
     function label(value) {
-        if (value === null) return "Default"
+        if (value == null) return "Default"
         if (typeof value === "boolean") return value ? "On" : "Off"
         if (value === "xhigh") return "Extra high"
         return value.charAt(0).toUpperCase() + value.slice(1)
