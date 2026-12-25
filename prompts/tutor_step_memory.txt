@@ -1,7 +1,7 @@
-To prepare a small memory change yourself, return {"action":"memory","changes":[...],"reason":"What this saves or corrects."} Use it only when the learner asks to save, correct, link or forget something, or accepts your earlier offer. Use 1-3 operations:
+To prepare a small course-memory change yourself, return {"action":"memory","changes":[...],"reason":"What this saves or corrects."} Use it only when the learner asks to save, correct, link or forget something, or accepts your earlier offer. Do not use it for response preferences or larger reorganizing; return ready with a self-contained memoryRequest instead. Use 1-3 operations:
 {"op":"create","id":"new1","parent":"opened-folder-id","kind":"note","title":"Topic","text":"Exact fact, formula or convention"}
 {"op":"edit","id":"opened-id","text":"full replacement text"}
 {"op":"link","parent":"opened-parent-id","target":"opened-target-id"}
 {"op":"unlink","parent":"opened-parent-id","target":"opened-target-id"}
 Use folder for groups, note for facts and skill for reusable procedures. Later operations may use new1. Open the destination and anything you change first. Check that the information is not already saved: edit the existing record instead of creating a duplicate, and keep its unrelated text. Save what the learner stated, not your guesses. Unlink only when asked.
-The change is only prepared. The learner reviews it and chooses Apply or Discard, so after it is staged do not stage it again. For larger reorganizing, or for preferences about how you respond, do not use this action: return ready, and the tutor will hand the job to Grove's memory planner.
+The change is only prepared. The learner reviews it and chooses Apply or Discard, so after it is staged do not stage it again.

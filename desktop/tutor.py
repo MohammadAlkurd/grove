@@ -78,6 +78,16 @@ def _page_read_cap(state):
     return 6 if len(state.get("shelf") or []) >= 2 else 4
 
 
+def _response_preference_request(question):
+    text = (question or "").lower()
+    intent = re.search(r"\b(?:remember|save|store|record|forget|correct|update)\b", text)
+    wants = re.search(r"\b(?:i|the learner|the user)\s+(?:prefer|like|want|need)\b", text)
+    response_shape = re.search(
+        r"\b(?:answers?|responses?|repl(?:y|ies)|explanations?|format|style|tone|units?|concise|detailed|step-by-step|language)\b",
+        text)
+    return bool(intent and wants and response_shape)
+
+
 from desktop.memory import SCOPE_NODES
 from desktop.qtutil import delete_later
 
@@ -1736,15 +1746,18 @@ class CourseMemory(QObject):
             return (bool([i for i in state["opened"] if i != "root"]) or bool(state.get("book_pages"))
                     or bool(state.get("pipeline_notes")))
 
-        def can_stage():
+        def can_handoff():
             if not course or not self._memory:
-                return False
-            if state.get("stage") or state.get("stage_rejections", 0) >= 2:
                 return False
             capture = self._bridge._captures.get(index)
             if capture is not None and capture.state().get("status") in ("requested", "planning", "pending_approval"):
                 return False
             return True
+
+        def can_stage():
+            if not can_handoff():
+                return False
+            return not state.get("stage") and state.get("stage_rejections", 0) < 2
 
         def external_tools():
             if not mcp or flow is None or not flow.discovered or state["calls_used"] >= 5:
@@ -1904,6 +1917,8 @@ class CourseMemory(QObject):
                                      for img in state["images"]]
             if can_stage():
                 context["canStage"] = True
+            if can_handoff():
+                context["canMemoryRequest"] = True
             if course:
                 registry_tools = state["registry"].describe("tutor")
                 if can_read and registry_tools:
@@ -2465,7 +2480,9 @@ class CourseMemory(QObject):
                     changes = parsed.get("changes")
                     problem = ""
                     ops = []
-                    if not can_stage():
+                    if _response_preference_request(question):
+                        problem = "response preferences belong in a memoryRequest"
+                    elif not can_stage():
                         problem = "memory staging is not available now"
                     elif not isinstance(changes, list) or not 1 <= len(changes) <= 3:
                         problem = "changes must be a list of 1-3 operations"
@@ -2577,6 +2594,13 @@ class CourseMemory(QObject):
                             session["suggestion"] = candidate_text
                     if parsed.get("assume") is True:
                         session["assume"] = True
+                    memory_request = parsed.get("memoryRequest")
+                    if (course and can_handoff() and isinstance(memory_request, str)
+                            and memory_request.strip() and not state.get("stage")):
+                        session["memoryRequest"] = memory_request.strip()[:1200]
+                    elif (course and can_handoff() and not state.get("stage")
+                            and _response_preference_request(question)):
+                        session["memoryRequest"] = (question or "").strip()[:1200]
                     unavailable = parsed.get("unavailable")
                     if (isinstance(unavailable, str) and unavailable.strip()
                             and len(unavailable.strip()) <= 80):

@@ -2221,6 +2221,7 @@ class ChatBridge(QObject):
         # what the turn actually uses is decided inside the step loop itself.
         course_index = -1
         self._turn_memory = None  # consent snapshot for the memory-agent handoff
+        self._turn_route_mem_request = None  # route-selected planner handoff; consumed at answer finish
         if (self._course and isinstance(index, int) and index >= 0
                 and turn.get("mode") in ("normal", "teach", "guide") and self.memory):
             key = self._provider_key(turn["provider"], turn.get("model", ""))
@@ -2488,6 +2489,10 @@ class ChatBridge(QObject):
             base["session"] = session_data
             turn["session"] = True
         turn["context"] = json.dumps(base, ensure_ascii=False)
+        if session and not error and not session.get("directChange"):
+            request = session.get("memoryRequest")
+            if isinstance(request, str) and request.strip():
+                self._turn_route_mem_request = request.strip()[:1200]
         # loop failure never blocks tutoring: the ordinary send proceeds. The
         # loop's activity already lives in self._turn_invocations — appended
         # live, chronological, never double counted. One exception: a context
@@ -3055,11 +3060,13 @@ class ChatBridge(QObject):
         if filter_ is None:
             return
         tail, request = filter_.finish()
+        route_request = getattr(self, "_turn_route_mem_request", None)
+        self._turn_route_mem_request = None
         if tail:
             self.answer += tail
             self.delta.emit(tail)
-        if request:
-            self._turn_mem_request = request
+        if request or route_request:
+            self._turn_mem_request = request or route_request
             if not self.answer.strip():
                 # an empty bubble would look like a failure: say what is happening
                 self.answer = "I'm preparing that memory change for your review."

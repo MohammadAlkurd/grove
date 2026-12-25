@@ -12,7 +12,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtTest import QTest
 
-from desktop.tutor import _page_read_cap, coverage_intent, named_scope_from_question, resolve_document_scope, scope_from_question
+from desktop.tutor import _page_read_cap, _response_preference_request, coverage_intent, named_scope_from_question, resolve_document_scope, scope_from_question
 
 
 def write_pdf(path, pages):
@@ -70,6 +70,11 @@ class PdfPipelineTest(unittest.TestCase):
         self.assertEqual((chapter["start"], chapter["end"], chapter["resolved"]), (5, 7, True))
         self.assertEqual(_page_read_cap({"shelf": [{}]}), 4)
         self.assertEqual(_page_read_cap({"shelf": [{}, {}]}), 6)
+        self.assertTrue(_response_preference_request("remember that I prefer metric units"))
+        self.assertTrue(_response_preference_request("remember that I want concise answers"))
+        self.assertFalse(_response_preference_request("I want concise answers"))
+        self.assertFalse(_response_preference_request("remember that plants prefer sunlight"))
+        self.assertFalse(_response_preference_request("remember that the exam deadline is Friday"))
 
     def test_named_section_scanning(self):
         scope = resolve_document_scope(self.doc, "explain section consequences")
@@ -475,6 +480,75 @@ class PdfPipelineTest(unittest.TestCase):
         self.assertIn("ALWAYS invoke exactly one function", system)
         self.assertNotIn('{"action":"call"', system)
         self.assertNotIn("<raw name=", system)
+
+
+
+    def test_native_ready_memory_request_is_returned_for_handoff(self):
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        written = []
+
+        def native_chunks(name, arguments):
+            call = {"choices": [{"delta": {"tool_calls": [
+                {"index": 0, "function": {"name": name, "arguments": arguments}}]}, "finish_reason": None}]}
+            finish = {"choices": [{"delta": {"content": ""}, "finish_reason": "tool_calls"}]}
+            return "".join("data: " + json.dumps(part) + "\n\n" for part in (call, finish))
+
+        class Mock(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+            def do_GET(self):
+                self.send_response(200); self.end_headers()
+                self.wfile.write(json.dumps({"data": [{"id": "demo"}]}).encode())
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                written.append(body)
+                payload = native_chunks("grove_ready", json.dumps({
+                    "reason": "The learner asks for a response preference.",
+                    "memoryRequest": "Remember that the learner prefers metric units. (Response preferences)"}))
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                self.wfile.write(payload.encode())
+                self.wfile.flush()
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Mock)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+
+        from desktop.grove import ChatBridge
+        from desktop.memory import PinnedMemory
+        bridge = ChatBridge(memory=PinnedMemory(self.root / "memory-handoff.db"))
+        self.addCleanup(bridge.close)
+        outcome = {}
+        bridge._course.route(0, {"api": "openai", "port": server.server_port}, "demo",
+                             "remember that I prefer metric units",
+                             lambda session, error: outcome.update(session=session, error=error),
+                             course=True, mcp=False, native_tools=True)
+        deadline = time.time() + 8
+        while time.time() < deadline and "session" not in outcome and "error" not in outcome:
+            QTest.qWait(30)
+        self.assertIn("session", outcome, outcome)
+        self.assertEqual(outcome["session"].get("memoryRequest"),
+                         "Remember that the learner prefers metric units. (Response preferences)")
+        request = next(body for body in written if body.get("stream"))
+        ready = next(tool["function"] for tool in request["tools"]
+                     if tool["function"]["name"] == "grove_ready")
+        self.assertIn("memoryRequest", ready["parameters"]["properties"])
+
+
+
+    def test_route_memory_request_survives_missing_final_block(self):
+        from desktop.grove import ChatBridge
+        from desktop.memory import PinnedMemory
+        from desktop.tutor import MemoryRequestFilter
+        bridge = ChatBridge(memory=PinnedMemory(self.root / "memory-fallback.db"))
+        self.addCleanup(bridge.close)
+        bridge.answer = "I am preparing the preference for review."
+        bridge._memfilter = MemoryRequestFilter(True)
+        bridge._turn_route_mem_request = "Remember that the learner prefers metric units."
+        bridge._finish_memfilter()
+        self.assertEqual(bridge._turn_mem_request,
+                         "Remember that the learner prefers metric units.")
 
 
 

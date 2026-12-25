@@ -141,6 +141,18 @@ fn native_ready_tool(ctx: &Value) -> NativeTool {
             properties.insert("rule".into(), json!({"type":"string"}));
             description.push_str(" When the learner supplies a missing course rule, rule carries its exact verbatim text; never use both rule and suggestRule.");
         }
+        let can_memory_request = ["canStage", "canMemoryRequest"].iter().any(|key| {
+            ctx.get(*key)
+                .and_then(|value| value.as_bool())
+                .unwrap_or(false)
+        });
+        if can_memory_request {
+            properties.insert(
+                "memoryRequest".into(),
+                json!({"type":"string","description":"Self-contained request for Grove's memory planner when the learner asks for response preferences or larger memory reorganization."}),
+            );
+            description.push_str(" For response preferences or larger memory reorganization, set memoryRequest instead of using grove_memory.");
+        }
     }
     if ctx
         .get("images")
@@ -241,7 +253,7 @@ fn native_tool_definitions(turn: &Turn) -> Vec<NativeTool> {
         out.push(NativeTool {
             wire_name: "grove_memory".into(),
             original_name: "grove_memory".into(),
-            description: "Prepare 1-3 small memory operations for learner review. Open affected records first. Operations: create(id,parent,kind,title,text), edit(id,text), link(parent,target), unlink(parent,target). kind is folder, note or skill. For create, id must be a temporary id new1, new2 or new3; later operations may reference an earlier temporary id. Parents, edit targets and link endpoints must be opened records or earlier temporary creates. Save exact learner statements, not guesses.".into(),
+            description: "Prepare 1-3 small memory operations for learner review. Open affected records first. Operations: create(id,parent,kind,title,text), edit(id,text), link(parent,target), unlink(parent,target). kind is folder, note or skill. For create, id must be a temporary id new1, new2 or new3; later operations may reference an earlier temporary id. Parents, edit targets and link endpoints must be opened records or earlier temporary creates. Save exact learner statements, not guesses. Do not use this for response preferences or larger reorganizing; finish with grove_ready and set memoryRequest so Grove's memory planner handles them.".into(),
             schema: json!({
                 "type":"object",
                 "properties":{
@@ -1110,7 +1122,7 @@ mod main_tests {
         );
         assert!(
             !prompt.contains("\"action\":\"memory\"")
-                && !prompt.contains("prepare a small memory change")
+                && !prompt.contains("prepare a small course-memory change")
         );
     }
 
@@ -1229,7 +1241,23 @@ mod main_tests {
         turn.native_tools = true;
         let prompt = tutor_step_prompt(&turn);
         assert!(prompt.contains("ALWAYS invoke exactly one function"));
+        assert!(prompt.contains("memory planner"));
         assert!(!prompt.contains("raw name="));
+    }
+
+    #[test]
+    fn native_ready_can_hand_memory_work_to_planner() {
+        let ctx = r#"{"course":true,"canMemoryRequest":true}"#;
+        let mut turn = step_turn(ctx, false);
+        turn.native_tools = true;
+        let tools = native_tool_definitions(&turn);
+        let ready = tools
+            .iter()
+            .find(|tool| tool.wire_name == "grove_ready")
+            .expect("ready tool");
+        let props = ready.schema["properties"].as_object().unwrap();
+        assert!(props.contains_key("memoryRequest"));
+        assert!(ready.description.contains("memoryRequest"));
     }
 
     #[test]
@@ -1248,6 +1276,7 @@ mod main_tests {
         assert!(!props.contains_key("images"));
         assert!(!props.contains_key("pages"));
         assert!(!props.contains_key("rule"));
+        assert!(!props.contains_key("memoryRequest"));
 
         let mut turn = step_turn(r#"{"course":true}"#, false);
         turn.native_tools = true;
@@ -1306,6 +1335,11 @@ mod main_tests {
         let mut turn = step_turn(ctx, false);
         turn.native_tools = true;
         let tools = native_tool_definitions(&turn);
+        let memory = tools
+            .iter()
+            .find(|tool| tool.wire_name == "grove_memory")
+            .expect("memory tool");
+        assert!(memory.description.contains("memory planner"));
         let mut calls = vec![];
         collect_native_call_chunks(
             &json!({"tool_calls":[{"index":0,"function":{"name":"grove_memory","arguments":r#"{"changes":[{"op":"create","id":"prefs","parent":"root","kind":"folder","title":"Preferences"},{"op":"create","id":"style","parent":"prefs","kind":"note","title":"Style","text":" concise "}]}"#}}]}),
@@ -1339,9 +1373,10 @@ mod main_tests {
     #[test]
     fn tutor_step_memory_only_when_canstage() {
         let prompt = tutor_step_prompt(&step_turn("{\"canStage\":true}", false));
-        assert!(prompt.contains("prepare a small memory change"));
+        assert!(prompt.contains("prepare a small course-memory change"));
+        assert!(prompt.contains("memoryRequest"));
         let without = tutor_step_prompt(&step_turn("{\"canStage\":false}", false));
-        assert!(!without.contains("prepare a small memory change"));
+        assert!(!without.contains("prepare a small course-memory change"));
     }
 
     #[test]
@@ -1354,7 +1389,7 @@ mod main_tests {
         // "open" alone cannot serve because the base prompt itself uses the word
         let read = prompt.find("To inspect records").unwrap();
         let tools = prompt.find("External tools are listed").unwrap();
-        let memory = prompt.find("prepare a small memory change").unwrap();
+        let memory = prompt.find("prepare a small course-memory change").unwrap();
         assert!(base < route && route < read && read < tools && tools < memory);
     }
 
