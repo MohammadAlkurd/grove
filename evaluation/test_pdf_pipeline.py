@@ -561,7 +561,9 @@ class PdfPipelineTest(unittest.TestCase):
                 written.append(body)
                 count = len([entry for entry in written if entry.get("stream")])
                 if count <= 2:
-                    payload = native_chunks("latex_create_pdf", json.dumps({"source": "hello" + str(count), "title": "Hello"}))
+                    plural = "two PDFs" in json.dumps(body)
+                    title = "Goodbye" if count == 2 and plural else "Hello"
+                    payload = native_chunks("latex_create_pdf", json.dumps({"source": "hello" + str(count), "title": title}))
                 else:
                     payload = native_chunks("grove_ready", json.dumps({"reason": "The document exists."}))
                 self.send_response(200)

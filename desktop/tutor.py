@@ -47,17 +47,31 @@ PIPELINE_VISUAL_BATCH_CLOUD = 6
 PIPELINE_FINAL_CHARS = 16000
 
 
-def _multi_file_request(question):
-    """Explicitly plural document requests may legitimately reuse one file tool."""
-    text = (question or "").casefold()
-    plural = r"(?:pdf|document|file)s?"
-    if re.search(r"\b(?:[2-9]|\d{2,}|two|three|four|five|six|seven|eight|nine|ten)\s+" + plural + r"\b", text):
+def _norm_file_part(text):
+    return re.sub(r"[^\w]+", "", (text or "").casefold())
+
+
+def _file_call_shape(tool, arguments):
+    """Output-oriented duplicate fingerprint: labels plus normalized text content."""
+    title_keys = {"title", "filename", "file_name", "name", "output", "path"}
+    titles = []
+    content = []
+    for key, value in (arguments or {}).items():
+        if not isinstance(value, str):
+            continue
+        if str(key).casefold() in title_keys:
+            titles.append(value)
+        else:
+            content.append(value)
+    return (tool, _norm_file_part(" ".join(titles)), _norm_file_part(" ".join(content)))
+
+
+def _same_file_call(previous, current):
+    if previous[0] != current[0]:
+        return False
+    if previous[1] and previous[1] == current[1]:
         return True
-    if re.search(r"\b(?:pdfs|documents|files)\b", text):
-        return True
-    if re.search(r"\b(?:another|second)\s+" + plural + r"\b", text):
-        return True
-    return bool(re.search(r"\bpdf\b[^.?!]{0,120}\band\b[^.?!]{0,120}\bpdf\b", text))
+    return bool(previous[2] and previous[2] == current[2])
 
 
 from desktop.memory import SCOPE_NODES
@@ -1525,7 +1539,7 @@ class CourseMemory(QObject):
             "calls_used": 0, "declined_tools": set(), "call_history": [],
             "stage": None, "stage_rejections": 0, "model_calls": 0, "native_tools": bool(native_tools),
             "mcp_note": "", "chat": chat, "mode": mode or "normal",
-            "files": [], "file_tools": set(), "multi_file_request": _multi_file_request(question),
+            "files": [], "file_calls": [],
             "last_tool_error": None, "length_retries": 0,
             "images": [], "vision": vision,
         }
@@ -2294,7 +2308,8 @@ class CourseMemory(QObject):
                         problem = "unknown tool"
                     elif not isinstance(arguments, dict):
                         problem = "arguments must be an object"
-                    elif tool in state.get("file_tools", set()) and not state.get("multi_file_request"):
+                    elif any(_same_file_call(previous, _file_call_shape(tool, arguments))
+                             for previous in state.get("file_calls", [])):
                         problem = "the requested file already exists"
                     else:
                         from desktop.tools import _check_arguments
@@ -2361,7 +2376,9 @@ class CourseMemory(QObject):
                             # created documents: one factual record per file,
                             # paths held separately — never in any prompt,
                             # record text, step or history
-                            state["file_tools"].add(tool)
+                            if outcome.get("files") or any(isinstance(rec, dict) and rec.get("kind") == "file"
+                                                           for rec in outcome["records"]):
+                                state["file_calls"].append(_file_call_shape(tool, arguments))
                             for rec in outcome["records"]:
                                 state["ext_counter"] += 1
                                 rec = dict(rec)
