@@ -125,7 +125,7 @@ class PdfPipelineTest(unittest.TestCase):
 
 
 
-    def test_injected_tool_call_is_not_preempted_by_document_pipeline(self):
+    def test_injected_tool_call_preserves_document_evidence(self):
         from desktop.grove import ChatBridge
         from desktop.memory import PinnedMemory
         bridge = ChatBridge(memory=PinnedMemory(self.root / "memory-injected.db"))
@@ -133,15 +133,17 @@ class PdfPipelineTest(unittest.TestCase):
         shelf = [dict(self.doc, id="shinject", kind="pdf")]
         outcome = {}
         activity = []
-        bridge._course.route(0, {"api": "ollama", "port": 1}, "demo", "create a pdf exam based on pages 1-2",
+        bridge._course.route(0, {"api": "ollama", "port": 1}, "demo", "summarise chapter 4",
                              lambda session, error: outcome.update(session=session, error=error),
                              course=False, mcp=False, shelf=shelf, vision="no", invocations=activity,
                              injected_call={"action": "ready"})
         deadline = time.time() + 8
         while time.time() < deadline and "session" not in outcome and "error" not in outcome:
             QTest.qWait(30)
-        self.assertFalse(any("Reading pipeline" in str(i.get("label")) for i in activity))
+        self.assertTrue(any("Reading pipeline" in str(i.get("label")) for i in activity), activity)
         self.assertTrue(any(str(i.get("label")) == "Step 1" for i in activity), activity)
+        self.assertIn("session", outcome, outcome)
+        self.assertEqual([p["page"] for p in outcome["session"].get("bookPages") or []], [5, 6, 7])
 
     def test_document_evidence_reaches_answer_when_course_memory_is_off(self):
         from desktop.grove import ChatBridge

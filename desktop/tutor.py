@@ -1613,6 +1613,14 @@ class CourseMemory(QObject):
                     pngs = [r["png"] for r in chosen if r.get("png")]
                     if pngs:
                         session["bookImages"] = pngs
+            if session and state.get("pipeline_book_pages") and not session.get("bookPages"):
+                session["bookPages"] = [dict(page) for page in state["pipeline_book_pages"]]
+            if session and state.get("pipeline_notes"):
+                existing = [str(note) for note in session.get("stepNotes") or []]
+                for note in state["pipeline_notes"]:
+                    if note not in existing:
+                        existing.append(note)
+                session["stepNotes"] = existing
             # external evidence gathered this turn always reaches the answer —
             # even when a LATER step fails, is interrupted or times out: what was
             # genuinely kept is never silently discarded. Unlike records, pages
@@ -1738,6 +1746,8 @@ class CourseMemory(QObject):
                 context["lastToolError"] = dict(state["last_tool_error"])
             if state["steps"]:
                 context["steps"] = list(state["steps"])
+            if state.get("pipeline_notes"):
+                context["pipelineEvidence"] = "\n\n".join(state["pipeline_notes"])[:PIPELINE_FINAL_CHARS]
             if course:
                 if chat.misses:
                     context["missingRule"] = chat.misses[-1]["rule"]
@@ -2624,13 +2634,33 @@ class CourseMemory(QObject):
         def pipe_finish(session, error=""):
             finish(session, error)
 
+        def pipe_continue_or_finish(session):
+            """Finish normally, or hand extracted evidence to a re-entered tool call.
+
+            A native tool call recovered from the final answer starts a second
+            route pass. The document still has to be read on that pass, but the
+            injected call must run afterwards; keeping the evidence in route
+            state prevents the tool correction/finish steps from losing it.
+            """
+            if state.get("injected_call") is None:
+                pipe_finish(session)
+                return
+            pages = [dict(page) for page in session.get("bookPages") or [] if isinstance(page, dict)]
+            notes = [str(note) for note in session.get("stepNotes") or [] if str(note).strip()]
+            if pages:
+                state["pipeline_book_pages"] = pages
+                state["book_pages"] = [dict(page) for page in pages]
+            if notes:
+                state["pipeline_notes"] = notes
+            dispatch()
+
         def pipe_manual_fallback(reason):
             detail = str(reason or "The PDF has little embedded text and this model cannot inspect page images.")[:300]
             note = ("[Harness fallback] Grove could not reliably read the requested PDF pages: " + detail +
                     " Ask the learner to send the needed pages as text, or as a small number of page images. "
                     "Do not claim the PDF was read or summarize unseen pages.")
-            pipe_finish({"records": dict(state["opened"]), "lookupExhausted": True,
-                         "stepNotes": [note]})
+            pipe_continue_or_finish({"records": dict(state["opened"]), "lookupExhausted": True,
+                                     "stepNotes": [note]})
 
         def pipe_store_batch(key, transcript, cache=True):
             pipe = state["pipe"]
@@ -2723,8 +2753,8 @@ class CourseMemory(QObject):
                 activity.append(invocation)
                 for p in pages:
                     pipe.setdefault("exact_pages", []).append(
-                        {"title": pipe["doc"]["title"], "page": p["page"], "label": p.get("label") or str(p["page"]),
-                         "text": (p.get("text") or "")[:3500]})
+                        {"id": pipe["doc"]["id"], "title": pipe["doc"]["title"], "page": p["page"],
+                         "label": p.get("label") or str(p["page"]), "text": (p.get("text") or "")[:3500]})
                 pipe_store_batch(key, transcript, cache=False)
                 pipe["idx"] += 1
                 self.changed.emit()
@@ -2789,7 +2819,7 @@ class CourseMemory(QObject):
                        "stepNotes": notes}
             if use_exact_pages:
                 session["bookPages"] = exact
-            pipe_finish(session)
+            pipe_continue_or_finish(session)
 
         def pipe_compress_roll(part_idx):
             pipe = state["pipe"]
@@ -2805,8 +2835,8 @@ class CourseMemory(QObject):
                 if pipe.get("errors"):
                     notes.append("[Harness warning] Some pages or batches failed: " + "; ".join(pipe["errors"])[:500])
                 notes.append(digest)
-                pipe_finish({"records": dict(state["opened"]), "lookupExhausted": True,
-                             "stepNotes": notes})
+                pipe_continue_or_finish({"records": dict(state["opened"]), "lookupExhausted": True,
+                                         "stepNotes": notes})
                 return
             invocation = {"label": "Compressing transcript", "running": True,
                           "t0": time.monotonic(), "kind": "step", "thinking": "",
@@ -2950,7 +2980,7 @@ class CourseMemory(QObject):
             if self._routes.get(index) is not state:
                 return
             pipe_doc = pipe_candidate()
-            if state.get("injected_call") is None and pipe_doc is not None and start_document_pipeline(pipe_doc):
+            if pipe_doc is not None and start_document_pipeline(pipe_doc):
                 return
             if course:
                 # deterministic named-course lookup first — but ONLY when the model
