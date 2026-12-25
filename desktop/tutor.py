@@ -1932,8 +1932,8 @@ class CourseMemory(QObject):
                 opened_ids = ", ".join(str(node_id) for node_id in opened_now)
                 if len(opened_ids) <= 900:
                     state_suffix += ("\n\n[Grove: opened memory records are " + opened_ids +
-                                     ". Only these ids are opened. Child ids listed inside them are visible but not open; use " +
-                                     open_action + " before editing or linking them.]")
+                                     ". Only these ids are opened. If an edit or link endpoint is not in this list, use " +
+                                     open_action + " before editing or linking it.]")
             if state_suffix:
                 latest = dict(wire_messages[-1])
                 latest["content"] = str(latest.get("content", "")) + state_suffix
