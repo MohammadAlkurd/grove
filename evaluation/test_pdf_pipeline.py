@@ -539,7 +539,7 @@ class PdfPipelineTest(unittest.TestCase):
 
 
 
-    def test_file_creating_tool_is_not_reexecuted_in_same_turn(self):
+    def _run_fileguard(self, question, database):
         import threading
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
         written = []
@@ -588,11 +588,11 @@ class PdfPipelineTest(unittest.TestCase):
 
         from desktop.grove import ChatBridge
         from desktop.memory import PinnedMemory
-        bridge = ChatBridge(memory=PinnedMemory(self.root / "memory-fileguard.db"))
+        bridge = ChatBridge(memory=PinnedMemory(self.root / database))
         self.addCleanup(bridge.close)
         outcome = {}
         activity = []
-        bridge._course.route(0, {"api": "openai", "port": server.server_port}, "demo", "Create a PDF",
+        bridge._course.route(0, {"api": "openai", "port": server.server_port}, "demo", question,
                              lambda session, error: outcome.update(session=session, error=error),
                              course=False, mcp=True, flow=FakeFlow(), invocations=activity,
                              native_tools=True)
@@ -600,8 +600,18 @@ class PdfPipelineTest(unittest.TestCase):
         while time.time() < deadline and "session" not in outcome and "error" not in outcome:
             QTest.qWait(30)
         self.assertIn("session", outcome, (outcome, activity))
+        return calls, activity, outcome
+
+    def test_file_creating_tool_is_not_reexecuted_in_same_turn(self):
+        calls, activity, _ = self._run_fileguard("Create a PDF", "memory-fileguard.db")
         self.assertEqual(len(calls), 1, (calls, activity))
         self.assertTrue(any("file already exists" in str(item.get("summary")) for item in activity), activity)
+
+    def test_plural_file_request_can_create_two_documents(self):
+        calls, activity, _ = self._run_fileguard(
+            "Create two PDFs: one saying hello and one saying goodbye", "memory-fileguard-plural.db")
+        self.assertEqual(len(calls), 2, (calls, activity))
+        self.assertFalse(any("file already exists" in str(item.get("summary")) for item in activity), activity)
 
 
 if __name__ == "__main__":

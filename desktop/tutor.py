@@ -46,6 +46,20 @@ PIPELINE_VISUAL_BATCH_LOCAL = 4
 PIPELINE_VISUAL_BATCH_CLOUD = 6
 PIPELINE_FINAL_CHARS = 16000
 
+
+def _multi_file_request(question):
+    """Explicitly plural document requests may legitimately reuse one file tool."""
+    text = (question or "").casefold()
+    plural = r"(?:pdf|document|file)s?"
+    if re.search(r"\b(?:[2-9]|\d{2,}|two|three|four|five|six|seven|eight|nine|ten)\s+" + plural + r"\b", text):
+        return True
+    if re.search(r"\b(?:pdfs|documents|files)\b", text):
+        return True
+    if re.search(r"\b(?:another|second)\s+" + plural + r"\b", text):
+        return True
+    return bool(re.search(r"\bpdf\b[^.?!]{0,120}\band\b[^.?!]{0,120}\bpdf\b", text))
+
+
 from desktop.memory import SCOPE_NODES
 from desktop.qtutil import delete_later
 
@@ -1511,7 +1525,8 @@ class CourseMemory(QObject):
             "calls_used": 0, "declined_tools": set(), "call_history": [],
             "stage": None, "stage_rejections": 0, "model_calls": 0, "native_tools": bool(native_tools),
             "mcp_note": "", "chat": chat, "mode": mode or "normal",
-            "files": [], "file_tools": set(), "last_tool_error": None, "length_retries": 0,
+            "files": [], "file_tools": set(), "multi_file_request": _multi_file_request(question),
+            "last_tool_error": None, "length_retries": 0,
             "images": [], "vision": vision,
         }
         # every model dispatch is one inspectable invocation; thinking is shown
@@ -2279,7 +2294,7 @@ class CourseMemory(QObject):
                         problem = "unknown tool"
                     elif not isinstance(arguments, dict):
                         problem = "arguments must be an object"
-                    elif tool in state.get("file_tools", set()):
+                    elif tool in state.get("file_tools", set()) and not state.get("multi_file_request"):
                         problem = "the requested file already exists"
                     else:
                         from desktop.tools import _check_arguments
