@@ -1959,7 +1959,7 @@ class CourseMemory(QObject):
                 )
                 page_cap = 6 if len(state.get("shelf") or []) >= 2 else 4
                 if len(reads) >= page_cap:
-                    page_instruction = "The textbook page reading limit is reached. Do not request more pages; choose ready with the pages already read."
+                    page_instruction = "The textbook page reading limit is reached. Do not request more pages; use the pages already read as evidence, and choose ready when no other action is needed."
                 else:
                     page_instruction = ("If coverage is sufficient choose ready; otherwise choose an unread page. "
                                         "At most {} pages can be read this turn.".format(page_cap))

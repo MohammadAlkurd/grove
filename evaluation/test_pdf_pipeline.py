@@ -675,7 +675,8 @@ class PdfPipelineTest(unittest.TestCase):
         self.assertGreater(note_at, excerpt_at, content)
         capped = streamed[4]["messages"][-1]["content"]
         self.assertIn("textbook page reading limit is reached", capped)
-        self.assertIn("choose ready with the pages already read", capped)
+        self.assertIn("use the pages already read as evidence", capped)
+        self.assertIn("choose ready when no other action is needed", capped)
 
 
 if __name__ == "__main__":
