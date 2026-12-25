@@ -1957,10 +1957,15 @@ class CourseMemory(QObject):
                     "{} page {}".format(str(read.get("title", ""))[:40], read.get("page"))
                     for read in reads[:6]
                 )
+                page_cap = 6 if len(state.get("shelf") or []) >= 2 else 4
+                if len(reads) >= page_cap:
+                    page_instruction = "The textbook page reading limit is reached. Do not request more pages; choose ready with the pages already read."
+                else:
+                    page_instruction = ("If coverage is sufficient choose ready; otherwise choose an unread page. "
+                                        "At most {} pages can be read this turn.".format(page_cap))
                 latest["content"] += (
                     "\n\n[Grove: textbook pages already read this turn: " + read_names[:300] +
-                    ". Do not request them again. If coverage is sufficient choose ready; "
-                    "otherwise choose an unread page.]"
+                    ". Do not request them again. " + page_instruction + "]"
                 )
                 rendered = [r["png"] for r in reads if r.get("png")]
                 if rendered:

@@ -638,10 +638,10 @@ class PdfPipelineTest(unittest.TestCase):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 written.append(body)
                 count = len([entry for entry in written if entry.get("stream")])
-                if count == 1:
-                    payload = native_chunks("grove_page", json.dumps({"id": "shread", "page": 5, "reason": "Read the chapter start."}))
+                if count <= 4:
+                    payload = native_chunks("grove_page", json.dumps({"id": "shread", "page": 4 + count, "reason": "Read the next page."}))
                 else:
-                    payload = native_chunks("grove_ready", json.dumps({"reason": "The page is read."}))
+                    payload = native_chunks("grove_ready", json.dumps({"reason": "The pages are read."}))
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
                 self.end_headers()
@@ -673,6 +673,9 @@ class PdfPipelineTest(unittest.TestCase):
         note_at = content.find("[Grove: textbook pages already read this turn: history page 5")
         self.assertGreaterEqual(excerpt_at, 0, content)
         self.assertGreater(note_at, excerpt_at, content)
+        capped = streamed[4]["messages"][-1]["content"]
+        self.assertIn("textbook page reading limit is reached", capped)
+        self.assertIn("choose ready with the pages already read", capped)
 
 
 if __name__ == "__main__":
