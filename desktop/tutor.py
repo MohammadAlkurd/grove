@@ -786,6 +786,18 @@ def shelf_catalog(items):
     return entries
 
 
+def _repair_json_escapes(text):
+    """Small models writing math notes emit LaTeX inside JSON strings —
+    \\oplus, \\times, \\} — and \\o is not a valid JSON escape, so strict
+    decoding rejects genuinely correct work (measured: gemma-27b died twice
+    on this in one turn and the whole task failed). The repair is not a
+    guess: an invalid escape sequence has exactly one sensible reading, a
+    literal backslash. Valid escapes (\\n \\t \\" \\\\ \\uXXXX ...) are
+    untouched; only lone/invalid backslashes double up."""
+    return re.sub(r'\\(?![\\"/bfnrt]|u[0-9a-fA-F]{4})', r'\\\\', text)
+
+
+
 def parse_step_reply(reply, tools=None):
     """One JSON object, optionally fenced, optionally followed by raw blocks.
     Native tool-call forms are converted to the normal call action when
@@ -818,11 +830,22 @@ def parse_step_reply(reply, tools=None):
     except (ValueError, RecursionError) as error:
         message = str(error).lower()
         if "escape" in message:
-            converted = convert_native_call(text, tools)
-            if converted is not None:
-                return converted, {}, ""
-            return None, {}, "bad_escape"
-        return None, {}, "unparseable"
+            repaired = _repair_json_escapes(text)
+            if repaired != text:
+                try:
+                    parsed, endpos = json.JSONDecoder().raw_decode(repaired)
+                except (ValueError, RecursionError):
+                    converted = convert_native_call(text, tools)
+                    if converted is not None:
+                        return converted, {}, ""
+                    return None, {}, "bad_escape"
+            else:
+                converted = convert_native_call(text, tools)
+                if converted is not None:
+                    return converted, {}, ""
+                return None, {}, "bad_escape"
+        else:
+            return None, {}, "unparseable"
     if not isinstance(parsed, dict):
         return None, {}, "unparseable"
     raws, ok = _raw_blocks(text[endpos:])
