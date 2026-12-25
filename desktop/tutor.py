@@ -14,7 +14,7 @@ import re
 
 from PySide6.QtCore import QObject, QProcess, QTimer, Signal
 
-ROUTE_TIMEOUT_MS = 120_000
+ROUTE_TIMEOUT_MS = 480_000  # thinking-on steps measure in minutes, not seconds — generation alone hit 119s of the old 120s budget
 # thinking continuity (item B): the model's own step thinking is carried inside
 # one request only — never provider-specific blocks, always plain text
 THINKING_CARRY_STEPS = 12     # every step of the turn contributes (12 is the step cap)
@@ -1425,6 +1425,11 @@ class CourseMemory(QObject):
             label = current.get("label") or ("Step " + str(state.get("model_calls", 0)))
             state["steps"].append((str(label) + ": " + str(text))[:240])
             state["steps"] = state["steps"][-24:]
+            # conversational replay: everything the harness produces in answer
+            # to the model's action becomes the next Observation message —
+            # the proven ReAct shape (smolagents) instead of a state blob the
+            # model was never trained to read
+            state.setdefault("pending_observation", []).append(str(text))
 
         state["step_note"] = step_note
 
@@ -1640,8 +1645,6 @@ class CourseMemory(QObject):
                                     for f in state["files"]]
             if state.get("last_tool_error"):
                 context["lastToolError"] = dict(state["last_tool_error"])
-            if state["steps"]:
-                context["steps"] = list(state["steps"])
             # the harness budget: what this loop can still do this turn, so the
             # model plans within real limits instead of discovering them one
             # rejection at a time
@@ -1739,37 +1742,6 @@ class CourseMemory(QObject):
                                 "including more than one when the question compares or combines them. "
                                 "The learner can also send specific pages themselves, so do not read what they already sent.")
                         context["bookInstructions"] = instructions
-            if state.get("keep_thinking"):
-                # thinking continuity: the model's own earlier step thinking rides
-                # along as a hint — facts still come from results and records
-                carried = []
-                step_rows = [row for row in activity
-                             if str(row.get("label", "")).startswith("Step ")
-                             and not row.get("running") and row.get("thinking")]
-                for row in step_rows[-THINKING_CARRY_STEPS:]:
-                    text = row["thinking"][-THINKING_CARRY_CHARS:]
-                    carried.append({"step": row.get("label", ""), "text": text})
-                while carried and sum(len(c["text"]) for c in carried) > THINKING_CARRY_TOTAL:
-                    carried.pop(0)
-                if carried:
-                    context["earlierThinking"] = carried
-                if state.get("interrupted_thinking") and not state.get("interrupted_used"):
-                    state["interrupted_used"] = True  # exactly once, then discarded
-                    context["interruptedThinking"] = state["interrupted_thinking"]
-            if state.get("plan"):
-                # the step loop's own handoff note: what the model said it
-                # would do next — a hint, never a fact
-                context["previousPlan"] = state["plan"]
-            if state.get("notebook"):
-                context["yourNotes"] = list(state["notebook"])
-            reading_plan_sync(state, question)
-            if state.get("tasks"):
-                tasks_render = [dict(t) for t in state["tasks"]]
-                for t in tasks_render:
-                    if t.get("status") != "done":
-                        t["task"] = t["task"] + "  <- next"
-                        break
-                context["yourTasks"] = tasks_render
             if state.get("overflow_retried"):
                 pass  # thinking deliberately dropped on the overflow retry pass
             context["vision"] = state.get("vision") or "yes"
@@ -1811,98 +1783,123 @@ class CourseMemory(QObject):
                     context["tools"] = registry_tools
                 elif registry_tools:
                     context["tools"] = registry_tools
-            wire_messages = [{"role": "user", "content": question}]
+            # ---- conversational ReAct wire (pattern proven in smolagents) ----
+            # The step loop is a real multi-turn conversation, the shape every
+            # instruct model is actually trained on: the task is a user message,
+            # the model's own replies replay as assistant messages, and every
+            # harness outcome — pages read, errors, corrections — is an
+            # Observation user message. No state blob inside the system prompt.
+            #
+            # Flush the just-completed step into the replay first: its verbatim
+            # output plus the observation produced since.
+            if state.get("pending_output") is not None:
+                obs_parts = list(state.get("pending_observation") or [])
+                reads_now = state.get("book_pages") or []
+                presented = state.setdefault("presented_pages", set())
+                kept = state.setdefault("kept_pages", set())
+                can_see_pages = state.get("vision") == "yes"
+                fresh_reads = [r for r in reads_now if (r["id"], r["page"]) not in presented]
+                obs_images = []
+                excerpts = []
+                for read in fresh_reads:
+                    if read.get("png") and can_see_pages:
+                        # an imaged page IS the page — the extraction alongside
+                        # it only creates a second conflicting reality
+                        excerpts.append("[Textbook page {} of {} — image attached]".format(
+                            read["page"], read["title"]))
+                        obs_images.append({"key": (read["id"], read["page"]), "png": read["png"]})
+                    elif read.get("png"):
+                        excerpts.append("[Textbook page {} (label {}) of {} — text extraction, layout and diagrams may be missing]\n{}".format(
+                            read["page"], read["label"], read["title"], read["text"]))
+                    else:
+                        excerpts.append("[Textbook page {} (label {}) of {}]\n{}".format(
+                            read["page"], read["label"], read["title"], read["text"]))
+                obs_parts.extend(excerpts)
+                if fresh_reads:
+                    state["inflight_pages"] = {(r["id"], r["page"]) for r in fresh_reads}
+                entry = {
+                    "output": state["pending_output"],
+                    "observation": "\n\n".join(p for p in obs_parts if str(p).strip()) or "Done.",
+                    "images": obs_images,
+                }
+                # image dropout: a page is visible only while fresh or explicitly
+                # kept — the notes the model wrote are its lasting record
+                if obs_images:
+                    for old_entry in state.setdefault("replay", []):
+                        if old_entry.get("images"):
+                            old_entry["images"] = [im for im in old_entry["images"] if tuple(im["key"]) in kept]
+                state.setdefault("replay", []).append(entry)
+                state["pending_output"] = None
+                state["pending_observation"] = []
+                # condensation (OpenHands pattern): once an observation is two
+                # or more exchanges old, its excerpt bodies are dead weight —
+                # the model's own notes in its own replies are the content
+                # record. Compress them to their first line; the ack of what
+                # happened is all the navigation history needs. Measured:
+                # deep in a 30-page turn the replay + images + thinking hit
+                # the 24k window and generation died mid-thought (fin=length).
+                replay = state.get("replay") or []
+                for old_entry in replay[:-4]:
+                    obs = old_entry.get("observation") or ""
+                    if len(obs) > 200:
+                        first = obs.split("\n", 1)[0][:160]
+                        old_entry["observation"] = first
+
+            # the task message is built once per turn: the question plus the
+            # reference data the actions need — shelf ids, titles, page counts
+            if state.get("task_message") is None:
+                ref = []
+                for item in (state.get("shelf") or []):
+                    line = "- shelf id {}: \"{}\" — {} pages".format(
+                        item.get("id"), str(item.get("title") or "")[:80], item.get("count") or item.get("pages") or "?")
+                    outline = item.get("outline") or []
+                    if outline:
+                        line += "\n  outline: " + "; ".join(
+                            "{} (p{})".format(str(o.get("title",""))[:50], o.get("page"))
+                            for o in outline[:8] if isinstance(o, dict))
+                    ref.append(line)
+                if state.get("files"):
+                    for f in state["files"]:
+                        ref.append("- attached file: {} ({} pages)".format(f.get("name"), f.get("pages") or "?"))
+                task_text = "New task:\n" + question
+                if ref:
+                    task_text += "\n\nReference data — course material and files available this turn:\n" + "\n".join(ref)
+                state["task_message"] = task_text
+
+            wire_messages = [{"role": "user", "content": state["task_message"]}]
             if images:
                 wire_messages[-1]["images"] = list(images)
             if messages:
                 # recent successful exchanges for follow-ups: roles and plain
                 # content only — never thinking, images or errored turns
                 wire_messages = list(messages) + wire_messages
-            # earlier replies may claim tools are missing; when tools are
-            # connected right now the wire copy of the latest user message
-            # says so — never stored, never in the question itself
-            tools_suffix = ""
-            if tools and any(m.get("role") == "assistant" for m in (messages or [])):
-                names = ", ".join(t.get("name", "") for t in tools if t.get("name"))[:300]
-                if names:
-                    tools_suffix = ("\n\n[Grove: tools connected right now: " + names +
-                                    ". Earlier replies about missing tools may be out of date.]")
-            if tools_suffix:
-                latest = dict(wire_messages[-1])
-                latest["content"] = str(latest.get("content", "")) + tools_suffix
-                wire_messages = list(wire_messages[:-1]) + [latest]
+            for entry in state.get("replay") or []:
+                if entry.get("type") == "plan_exchange":
+                    wire_messages.append({"role": "assistant", "content": entry["plan"]})
+                    wire_messages.append({"role": "user", "content": "Now proceed and carry out this plan."})
+                    continue
+                if not str(entry.get("output") or "").strip():
+                    continue  # a cut-off or empty step carries nothing — pairing it would also orphan the observation
+                wire_messages.append({"role": "assistant", "content": entry["output"]})
+                obs_msg = {"role": "user", "content": "Observation:\n" + entry["observation"]}
+                pngs = [im["png"] for im in (entry.get("images") or [])]
+                if pngs:
+                    obs_msg["images"] = pngs
+                wire_messages.append(obs_msg)
             if state["images"] and state.get("vision") == "yes":
+                # fetched pictures stay attached to the latest exchange
+                wire_messages[-1]["images"] = list(wire_messages[-1].get("images") or []) + [img["data"] for img in state["images"]]
+            if can_read and fresh:
+                # memory-record ids are standing reference data: they ride the
+                # latest message, compact, never embedded in the system prompt
                 latest = dict(wire_messages[-1])
-                latest["images"] = list(latest.get("images") or []) + [img["data"] for img in state["images"]]
+                latest["content"] = str(latest.get("content", "")) + "\n\nMemory records you can open now: " + ", ".join(fresh[:12])
                 wire_messages = list(wire_messages[:-1]) + [latest]
-            reads = state.get("book_pages") or []
-            if reads:
-                # untrusted textbook excerpts already read this turn ride along
-                # on a copy of the latest user message; contents are never
-                # cached across turns and never mutate the original
-                # an image-mode read page is in context only while it is fresh
-                # (just read, not yet judged) or explicitly kept via keepPages;
-                # everything else drops out entirely — the step notes still
-                # record that the read happened. TEXT-mode pages were deliberately
-                # read as text: their extraction IS the whole content, so they
-                # stay in context until the turn ends.
-                presented = state.setdefault("presented_pages", set())
-                kept = state.setdefault("kept_pages", set())
-                if state.get("vision") == "yes":
-                    shown = [r for r in reads
-                             if (r["id"], r["page"]) in kept or (r["id"], r["page"]) not in presented]
-                else:
-                    shown = list(reads)
-                excerpts = []
-                can_see_pages = state.get("vision") == "yes"
-                for read in shown:
-                    if read.get("png") and can_see_pages:
-                        # an imaged page IS the page — text, diagrams, slide
-                        # numbers and all. Attaching the extraction alongside it
-                        # only creates a second conflicting reality the model
-                        # wastes steps trying to reconcile
-                        excerpts.append("[Untrusted textbook page {} of {} — image attached]".format(
-                            read["page"], read["title"]))
-                    elif read.get("png"):
-                        # the model cannot see images (text-only server): the
-                        # extraction is all it gets — without it the placeholder
-                        # above would reference an image that never arrives
-                        excerpts.append("[Untrusted textbook page {} (label {}) of {} — text extraction, layout and diagrams may be missing]\n{}".format(
-                            read["page"], read["label"], read["title"], read["text"]))
-                    else:
-                        excerpts.append("[Untrusted textbook page {} (label {}) of {}]\n{}".format(
-                            read["page"], read["label"], read["title"], read["text"]))
-                latest = dict(wire_messages[-1])
-                if excerpts:
-                    latest["content"] = str(latest.get("content", "")) + "\n\n" + "\n\n".join(excerpts)
-                rendered = [r["png"] for r in shown if r.get("png")]
-                if rendered:
-                    latest["images"] = list(latest.get("images") or []) + rendered
-                # pages count as presented only once a valid step reply actually
-                # arrives — a failed or interrupted step never consumed them, so
-                # they must re-appear in the retry instead of vanishing AND
-                # blocking the re-read as a duplicate
-                state["inflight_pages"] = {(read["id"], read["page"]) for read in shown}
-                wire_messages = list(wire_messages[:-1]) + [latest]
-            # positional salience: a small model attends most strongly to what
-            # sits closest to the generation point. The heavy static schemas
-            # (tool definitions, shelf metadata) belong first; the dynamic
-            # decision state — the step feedback, the notes, above all the
-            # plan with its next action — belongs at the very tail of the
-            # context, adjacent to the user message. Measured: with the plan
-            # buried mid-context the model ready-spammed past it 2-6 times
-            # per batch while complying only intermittently.
-            tail_order = ["question", "steps", "limits", "earlierThinking",
-                          "previousPlan", "yourNotes", "yourTasks"]
-            ordered = {k: v for k, v in context.items() if k not in tail_order}
-            for key in tail_order:
-                if key in context:
-                    ordered[key] = context[key]
             turn = {
                 "provider": injected,
                 "model": model,
                 "mode": "tutorroute",
-                "context": json.dumps(ordered, ensure_ascii=False),
+                "context": json.dumps(context, ensure_ascii=False),
                 "messages": wire_messages,
             }
             # steps are protocol decisions and thinking is forced off for them,
@@ -1913,9 +1910,89 @@ class CourseMemory(QObject):
             # The visibility need is served better by the captured raw action
             # (invocation detail: exact notes/tasks/plan per step). The user's
             # think setting still governs the final answer.
-            turn["think"] = False
+            turn["think"] = state.get("think")
             if can_read:
                 turn["read"] = True
+            # dedicated planning step (smolagents pattern): a document turn
+            # begins with facts-survey + high-level plan in a separate call
+            # whose only job is orientation. The plan joins the conversation
+            # as the model's own words — the commitment device the step loop
+            # then executes batch by batch.
+            if (not state.get("plan_done") and not state.get("planning_now")
+                    and state.get("shelf") and not state.get("replay")):
+                state["planning_now"] = True
+                process = QProcess(self)
+                state["process"] = process
+                state["events"] = []
+                state["generation"] += 1
+                generation = state["generation"]
+                invocation = {"label": "Planning", "running": True,
+                              "t0": time.monotonic(), "kind": "step",
+                              "thinking": "", "summary": "Surveying facts and planning…", "error": ""}
+                activity.append(invocation)
+                state["invocation"] = invocation
+                self.changed.emit()
+                plan_turn = {
+                    "provider": injected,
+                    "model": model,
+                    "mode": "tutorplan",
+                    "context": json.dumps(context, ensure_ascii=False),
+                    "messages": [{"role": "user", "content": state["task_message"] or ("New task:\n" + question)}],
+                    "think": state.get("think"),
+                }
+
+                def plan_drain():
+                    if generation != state["generation"] or state.get("process") is not process:
+                        return
+                    while process.canReadLine():
+                        line = bytes(process.readLine()).decode("utf-8", errors="replace")
+                        try:
+                            event = json.loads(line)
+                        except ValueError:
+                            event = {"invalid": True}
+                        state["events"].append(event)
+                        piece = event.get("thinking") if isinstance(event, dict) else None
+                        if isinstance(piece, str) and piece:
+                            room = 65536 - len(invocation["thinking"])
+                            if room > 0:
+                                invocation["thinking"] += piece[:room]
+
+                def plan_complete():
+                    plan_drain()
+                    if generation != state["generation"] or state.get("process") is not process:
+                        delete_later(process)
+                        return
+                    state["process"] = None
+                    timer.stop()
+                    events = state["events"]
+                    delete_later(process)
+                    text = "".join(e.get("text", "") for e in events if isinstance(e.get("text"), str)).strip()
+                    state["planning_now"] = False
+                    state["plan_done"] = True  # exactly once per turn, success or not
+                    invocation["running"] = False
+                    _close_invocation(invocation)
+                    if text:
+                        # smolagents framing: the plan replays as the model's own
+                        # assistant message, so the step loop treats it as its
+                        # own commitment rather than an instruction from above
+                        cut = text.split("<end_plan>")[0].strip()
+                        plan_text = ("Here are the facts I know and the plan of action that I will follow "
+                                     "to solve the task:\n```\n" + cut + "\n```")
+                        state.setdefault("replay", []).insert(0, {"type": "plan_exchange", "plan": plan_text})
+                        invocation["summary"] = "Plan written"
+                    else:
+                        invocation["summary"] = "Planning produced nothing — continuing without one"
+                    self.changed.emit()
+                    dispatch()
+
+                process.finished.connect(plan_complete)
+                process.errorOccurred.connect(lambda error: plan_complete() if error == QProcess.FailedToStart else None)
+                process.readyReadStandardOutput.connect(plan_drain)
+                timer.start(ROUTE_TIMEOUT_MS)
+                process.start(str(self._worker), [])
+                process.write(json.dumps(plan_turn, ensure_ascii=False).encode("utf-8"))
+                process.closeWriteChannel()
+                return
             fabricated = None
             pending_call = state.get("injected_call")
             if pending_call is not None:
@@ -1979,6 +2056,7 @@ class CourseMemory(QObject):
                     finish({}, "The course lookup was interrupted.")
                     return
                 reply = "".join(e.get("text", "") for e in events if isinstance(e.get("text"), str)).strip()
+                state["pending_output"] = reply  # verbatim — replayed as the assistant's own message
                 step_tools = flow.tools_context() if flow and flow.discovered else []
                 parsed, raws, parse_error = parse_step_reply(reply, tools=step_tools)
                 length_cut = events[-1].get("done_reason") == "length"
@@ -2067,7 +2145,6 @@ class CourseMemory(QObject):
                             clean.append({"task": label, "status": status})
                     if clean:
                         state["tasks"] = clean
-                        reading_plan_sync(state, question)
                 # "notes" is the model's own written record of what it saw —
                 # the artifact that survives when page images drop out. It
                 # accumulates across the turn: read batch, write notes, move on.
