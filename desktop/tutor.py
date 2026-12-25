@@ -779,8 +779,11 @@ def resolve_document_scope(doc, question):
             if page <= start:
                 continue
             title = str(entry.get("title", ""))
-            if kind == "chapter" and target.isdigit() and not re.search(r"\bchapter\s+\d+\b", title, re.I):
-                continue  # subsection bookmarks belong to the chapter being read
+            if kind == "chapter" and target.isdigit():
+                boundary = re.search(r"\bchapter\s+\d+\b", title, re.I) or re.search(
+                    r"\b(appendix|references|bibliography|glossary|index)\b", title, re.I)
+                if not boundary:
+                    continue  # subsection bookmarks belong to the chapter being read
             later.append(page)
         end = min(later) - 1 if later else total
         end = max(start, min(total, end))

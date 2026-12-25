@@ -83,6 +83,16 @@ class PdfPipelineTest(unittest.TestCase):
         scope = resolve_document_scope(doc, "summarise chapter 4")
         self.assertEqual((scope["start"], scope["end"]), (5, 7))
 
+
+    def test_chapter_outline_stops_before_appendix(self):
+        doc = dict(self.doc, count=9, outline=[
+            {"page": 5, "title": "Chapter 4: The flood"},
+            {"page": 6, "title": "Causes"},
+            {"page": 9, "title": "Appendix A: Timeline"},
+        ])
+        scope = resolve_document_scope(doc, "summarise chapter 4")
+        self.assertEqual((scope["start"], scope["end"]), (5, 8))
+
     def test_route_extracts_chapter_without_model_call(self):
         from desktop.grove import ChatBridge
         from desktop.memory import PinnedMemory
