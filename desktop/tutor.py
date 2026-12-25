@@ -827,7 +827,17 @@ def parse_step_reply(reply, tools=None):
         return None, {}, "unparseable"
     raws, ok = _raw_blocks(text[endpos:])
     if not ok:
-        return None, {}, "unparseable"
+        # Cline's parser-tolerance lesson, measured in the wire captures: small
+        # models emit a valid first action then aspirational noise — a second
+        # JSON object ("ready" after "page"), commentary, markdown. The first
+        # object is genuinely correct work; rejecting it discards the read and
+        # confuses the model (it then skips ahead, leaving gaps). Accept the
+        # first object and drop noise that contains no raw-block content; a
+        # mangled <raw> block still fails because real content is at stake.
+        trailing = text[endpos:]
+        if "<raw" in trailing:
+            return None, {}, "unparseable"
+        raws = {}
     if "action" not in parsed:
         converted = _normalize_call_shape(parsed, tools)
         if converted is not None:
