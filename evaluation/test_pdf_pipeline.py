@@ -560,9 +560,12 @@ class PdfPipelineTest(unittest.TestCase):
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 requests.append(body)
-                request = "x" * 2100 if len(requests) == 1 else "Remember the learner's preferred response format."
+                stream_count = sum(1 for item in requests if item.get("stream"))
+                request = ("x" * 2100 if stream_count == 1
+                           else "Remember the learner's preferred response format.")
                 payload = native_chunks("grove_ready", json.dumps({
                     "reason": "The learner asks for a response preference.",
+                    "observation": "Repeated tutoring note.",
                     "memoryRequest": request}))
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
@@ -589,8 +592,59 @@ class PdfPipelineTest(unittest.TestCase):
         self.assertIn("session", outcome, outcome)
         self.assertEqual(outcome["session"].get("memoryRequest"),
                          "Remember the learner's preferred response format.")
-        self.assertEqual(len(requests), 2, (requests, activity))
+        stream_requests = [body for body in requests if body.get("stream")]
+        self.assertEqual(len(stream_requests), 2, (requests, activity))
+        self.assertEqual(bridge._course.chat(0).observations, ["Repeated tutoring note."])
 
+    def test_repeated_oversized_memory_request_uses_short_typed_fallback(self):
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        requests = []
+
+        def native_chunks(name, arguments):
+            call = {"choices": [{"delta": {"tool_calls": [
+                {"index": 0, "function": {"name": name, "arguments": arguments}}]}, "finish_reason": None}]}
+            finish = {"choices": [{"delta": {"content": ""}, "finish_reason": "tool_calls"}]}
+            return "".join("data: " + json.dumps(part) + "\n\n" for part in (call, finish))
+
+        class Mock(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+            def do_GET(self):
+                self.send_response(200); self.end_headers()
+                self.wfile.write(json.dumps({"data": [{"id": "demo"}]}).encode())
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                requests.append(body)
+                payload = native_chunks("grove_ready", json.dumps({
+                    "reason": "The learner asks for a response preference.",
+                    "memoryRequest": "x" * 2100}))
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                self.wfile.write(payload.encode())
+                self.wfile.flush()
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Mock)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+
+        from desktop.grove import ChatBridge
+        from desktop.memory import PinnedMemory
+        bridge = ChatBridge(memory=PinnedMemory(self.root / "memory-repeat-long-request.db"))
+        self.addCleanup(bridge.close)
+        outcome = {}
+        question = "remember that I prefer concise answers"
+        bridge._course.route(0, {"api": "openai", "port": server.server_port}, "demo",
+                             question,
+                             lambda session, error: outcome.update(session=session, error=error),
+                             course=True, mcp=False, native_tools=True, invocations=[])
+        deadline = time.time() + 8
+        while time.time() < deadline and "session" not in outcome and "error" not in outcome:
+            QTest.qWait(30)
+        self.assertIn("session", outcome, outcome)
+        self.assertEqual(outcome["session"].get("memoryRequest"), question)
+        stream_requests = [body for body in requests if body.get("stream")]
+        self.assertEqual(len(stream_requests), 2, requests)
 
 
     def test_route_memory_request_survives_missing_final_block(self):

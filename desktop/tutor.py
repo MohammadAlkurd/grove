@@ -2529,6 +2529,20 @@ class CourseMemory(QObject):
                     dispatch()
                     return
                 if action == "ready":
+                    memory_request = parsed.get("memoryRequest")
+                    request_text = memory_request.strip() if isinstance(memory_request, str) else ""
+                    oversized_request = len(request_text) > MEMORY_REQUEST_LIMIT
+                    if (course and can_handoff() and oversized_request
+                            and not state.get("memory_request_nudged")):
+                        state["memory_request_nudged"] = True
+                        invocation["running"] = False
+                        _close_invocation(invocation)
+                        invocation["summary"] = "Chose ready — memoryRequest too long"
+                        step_note("memoryRequest must be at most 2000 characters; return ready again with a shorter request.")
+                        dispatch()
+                        return
+                    if oversized_request:
+                        request_text = ""
                     # chosen pictures: known ids only, first three kept — when
                     # pictures were fetched but the key is missing, one nudge
                     chosen_images = []
@@ -2604,18 +2618,7 @@ class CourseMemory(QObject):
                             session["suggestion"] = candidate_text
                     if parsed.get("assume") is True:
                         session["assume"] = True
-                    memory_request = parsed.get("memoryRequest")
-                    request_text = memory_request.strip() if isinstance(memory_request, str) else ""
-                    if course and can_handoff() and len(request_text) > MEMORY_REQUEST_LIMIT:
-                        if not state.get("memory_request_nudged"):
-                            state["memory_request_nudged"] = True
-                            invocation["running"] = False
-                            _close_invocation(invocation)
-                            invocation["summary"] = "Chose ready — memoryRequest too long"
-                            step_note("memoryRequest must be at most 2000 characters; return ready again with a shorter request.")
-                            dispatch()
-                            return
-                    elif (course and can_handoff() and request_text
+                    if (course and can_handoff() and request_text
                             and not state.get("stage")):
                         session["memoryRequest"] = request_text
                     elif (course and can_handoff() and not state.get("stage")
