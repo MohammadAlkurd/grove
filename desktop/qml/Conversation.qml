@@ -374,10 +374,10 @@ Item {
             mcp: pane.mcpOn,
             vision: app.modelSettings.vision
         }
-        if (pane.courseEnabled()) {
-            const shelfExtra = ((app.chat && app.chat.extra) || {}).shelf || []
-            if (shelfExtra.length) turn.shelf = shelfExtra
-        }
+        // Shelf documents are user-attached chat material, not memory: send
+        // them even when Course memory is off so deterministic reading works.
+        const shelfExtra = ((app.chat && app.chat.extra) || {}).shelf || []
+        if (shelfExtra.length) turn.shelf = shelfExtra
         const updates = {messages, retryTurn: null, draft: "", attachments: [], title: app.chat.title === "New chat" ? (input || files.items[0].name).slice(0,42) : app.chat.title}
         if (pictures.length) updates.activeImages = {index: messages.length, key: modelKey}
         messages.push({mine: true, body: question, caption, pictures})

@@ -61,6 +61,15 @@ class ToolRegistryTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 ToolRegistry([make_tool(schema=bad)])
 
+    def test_additional_properties_false_is_supported_but_objects_stay_closed(self):
+        schema = {"type": "object", "required": ["query"], "additionalProperties": False,
+                  "properties": {"query": {"type": "string"}}}
+        registry = ToolRegistry([make_tool(schema=schema)])
+        ok, _ = registry.call("open", {"query": "x"}, "organizer.plan")
+        self.assertTrue(ok)
+        self.assertIn("unknown argument", registry.call(
+            "open", {"query": "x", "extra": 1}, "organizer.plan")[1])
+
     def test_dispatch_enforcement(self):
         calls = []
         registry = ToolRegistry([make_tool(execute=lambda args, context=None: calls.append(args) or {"ok": True})])

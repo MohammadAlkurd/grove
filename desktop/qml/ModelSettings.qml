@@ -48,6 +48,7 @@ QtObject {
         if (overrideSelection) return overrideSelection.think
         const saved = JSON.parse(prefs.efforts)[key]
         if (options.includes(saved)) return saved
+        if (options.includes(true)) return true
         return options.includes(false) ? false : null
     }
     function label(value) {

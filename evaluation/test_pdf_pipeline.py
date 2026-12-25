@@ -1,0 +1,204 @@
+"""Focused tests for deterministic PDF coverage scope and extraction."""
+import json
+import os
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtTest import QTest
+
+from desktop.tutor import coverage_intent, named_scope_from_question, resolve_document_scope, scope_from_question
+
+
+def write_pdf(path, pages):
+    from PySide6.QtGui import QPdfWriter, QPainter, QPageSize, QFont
+    writer = QPdfWriter(str(path))
+    writer.setPageSize(QPageSize(QPageSize.A4))
+    writer.setResolution(96)
+    painter = QPainter(writer)
+    for index, text in enumerate(pages):
+        painter.setFont(QFont("sans", 11))
+        y = 140
+        for line in text.split("\n"):
+            painter.drawText(100, y, line)
+            y += 80
+        if index + 1 < len(pages):
+            writer.newPage()
+    painter.end()
+
+
+class PdfPipelineTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from PySide6.QtWidgets import QApplication
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.root = Path(self.dir.name)
+        self.pdf = self.root / "history.pdf"
+        write_pdf(self.pdf, [
+            "Fixture Textbook — page 1\n\nChapter 1: Early settlement\n\nHarbor City began as a fishing village with boats and trade.",
+            "Fixture Textbook — page 2\n\nChapter 1 continued\n\nThe market expanded in the 1880s near the docks.",
+            "Fixture Textbook — page 3\n\nChapter 2: Railways\n\nThe railway arrived in 1892 and changed drainage.",
+            "Fixture Textbook — page 4\n\nChapter 3: The river wall\n\nIn 1905 engineers built a low river wall.",
+            "Fixture Textbook — page 5\n\nChapter 4: The 1919 Harbor Flood\n\nThe flood happened on 17 November 1919 after rain, tide and a blocked culvert.",
+            "Fixture Textbook — page 6\n\nChapter 4 continued: what happened\n\nWater entered warehouses at 9 pm and the wall was overtopped at midnight.",
+            "Fixture Textbook — page 7\n\nChapter 4 continued: consequences\n\nForty-one homes were destroyed and about 300 residents evacuated.",
+            "Fixture Textbook — page 8\n\nChapter 5: Modern Harbor City\n\nThe concrete seawall still shapes the waterfront.",
+        ])
+        self.doc = {"path": str(self.pdf), "count": 8, "title": "history", "outline": []}
+
+    def test_scope_detection_three_requested_cases(self):
+        self.assertTrue(coverage_intent("summarise the pdf"))
+        self.assertTrue(coverage_intent("summarise pages 5-7"))
+        self.assertTrue(coverage_intent("summarise chapter 4"))
+        self.assertEqual(scope_from_question("summarise pages 5-7"), (5, 7))
+        self.assertEqual(named_scope_from_question("summarise chapter 4"), ("chapter", "4"))
+        self.assertEqual(resolve_document_scope(self.doc, "summarise the pdf")["end"], 8)
+        self.assertEqual((resolve_document_scope(self.doc, "summarise pages 5-7")["start"],
+                          resolve_document_scope(self.doc, "summarise pages 5-7")["end"]), (5, 7))
+        chapter = resolve_document_scope(self.doc, "summarise chapter 4")
+        self.assertEqual((chapter["start"], chapter["end"], chapter["resolved"]), (5, 7, True))
+
+    def test_named_section_scanning(self):
+        scope = resolve_document_scope(self.doc, "explain section consequences")
+        self.assertEqual(scope["start"], 7)
+        self.assertTrue(scope["resolved"])
+
+    def test_route_extracts_chapter_without_model_call(self):
+        from desktop.grove import ChatBridge
+        from desktop.memory import PinnedMemory
+        bridge = ChatBridge(memory=PinnedMemory(self.root / "memory.db"))
+        self.addCleanup(bridge.close)
+        shelf = [dict(self.doc, id="shpipe", kind="pdf")]
+        outcome = {}
+        def done(session, error):
+            outcome["session"] = session
+            outcome["error"] = error
+        provider = {"api": "ollama", "port": 1}  # never contacted for embedded-text extraction
+        activity = []
+        bridge._course.route(0, provider, "demo", "summarise chapter 4", done,
+                             course=False, mcp=False, shelf=shelf, vision="no", invocations=activity)
+        deadline = time.time() + 8
+        while time.time() < deadline and "session" not in outcome and "error" not in outcome:
+            QTest.qWait(30)
+        self.assertIn("session", outcome, outcome)
+        session = outcome["session"]
+        self.assertFalse(outcome.get("error"))
+        pages = session.get("bookPages") or []
+        self.assertEqual([p["page"] for p in pages], [5, 6, 7])
+        self.assertIn("17 November 1919", pages[0]["text"])
+        invocations = activity
+        self.assertTrue(any("Reading pipeline" in str(i.get("label")) for i in invocations))
+        self.assertFalse(any(str(i.get("label", "")).startswith("Step ") for i in invocations),
+                         "embedded-text chapter extraction must not use the agentic step loop")
+
+
+    def test_document_evidence_reaches_answer_when_course_memory_is_off(self):
+        from desktop.grove import ChatBridge
+        from desktop.memory import PinnedMemory
+        bridge = ChatBridge(memory=PinnedMemory(self.root / "memory.db"))
+        try:
+            turn = {"provider": {"api": "ollama", "port": 11435}, "model": "demo",
+                    "context": "{}", "messages": [{"role": "user", "content": "summarise chapter 4"}]}
+            bridge._course_turn = turn
+            bridge._course_index = 0
+            bridge._loop_course = False
+            session = {"records": {}, "stepNotes": ["[Page 5]\nChapter 4 flood"],
+                       "bookPages": [{"title": "fixture", "page": 5, "label": "5", "text": "Chapter 4 flood"}]}
+            bridge._course_routed(turn, session, "")
+            context = json.loads(turn["context"])
+            self.assertEqual(context["session"]["stepNotes"], ["[Page 5]\nChapter 4 flood"])
+            self.assertEqual(context["session"]["bookPages"][0]["page"], 5)
+        finally:
+            bridge.close()
+
+
+    def test_scanned_pdf_without_vision_asks_for_pages_instead_of_claiming_coverage(self):
+        from desktop.grove import ChatBridge
+        from desktop.memory import PinnedMemory
+        scanned = self.root / "scanned.pdf"
+        write_pdf(scanned, ["", "", ""])
+        bridge = ChatBridge(memory=PinnedMemory(self.root / "memory.db"))
+        self.addCleanup(bridge.close)
+        shelf = [{"path": str(scanned), "count": 3, "title": "scanned", "outline": [], "id": "scan", "kind": "pdf"}]
+        outcome = {}
+        activity = []
+        bridge._course.route(0, {"api": "ollama", "port": 1}, "demo", "summarise the pdf",
+                               lambda session, error: outcome.update(session=session, error=error),
+                               course=False, mcp=False, shelf=shelf, vision="no", invocations=activity)
+        deadline = time.time() + 8
+        while time.time() < deadline and "session" not in outcome:
+            QTest.qWait(30)
+        self.assertIn("session", outcome)
+        notes = "\n".join(outcome["session"].get("stepNotes") or [])
+        self.assertIn("send the needed pages as text", notes)
+        self.assertIn("small number of page images", notes)
+        self.assertFalse(any(str(i.get("label", "")).startswith("Step ") for i in activity))
+
+    def test_long_document_compresses_through_model_pipeline(self):
+        long_pdf = self.root / "long.pdf"
+        line = "alphabetical study fact with several words and a concrete detail 123456789"
+        pages = []
+        for page in range(12):
+            body = "Chapter 1: long document\n" if page == 0 else "Chapter 1 continued\n"
+            body += "\n".join("p{} {} {}".format(page + 1, row, line) for row in range(18))
+            pages.append(body)
+        write_pdf(long_pdf, pages)
+        doc = {"path": str(long_pdf), "count": 12, "title": "long", "outline": []}
+
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        written = []
+        replies = ["digest section one [Page 1]", "digest all pages [Page 1] [Page 12]"]
+        class Mock(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+            def do_GET(self):
+                self.send_response(200); self.end_headers()
+                self.wfile.write(json.dumps({"data": [{"id": "demo"}]}).encode())
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                written.append(body)
+                reply = replies[min(len(written) - 1, len(replies) - 1)]
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                chunk = json.dumps({"choices": [{"delta": {"content": reply}, "finish_reason": "stop"}]})
+                self.wfile.write(("data: " + chunk + "\n\n").encode())
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Mock)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+
+        from desktop.grove import ChatBridge
+        from desktop.memory import PinnedMemory
+        bridge = ChatBridge(memory=PinnedMemory(self.root / "memory2.db"))
+        self.addCleanup(bridge.close)
+        outcome = {}
+        def done(session, error):
+            outcome["session"] = session; outcome["error"] = error
+        activity = []
+        provider = {"api": "openai", "port": server.server_port}
+        bridge._course.route(0, provider, "demo", "summarise the pdf", done,
+                             course=False, mcp=False, shelf=[dict(doc, id="shlong", kind="pdf")],
+                             vision="no", invocations=activity)
+        deadline = time.time() + 10
+        while time.time() < deadline and "session" not in outcome and "error" not in outcome:
+            QTest.qWait(30)
+        self.assertIn("session", outcome, outcome)
+        self.assertFalse(outcome.get("error"))
+        notes = outcome["session"].get("stepNotes") or []
+        self.assertIn("digest all pages", "\n".join(notes))
+        self.assertGreaterEqual(len(written), 1, "long corpus should require compression")
+        self.assertTrue(any(str(i.get("label")) == "Compressing transcript" for i in activity))
+
+
+if __name__ == "__main__":
+    unittest.main()

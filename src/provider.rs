@@ -243,7 +243,7 @@ impl Provider {
         if self.cloud == Some(Cloud::Anthropic) {
             request
                 .header("x-api-key", self.token.trim())
-                .header("anthropic-version", "2026-10-21")
+                .header("anthropic-version", "2023-06-01")
         } else {
             request.header("Authorization", format!("Bearer {}", self.token.trim()))
         }

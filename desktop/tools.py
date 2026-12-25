@@ -24,7 +24,8 @@ def _valid_schema(schema, depth=0):
     if kind not in _SIMPLE_TYPES | {"array", "object"}:
         return False
     allowed = {"type", "description", "properties", "required", "items", "enum",
-               "minItems", "maxItems", "minLength", "maxLength", "minimum", "maximum"}
+               "minItems", "maxItems", "minLength", "maxLength", "minimum", "maximum",
+               "additionalProperties"}
     if not set(schema.keys()) <= allowed:
         return False
     if "required" in schema:

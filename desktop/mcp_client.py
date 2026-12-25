@@ -237,7 +237,8 @@ def _supported_shape(schema, depth=0):
     if kind not in {"string", "integer", "number", "boolean", "null", "array", "object"}:
         return False
     allowed = {"type", "description", "properties", "required", "items", "enum",
-               "minItems", "maxItems", "minLength", "maxLength", "minimum", "maximum"}
+               "minItems", "maxItems", "minLength", "maxLength", "minimum", "maximum",
+               "additionalProperties"}
     if not set(schema.keys()) <= allowed:
         return False
     if kind == "object":
