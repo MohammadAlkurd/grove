@@ -2621,9 +2621,6 @@ class CourseMemory(QObject):
         def pipe_finish(session, error=""):
             finish(session, error)
 
-        def pipe_fail(message):
-            finish({}, str(message or "The document could not be read.")[:240])
-
         def pipe_manual_fallback(reason):
             detail = str(reason or "The PDF has little embedded text and this model cannot inspect page images.")[:300]
             note = ("[Harness fallback] Grove could not reliably read the requested PDF pages: " + detail +
