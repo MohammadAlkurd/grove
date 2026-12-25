@@ -60,6 +60,7 @@ class PdfPipelineTest(unittest.TestCase):
         self.assertTrue(coverage_intent("summarise pages 5-7"))
         self.assertTrue(coverage_intent("summarise chapter 4"))
         self.assertEqual(scope_from_question("summarise pages 5-7"), (5, 7))
+        self.assertEqual(scope_from_question("summarise from 5-7 pages"), (5, 7))
         self.assertEqual(named_scope_from_question("summarise chapter 4"), ("chapter", "4"))
         self.assertEqual(resolve_document_scope(self.doc, "summarise the pdf")["end"], 8)
         self.assertEqual((resolve_document_scope(self.doc, "summarise pages 5-7")["start"],
