@@ -2306,6 +2306,7 @@ class ChatBridge(QObject):
                                    mode=turn.get("mode") or "normal",
                                    shelf=shelf,
                                    injected_call=injected_call,
+                                   native_tools=bool(turn.get("nativeTools")),
                                    keep_thinking=True,  # always on: multi-step gathering needs the continuity
                                    interrupted_thinking=(getattr(self, "_interrupted", {}) or {}).pop(index, "")
                                    if injected_call is None else "")

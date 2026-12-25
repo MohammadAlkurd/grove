@@ -1444,7 +1444,8 @@ class CourseMemory(QObject):
     def route(self, index, provider, model, question, done, messages=None, think=None, images=None,
               vision="unknown",
               course=True, mcp=False, flow=None, invocations=None, mode="normal", shelf=None,
-              viewing=None, injected_call=None, keep_thinking=True, interrupted_thinking=""):
+              viewing=None, injected_call=None, keep_thinking=True, interrupted_thinking="",
+              native_tools=False):
         """One bounded step loop per tutor turn. done(session: dict, error: str) —
         empty session with a nonempty error when the loop itself failed; never
         misrepresents a failed lookup as an empty match.
@@ -1508,9 +1509,9 @@ class CourseMemory(QObject):
             "course": bool(course), "mcp": bool(mcp), "flow": flow,
             "steps": [], "ext_records": [], "ext_counter": 0,
             "calls_used": 0, "declined_tools": set(), "call_history": [],
-            "stage": None, "stage_rejections": 0, "model_calls": 0,
+            "stage": None, "stage_rejections": 0, "model_calls": 0, "native_tools": bool(native_tools),
             "mcp_note": "", "chat": chat, "mode": mode or "normal",
-            "files": [], "last_tool_error": None, "length_retries": 0,
+            "files": [], "file_tools": set(), "last_tool_error": None, "length_retries": 0,
             "images": [], "vision": vision,
         }
         # every model dispatch is one inspectable invocation; thinking is shown
@@ -1922,6 +1923,7 @@ class CourseMemory(QObject):
                 "mode": "tutorroute",
                 "context": json.dumps(context, ensure_ascii=False),
                 "messages": wire_messages,
+                "native_tools": bool(state.get("native_tools")),
             }
             if state.get("think") is not None:
                 turn["think"] = state["think"]
@@ -2020,7 +2022,9 @@ class CourseMemory(QObject):
                     invocation["running"] = False
                     _close_invocation(invocation)
                     invocation["summary"] = "Step reply was not a valid action"
-                    if looks_like_native_call(reply):
+                    if state.get("native_tools"):
+                        step_note("Your reply did not invoke exactly one available function. Invoke one function directly; never write answer text or JSON in the message content.")
+                    elif looks_like_native_call(reply):
                         step_note('Use the JSON action format shown in the instructions: {"action":"call","tool":"exact tool name","arguments":{...},"reason":"..."} — argument names exactly as in the tool schema, long text in a <raw name="..."> block after the object. Do not use native tool-call syntax.')
                     else:
                         step_note("Your reply was not a valid step. Reply with ONLY the JSON object for one action, nothing before or after it. Long text goes in a <raw> block after the object.")
@@ -2028,6 +2032,21 @@ class CourseMemory(QObject):
                     dispatch()
                     return
                 if parse_error or not isinstance(parsed, dict):
+                    if state.get("native_tools") and not state.get("native_fallback"):
+                        # Some small models intermittently emit an empty/malformed
+                        # native call around complex schemas. Native mode gets one
+                        # correction above; on the second failure continue the same
+                        # turn through the proven prompt-JSON transport.
+                        state["native_fallback"] = True
+                        state["native_tools"] = False
+                        state["parse_retries"] = 0
+                        invocation["running"] = False
+                        _close_invocation(invocation)
+                        invocation["summary"] = "Native calling failed; using JSON actions"
+                        step_note("Native function calling returned no usable action twice. Continue with JSON actions exactly as instructed.")
+                        self.changed.emit()
+                        dispatch()
+                        return
                     # an unroutable reply is a lookup failure — but deterministic
                     # course matches were opened locally before the model ran, so
                     # the tutor still receives them and the error stays visible
@@ -2260,6 +2279,8 @@ class CourseMemory(QObject):
                         problem = "unknown tool"
                     elif not isinstance(arguments, dict):
                         problem = "arguments must be an object"
+                    elif tool in state.get("file_tools", set()):
+                        problem = "the requested file already exists"
                     else:
                         from desktop.tools import _check_arguments
                         schema = (described.get(tool) or {}).get("input_schema") or {"type": "object", "properties": {}}
@@ -2270,6 +2291,8 @@ class CourseMemory(QObject):
                         _close_invocation(invocation)
                         invocation["summary"] = "Chose call — invalid: " + problem[:120]
                         note = "External call rejected: " + problem[:160]
+                        if problem == "the requested file already exists":
+                            note += " files already lists it; finish with ready now."
                         missing = problem.split(".")[-1] if problem.startswith("missing argument: arguments.") else ""
                         missing_shape = (schema.get("properties") or {}).get(missing) if missing else None
                         if missing and isinstance(missing_shape, dict) and missing_shape.get("type") == "string":
@@ -2323,6 +2346,7 @@ class CourseMemory(QObject):
                             # created documents: one factual record per file,
                             # paths held separately — never in any prompt,
                             # record text, step or history
+                            state["file_tools"].add(tool)
                             for rec in outcome["records"]:
                                 state["ext_counter"] += 1
                                 rec = dict(rec)

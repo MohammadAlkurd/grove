@@ -64,6 +64,8 @@ struct Turn {
     read: bool,
     #[serde(default)]
     session: bool,
+    #[serde(default)]
+    native_tools: bool,
 }
 
 fn compatible_message(message: &Message) -> Value {
@@ -77,11 +79,200 @@ fn compatible_message(message: &Message) -> Value {
     json!({"role":message.role, "content":parts})
 }
 
+#[derive(Clone)]
+struct NativeTool {
+    wire_name: String,
+    original_name: String,
+    description: String,
+    schema: Value,
+    internal_action: Option<String>,
+}
+
+fn native_wire_name(name: &str) -> String {
+    let mut out = String::new();
+    for ch in name.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' {
+            out.push(ch);
+        } else {
+            out.push('_');
+        }
+    }
+    out.truncate(64);
+    out
+}
+
+fn native_tool_definitions(turn: &Turn) -> Vec<NativeTool> {
+    if !turn.native_tools || turn.mode != Mode::TutorRoute || turn.provider.api == Api::Anthropic {
+        return vec![];
+    }
+    let ctx: Value = serde_json::from_str(&turn.context).unwrap_or(Value::Null);
+    let mut out = vec![NativeTool {
+        wire_name: "grove_ready".into(),
+        original_name: "grove_ready".into(),
+        description: "Finish lookup when enough evidence exists or nothing available would help. Use keep for exact opened IDs that remain relevant; use unavailable for a missing requested capability; images chooses fetched image ids or []. Optional course fields include missing, observation, question, lesson and step.".into(),
+        schema: json!({
+            "type":"object",
+            "properties":{
+                "reason":{"type":"string","description":"Brief user-facing explanation."},
+                "unavailable":{"type":"string"},
+                "keep":{"type":"array","items":{"type":"string"}},
+                "images":{"type":"array","items":{"type":"string"}},
+                "missing":{"type":"string"},
+                "observation":{"type":"string"},
+                "question":{"type":"string"},
+                "lesson":{"type":"array","items":{"type":"string"}},
+                "step":{"type":"integer"}
+            },
+            "required":["reason"]
+        }),
+        internal_action: Some("ready".into()),
+    }];
+    if turn.read {
+        out.push(NativeTool {
+            wire_name: "grove_open".into(),
+            original_name: "grove_open".into(),
+            description: "Inspect 1-4 fresh relevant memory record IDs from availableToOpen. Open pinned preferences first for preference questions. Do not repeat IDs.".into(),
+            schema: json!({
+                "type":"object",
+                "properties":{
+                    "ids":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":4},
+                    "reason":{"type":"string"}
+                },
+                "required":["ids"]
+            }),
+            internal_action: Some("open".into()),
+        });
+    }
+    let has_books = ctx
+        .get("shelf")
+        .and_then(|items| items.as_array().cloned())
+        .map(|items| !items.is_empty())
+        .unwrap_or(false)
+        || ctx
+            .get("books")
+            .and_then(|items| items.as_array().cloned())
+            .map(|items| !items.is_empty())
+            .unwrap_or(false);
+    if has_books {
+        out.push(NativeTool {
+            wire_name: "grove_page".into(),
+            original_name: "grove_page".into(),
+            description: "Read one physical page from a listed book or shelf document before answering questions about it. Use the exact document id and physical page number; use the learner's current page as the default start.".into(),
+            schema: json!({
+                "type":"object",
+                "properties":{
+                    "id":{"type":"string"},
+                    "page":{"type":"integer","minimum":1},
+                    "reason":{"type":"string"}
+                },
+                "required":["id","page"]
+            }),
+            internal_action: Some("page".into()),
+        });
+    }
+    if ctx
+        .get("canStage")
+        .and_then(|value| value.as_bool())
+        .unwrap_or(false)
+    {
+        out.push(NativeTool {
+            wire_name: "grove_memory".into(),
+            original_name: "grove_memory".into(),
+            description: "Prepare 1-3 small memory operations for learner review. Open affected records first. Operations: create(id,parent,kind,title,text), edit(id,text), link(parent,target), unlink(parent,target). kind is folder, note or skill. Save exact learner statements, not guesses.".into(),
+            schema: json!({
+                "type":"object",
+                "properties":{
+                    "changes":{
+                        "type":"array","minItems":1,"maxItems":3,
+                        "items":{
+                            "type":"object",
+                            "properties":{
+                                "op":{"type":"string","enum":["create","edit","link","unlink"]},
+                                "id":{"type":"string"},
+                                "parent":{"type":"string"},
+                                "target":{"type":"string"},
+                                "kind":{"type":"string","enum":["folder","note","skill"]},
+                                "title":{"type":"string"},
+                                "text":{"type":"string"}
+                            },
+                            "required":["op"]
+                        }
+                    },
+                    "reason":{"type":"string"}
+                },
+                "required":["changes"]
+            }),
+            internal_action: Some("memory".into()),
+        });
+    }
+    let mut seen = std::collections::HashSet::new();
+    for entry in ctx
+        .get("externalTools")
+        .and_then(|tools| tools.as_array().cloned())
+        .unwrap_or_default()
+    {
+        let Some(original) = entry.get("name").and_then(|name| name.as_str()) else {
+            continue;
+        };
+        let wire = native_wire_name(original);
+        if wire.is_empty() || !seen.insert(wire.clone()) {
+            continue;
+        }
+        let mut description = entry
+            .get("description")
+            .and_then(|text| text.as_str())
+            .unwrap_or("")
+            .chars()
+            .take(1000)
+            .collect::<String>();
+        if entry
+            .get("local")
+            .and_then(|value| value.as_bool())
+            .unwrap_or(false)
+        {
+            description.push_str(" Runs locally on this computer.");
+        }
+        out.push(NativeTool {
+            wire_name: wire,
+            original_name: original.to_string(),
+            description,
+            schema: entry
+                .get("input_schema")
+                .cloned()
+                .unwrap_or_else(|| json!({"type":"object","properties":{}})),
+            internal_action: None,
+        });
+    }
+    out
+}
+
+fn openai_native_tools(tools: &[NativeTool]) -> Value {
+    Value::Array(
+        tools
+            .iter()
+            .map(|tool| {
+                json!({
+                    "type":"function",
+                    "function":{
+                        "name":tool.wire_name,
+                        "description":tool.description,
+                        "parameters":tool.schema,
+                    }
+                })
+            })
+            .collect(),
+    )
+}
+
 fn request(turn: &Turn) -> Value {
     let mut body = json!({"model":turn.model,"stream":true});
     match turn.provider.api {
         Api::Ollama => {
             body["messages"] = json!(turn.messages);
+            let tools = native_tool_definitions(turn);
+            if !tools.is_empty() {
+                body["tools"] = openai_native_tools(&tools);
+            }
             if !turn.think.is_null() {
                 body["think"] = turn.think.clone();
             }
@@ -105,6 +296,10 @@ fn request(turn: &Turn) -> Value {
         }
         Api::OpenAi => {
             body["messages"] = Value::Array(turn.messages.iter().map(compatible_message).collect());
+            let tools = native_tool_definitions(turn);
+            if !tools.is_empty() {
+                body["tools"] = openai_native_tools(&tools);
+            }
             if !turn.think.is_null() {
                 body["reasoning_effort"] = turn.think.clone();
             }
@@ -133,8 +328,12 @@ fn request(turn: &Turn) -> Value {
                 }
             }
             body["messages"] = Value::Array(messages);
-            body["system"] = system.join("
-").into();
+            body["system"] = system
+                .join(
+                    "
+",
+                )
+                .into();
             body["max_tokens"] = 4096.into();
         }
     }
@@ -196,6 +395,71 @@ fn openai_chunk(
     })
 }
 
+#[derive(Default)]
+struct NativeCallAccum {
+    name: String,
+    arguments: String,
+}
+
+fn collect_native_call_chunks(message: &Value, calls: &mut Vec<NativeCallAccum>) {
+    let Some(chunks) = message.get("tool_calls").and_then(|value| value.as_array()) else {
+        return;
+    };
+    for chunk in chunks {
+        let index = chunk
+            .get("index")
+            .and_then(|value| value.as_u64())
+            .unwrap_or(0) as usize;
+        if index != 0 {
+            continue; // Grove executes exactly one action per step
+        }
+        if calls.is_empty() {
+            calls.push(NativeCallAccum::default());
+        }
+        let accum = &mut calls[0];
+        let function = &chunk["function"];
+        if let Some(name) = function["name"].as_str() {
+            accum.name.push_str(name);
+        }
+        match &function["arguments"] {
+            Value::String(part) => accum.arguments.push_str(part),
+            Value::Object(_) => {
+                accum.arguments = serde_json::to_string(&function["arguments"]).unwrap_or_default()
+            }
+            _ => {}
+        }
+    }
+}
+
+fn native_action_json(calls: &[NativeCallAccum], tools: &[NativeTool]) -> Option<String> {
+    let accum = calls.first()?;
+    if accum.name.is_empty() {
+        return None;
+    }
+    let tool = tools.iter().find(|tool| tool.wire_name == accum.name)?;
+    let raw = if accum.arguments.trim().is_empty() {
+        "{}"
+    } else {
+        accum.arguments.trim()
+    };
+    let arguments: Value = serde_json::from_str(raw).ok()?;
+    if !arguments.is_object() {
+        return None;
+    }
+    if let Some(action) = &tool.internal_action {
+        let mut object = arguments.as_object()?.clone();
+        object.insert("action".into(), json!(action));
+        return serde_json::to_string(&Value::Object(object)).ok();
+    }
+    serde_json::to_string(&json!({
+        "action":"call",
+        "tool":tool.original_name,
+        "arguments":arguments,
+        "reason":format!("Using {}", tool.original_name)
+    }))
+    .ok()
+}
+
 fn compose(base: &[&str], read: bool) -> String {
     let mut parts: Vec<&str> = base.to_vec();
     if read {
@@ -212,15 +476,21 @@ fn tutor_step_prompt(turn: &Turn) -> String {
     // The one-step loop prompt: the base protocol first, then exactly the
     // capabilities this turn actually has — never a tool the learner cannot use.
     let ctx: Value = serde_json::from_str(&turn.context).unwrap_or(Value::Null);
-    let mut parts: Vec<&str> = vec![include_str!("../prompts/tutor_step.txt")];
-    if ctx
-        .get("course")
-        .and_then(|value| value.as_bool())
-        .unwrap_or(false)
+    let native = turn.native_tools && turn.provider.api != Api::Anthropic;
+    let mut parts: Vec<&str> = if native {
+        vec![include_str!("../prompts/tutor_step_native.txt")]
+    } else {
+        vec![include_str!("../prompts/tutor_step.txt")]
+    };
+    if !native
+        && ctx
+            .get("course")
+            .and_then(|value| value.as_bool())
+            .unwrap_or(false)
     {
         parts.push(include_str!("../prompts/tutor_route.txt"));
     }
-    if turn.read {
+    if !native && turn.read {
         parts.push(include_str!("../prompts/read.txt"));
     }
     let has_tools = ctx
@@ -228,7 +498,7 @@ fn tutor_step_prompt(turn: &Turn) -> String {
         .and_then(|tools| tools.as_array().cloned())
         .map(|tools| !tools.is_empty())
         .unwrap_or(false);
-    if has_tools {
+    if has_tools && !native {
         parts.push(include_str!("../prompts/tutor_step_tools.txt"));
     }
     let has_books = ctx
@@ -241,17 +511,18 @@ fn tutor_step_prompt(turn: &Turn) -> String {
             .and_then(|items| items.as_array().cloned())
             .map(|items| !items.is_empty())
             .unwrap_or(false);
-    if has_books {
+    if has_books && !native {
         parts.push(include_str!("../prompts/tutor_step_books.txt"));
     }
-    if ctx
-        .get("canStage")
-        .and_then(|value| value.as_bool())
-        .unwrap_or(false)
+    if !native
+        && ctx
+            .get("canStage")
+            .and_then(|value| value.as_bool())
+            .unwrap_or(false)
     {
         parts.push(include_str!("../prompts/tutor_step_memory.txt"));
     }
-    if has_images(&ctx) {
+    if !native && has_images(&ctx) {
         parts.push(include_str!("../prompts/tutor_step_images.txt"));
     }
     parts
@@ -273,7 +544,11 @@ fn final_prompt(base: &str, turn: &Turn) -> String {
     // really has fetched pictures to talk about.
     let ctx: Value = serde_json::from_str(&turn.context).unwrap_or(Value::Null);
     if has_images(&ctx) {
-        format!("{}\n{}", base.trim_end(), include_str!("../prompts/tutor_images.txt").trim_end())
+        format!(
+            "{}\n{}",
+            base.trim_end(),
+            include_str!("../prompts/tutor_images.txt").trim_end()
+        )
     } else {
         base.to_owned()
     }
@@ -363,21 +638,23 @@ fn chat(mut turn: Turn) -> Result<()> {
         .and_then(|agent| agent.get("available").cloned())
         .and_then(|available| available.as_bool())
         .unwrap_or(false);
-    let prompt = if has_memory_agent && matches!(turn.mode, Mode::Normal | Mode::Teach | Mode::Guide) {
-        format!(
-            "{}\n{}",
-            prompt,
-            include_str!("../prompts/tutor_memory.txt")
-        )
-    } else {
-        prompt
-    };
+    let prompt =
+        if has_memory_agent && matches!(turn.mode, Mode::Normal | Mode::Teach | Mode::Guide) {
+            format!(
+                "{}\n{}",
+                prompt,
+                include_str!("../prompts/tutor_memory.txt")
+            )
+        } else {
+            prompt
+        };
     let has_unavailable = serde_json::from_str::<Value>(&turn.context)
         .ok()
         .and_then(|ctx| ctx.get("unavailableRequest").cloned())
         .and_then(|request| request.as_str().map(|text| !text.is_empty()))
         .unwrap_or(false);
-    let prompt = if has_unavailable && matches!(turn.mode, Mode::Normal | Mode::Teach | Mode::Guide) {
+    let prompt = if has_unavailable && matches!(turn.mode, Mode::Normal | Mode::Teach | Mode::Guide)
+    {
         format!(
             "{}\n{}",
             prompt,
@@ -393,11 +670,7 @@ fn chat(mut turn: Turn) -> Result<()> {
         .map(|files| !files.is_empty())
         .unwrap_or(false);
     let prompt = if has_files && matches!(turn.mode, Mode::Normal | Mode::Teach | Mode::Guide) {
-        format!(
-            "{}\n{}",
-            prompt,
-            include_str!("../prompts/tutor_files.txt")
-        )
+        format!("{}\n{}", prompt, include_str!("../prompts/tutor_files.txt"))
     } else {
         prompt
     };
@@ -422,7 +695,9 @@ fn chat(mut turn: Turn) -> Result<()> {
         .and_then(|text| text.as_str().map(str::to_owned))
         .map(|text| !text.trim().is_empty())
         .unwrap_or(false);
-    let prompt = if has_last_thinking && matches!(turn.mode, Mode::Normal | Mode::Teach | Mode::Guide) {
+    let prompt = if has_last_thinking
+        && matches!(turn.mode, Mode::Normal | Mode::Teach | Mode::Guide)
+    {
         format!(
             "{}\n{}",
             prompt,
@@ -438,7 +713,8 @@ fn chat(mut turn: Turn) -> Result<()> {
         .and_then(|notes| notes.as_array().cloned())
         .map(|notes| !notes.is_empty())
         .unwrap_or(false);
-    let prompt = if has_step_notes && matches!(turn.mode, Mode::Normal | Mode::Teach | Mode::Guide) {
+    let prompt = if has_step_notes && matches!(turn.mode, Mode::Normal | Mode::Teach | Mode::Guide)
+    {
         format!(
             "{}\n{}",
             prompt,
@@ -454,7 +730,8 @@ fn chat(mut turn: Turn) -> Result<()> {
         .and_then(|pages| pages.as_array().cloned())
         .map(|pages| !pages.is_empty())
         .unwrap_or(false);
-    let prompt = if has_book_pages && matches!(turn.mode, Mode::Normal | Mode::Teach | Mode::Guide) {
+    let prompt = if has_book_pages && matches!(turn.mode, Mode::Normal | Mode::Teach | Mode::Guide)
+    {
         format!(
             "{}\n{}",
             prompt,
@@ -491,6 +768,8 @@ fn chat(mut turn: Turn) -> Result<()> {
     let mut output = io::stdout().lock();
     let mut guided = String::new();
     let mut reported_model: Option<String> = None;
+    let native_tools = native_tool_definitions(&turn);
+    let mut native_calls: Vec<NativeCallAccum> = vec![];
     for line in BufReader::new(response.body_mut().as_reader()).lines() {
         let line = match line {
             Ok(line) => line,
@@ -529,7 +808,8 @@ fn chat(mut turn: Turn) -> Result<()> {
             return Err(chunk["error"].to_string().into());
         }
         let message = &chunk["message"];
-        let text = message["content"].as_str().unwrap_or_default();
+        collect_native_call_chunks(message, &mut native_calls);
+        let mut text = message["content"].as_str().unwrap_or_default().to_string();
         // Keep provider-supplied thinking separate from answers and chat history.
         let thinking = match turn.provider.api {
             Api::Ollama => message["thinking"].as_str(),
@@ -541,15 +821,20 @@ fn chat(mut turn: Turn) -> Result<()> {
         let done = chunk["done"] == true;
         let guide = turn.mode == Mode::Guide;
         let limited = chunk["done_reason"].as_str() == Some("length");
+        if done {
+            if let Some(action) = native_action_json(&native_calls, &native_tools) {
+                text = action;
+            }
+        }
         let (text, thinking) = if guide {
-            guided.push_str(text);
+            guided.push_str(&text);
             if done && !limited {
                 (guided.as_str(), "")
             } else {
                 ("", "")
             }
         } else {
-            (text, thinking)
+            (text.as_str(), thinking)
         };
         let emit = if guide {
             done
@@ -634,11 +919,17 @@ mod main_tests {
         let prompt = tutor_step_prompt(&step_turn("{}", false));
         assert!(prompt.contains("work in steps"));
         assert!(!prompt.contains("learner's saved memory graph"));
-        assert!(!prompt.contains("open one or more course records")
-            && !prompt.contains("Read 1-4"));
-        assert!(!prompt.contains("externalTools are listed")
-            && !prompt.contains("External tools are listed"));
-        assert!(!prompt.contains("\"action\":\"memory\"") && !prompt.contains("prepare a small memory change"));
+        assert!(
+            !prompt.contains("open one or more course records") && !prompt.contains("Read 1-4")
+        );
+        assert!(
+            !prompt.contains("externalTools are listed")
+                && !prompt.contains("External tools are listed")
+        );
+        assert!(
+            !prompt.contains("\"action\":\"memory\"")
+                && !prompt.contains("prepare a small memory change")
+        );
     }
 
     #[test]
@@ -648,7 +939,10 @@ mod main_tests {
         assert!(prompt.contains("learner's saved memory graph"));
         assert!(!prompt.contains("External tools are listed"));
         // course text follows the base protocol
-        assert!(prompt.find("work in steps").unwrap() < prompt.find("learner's saved memory graph").unwrap());
+        assert!(
+            prompt.find("work in steps").unwrap()
+                < prompt.find("learner's saved memory graph").unwrap()
+        );
     }
 
     #[test]
@@ -667,8 +961,10 @@ mod main_tests {
     #[test]
     fn tutor_step_images_only_when_nonempty() {
         let with_images = tutor_step_prompt(&step_turn("{\"images\":[{\"id\":\"img1\"}]}", false));
-        assert!(with_images.contains("Choose which images to show")
-            || with_images.contains("\"images\":["));
+        assert!(
+            with_images.contains("Choose which images to show")
+                || with_images.contains("\"images\":[")
+        );
         let without = tutor_step_prompt(&step_turn("{\"images\":[]}", false));
         assert!(!without.contains("img1") && without.len() < with_images.len());
     }
@@ -677,17 +973,77 @@ mod main_tests {
     fn tutor_final_images_only_when_nonempty() {
         let plain = final_prompt(NORMAL, &step_turn("{}", false));
         assert_eq!(plain, NORMAL.to_owned());
-        let with_images = final_prompt(NORMAL, &step_turn("{\"images\":[{\"id\":\"img1\"}]}", false));
+        let with_images = final_prompt(
+            NORMAL,
+            &step_turn("{\"images\":[{\"id\":\"img1\"}]}", false),
+        );
         assert!(with_images.len() > NORMAL.len());
         assert!(with_images.contains("images lists pictures"));
     }
 
     #[test]
     fn tutor_step_tools_only_when_nonempty_list() {
-        let with_tools = tutor_step_prompt(&step_turn("{\"externalTools\":[{\"name\":\"web.search\"}]}", false));
+        let with_tools = tutor_step_prompt(&step_turn(
+            "{\"externalTools\":[{\"name\":\"web.search\"}]}",
+            false,
+        ));
         assert!(with_tools.contains("External tools are listed"));
         let empty = tutor_step_prompt(&step_turn("{\"externalTools\":[]}", false));
         assert!(!empty.contains("External tools are listed"));
+    }
+
+    #[test]
+    fn native_tools_use_openai_function_wire_format() {
+        let ctx = r#"{"externalTools":[{"name":"latex.create_pdf","description":"Create PDF","local":true,"input_schema":{"type":"object","properties":{"source":{"type":"string"}},"required":["source"]}}]}"#;
+        let mut turn = step_turn(ctx, false);
+        turn.native_tools = true;
+        let body = request(&turn);
+        let tool = body["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| &entry["function"])
+            .find(|entry| entry["name"] == "latex_create_pdf")
+            .expect("external tool");
+        assert!(tool["description"]
+            .as_str()
+            .unwrap()
+            .contains("Runs locally"));
+        assert_eq!(tool["parameters"]["required"][0], "source");
+        turn.native_tools = false;
+        assert!(request(&turn).get("tools").is_none());
+    }
+
+    #[test]
+    fn native_prompt_replaces_raw_json_tool_instructions() {
+        let ctx = r#"{"externalTools":[{"name":"latex.create_pdf"}]}"#;
+        let mut turn = step_turn(ctx, false);
+        turn.native_tools = true;
+        let prompt = tutor_step_prompt(&turn);
+        assert!(prompt.contains("ALWAYS invoke exactly one function"));
+        assert!(!prompt.contains("raw name="));
+    }
+
+    #[test]
+    fn streamed_native_call_becomes_existing_call_action() {
+        let ctx = r#"{"externalTools":[{"name":"latex.create_pdf","input_schema":{"type":"object","properties":{"source":{"type":"string"}}}}]}"#;
+        let mut turn = step_turn(ctx, false);
+        turn.native_tools = true;
+        let tools = native_tool_definitions(&turn);
+        let mut calls = vec![];
+        collect_native_call_chunks(
+            &json!({"tool_calls":[{"index":0,"function":{"name":"latex_create_","arguments":r#"{"source":"\\doc"#}}]}),
+            &mut calls,
+        );
+        collect_native_call_chunks(
+            &json!({"tool_calls":[{"index":0,"function":{"name":"pdf","arguments":"ument\"}"}}]}),
+            &mut calls,
+        );
+        let action = native_action_json(&calls, &tools).expect("converted action");
+        let parsed: Value = serde_json::from_str(&action).unwrap();
+        assert_eq!(parsed["action"], "call");
+        assert_eq!(parsed["tool"], "latex.create_pdf");
+        assert_eq!(parsed["arguments"]["source"], r"\document");
     }
 
     #[test]
@@ -744,9 +1100,14 @@ mod main_tests {
     #[test]
     fn anthropic_request_shape_system_images_maxtokens() {
         let mut turn = anthropic_turn();
-        turn.messages.insert(0, Message {
-            role: "system".into(), content: "the prompt".into(), images: vec![],
-        });
+        turn.messages.insert(
+            0,
+            Message {
+                role: "system".into(),
+                content: "the prompt".into(),
+                images: vec![],
+            },
+        );
         let body = request(&turn);
         assert_eq!(body["system"], "the prompt");
         assert_eq!(body["max_tokens"], 4096);
@@ -755,10 +1116,13 @@ mod main_tests {
         assert_eq!(messages.len(), 1, "system must leave the messages array");
         let parts = messages[0]["content"].as_array().unwrap();
         assert_eq!(parts[0], json!({"type":"text","text":"look"}));
-        assert_eq!(parts[1], json!({
-            "type":"image",
-            "source":{"type":"base64","media_type":"image/png","data":"aW1hZ2U="}
-        }));
+        assert_eq!(
+            parts[1],
+            json!({
+                "type":"image",
+                "source":{"type":"base64","media_type":"image/png","data":"aW1hZ2U="}
+            })
+        );
     }
 
     #[test]
@@ -790,7 +1154,10 @@ mod main_tests {
             "type":"error","error":{"type":"overloaded_error","message":"Overloaded"}
         }));
         assert_eq!(error["error"], "Overloaded");
-        assert!(anthropic_chunk(&json!({"type":"ping"})).as_object().unwrap().is_empty());
+        assert!(anthropic_chunk(&json!({"type":"ping"}))
+            .as_object()
+            .unwrap()
+            .is_empty());
     }
 
     // A one-shot local HTTP mock: captures the raw request head+body, answers
@@ -876,12 +1243,22 @@ mod main_tests {
         std::env::set_var("GROVE_TEST_OPENAI_BASE", &mock.base);
         let turn = chat_turn(json!({"api":"openai","cloud":"openai","port":0,"token":"sk-test"}));
         chat(turn).expect("openai chat must complete");
-        let raw = mock.received.recv_timeout(std::time::Duration::from_secs(3)).unwrap();
+        let raw = mock
+            .received
+            .recv_timeout(std::time::Duration::from_secs(3))
+            .unwrap();
         assert!(raw.starts_with("POST /v1/chat/completions"), "{raw}");
-        assert!(raw.contains("authorization: Bearer sk-test") || raw.contains("Authorization: Bearer sk-test"), "{raw}");
+        assert!(
+            raw.contains("authorization: Bearer sk-test")
+                || raw.contains("Authorization: Bearer sk-test"),
+            "{raw}"
+        );
         let compact: String = raw.split_whitespace().collect();
         assert!(compact.contains("\"stream\":true"), "{raw}");
-        assert!(!compact.contains("max_tokens"), "openai-compatible path sends no token cap: {raw}");
+        assert!(
+            !compact.contains("max_tokens"),
+            "openai-compatible path sends no token cap: {raw}"
+        );
     }
 
     #[test]
@@ -891,16 +1268,21 @@ mod main_tests {
             "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Hi\"}}\n\nevent: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":4}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
         );
         std::env::set_var("GROVE_TEST_ANTHROPIC_BASE", &mock.base);
-        let turn = chat_turn(json!({"api":"anthropic","cloud":"anthropic","port":0,"token":"sk-ant"}));
+        let turn =
+            chat_turn(json!({"api":"anthropic","cloud":"anthropic","port":0,"token":"sk-ant"}));
         chat(turn).expect("anthropic chat must complete");
-        let raw = mock.received.recv_timeout(std::time::Duration::from_secs(3)).unwrap();
+        let raw = mock
+            .received
+            .recv_timeout(std::time::Duration::from_secs(3))
+            .unwrap();
         assert!(raw.starts_with("POST /v1/messages"), "{raw}");
-        assert!(raw.contains("x-api-key: sk-ant") || raw.contains("X-Api-Key: sk-ant"), "{raw}");
+        assert!(
+            raw.contains("x-api-key: sk-ant") || raw.contains("X-Api-Key: sk-ant"),
+            "{raw}"
+        );
         assert!(raw.contains("anthropic-version: 2023-06-01"), "{raw}");
         let compact: String = raw.split_whitespace().collect();
         assert!(compact.contains("\"max_tokens\":4096"), "{raw}");
         assert!(compact.contains("\"system\":"), "{raw}");
     }
-
-
 }

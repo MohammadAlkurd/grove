@@ -372,7 +372,8 @@ Item {
             files: snapshot.items,
             chatIndex: app.current,
             mcp: pane.mcpOn,
-            vision: app.modelSettings.vision
+            vision: app.modelSettings.vision,
+            nativeTools: app.modelSettings.nativeTools
         }
         // Shelf documents are user-attached chat material, not memory: send
         // them even when Course memory is off so deterministic reading works.
@@ -1413,6 +1414,18 @@ Item {
                                 onClicked: {
                                     pane.mcpOn = !pane.mcpOn
                                     localChat.setMcpEnabled(pane.mcpOn)
+                                    mcpMenu.close()
+                                }
+                            }
+                            Btn {
+                                objectName: "mcpNativeTools"
+                                width: 230; start: true
+                                visible: app.modelSettings.toolSupport
+                                text: "Native tool calls"
+                                trailing: app.modelSettings.nativeTools ? "check" : ""
+                                tip: "Use the provider's tool-calling interface instead of textual JSON calls"
+                                onClicked: {
+                                    app.modelSettings.setNativeTools(!app.modelSettings.nativeTools)
                                     mcpMenu.close()
                                 }
                             }

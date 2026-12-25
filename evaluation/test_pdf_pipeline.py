@@ -395,5 +395,213 @@ class PdfPipelineTest(unittest.TestCase):
         self.assertIn("output limit", notes)
 
 
+    def test_native_tool_stream_executes_call_then_ready(self):
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        written = []
+        calls = []
+
+        def native_chunks(name, arguments):
+            first = {"choices": [{"delta": {"role": "assistant", "tool_calls": [
+                {"index": 0, "function": {"name": name, "arguments": ""}}]}, "finish_reason": None}]}
+            second = {"choices": [{"delta": {"tool_calls": [
+                {"index": 0, "function": {"arguments": arguments}}]}, "finish_reason": None}]}
+            finish = {"choices": [{"delta": {"content": ""}, "finish_reason": "tool_calls"}]}
+            return "".join("data: " + json.dumps(part) + "\n\n" for part in (first, second, finish))
+
+        class Mock(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+            def do_GET(self):
+                self.send_response(200); self.end_headers()
+                self.wfile.write(json.dumps({"data": [{"id": "demo"}]}).encode())
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                written.append(body)
+                if not calls:
+                    payload = native_chunks("latex_create_pdf", json.dumps({"source": "hello", "title": "Hello"}))
+                else:
+                    payload = native_chunks("grove_ready", json.dumps({"reason": "The document was created."}))
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                self.wfile.write(payload.encode())
+                self.wfile.flush()
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Mock)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+
+        class FakeFlow:
+            discovered = True
+            discovery_error = ""
+            def tools_context(self):
+                return [{"name": "latex.create_pdf", "description": "Create a PDF document.", "local": True,
+                         "input_schema": {"type": "object", "properties": {"source": {"type": "string"}, "title": {"type": "string"}}, "required": ["source"]}}]
+            def is_local_tool(self, tool):
+                return True
+            def discover(self, turn, activity, done):
+                done(self)
+            def execute(self, tool, arguments, reason, done, notes_open=False):
+                calls.append((tool, dict(arguments)))
+                done({"record": None, "tool": tool, "error": "test stop"})
+
+        from desktop.grove import ChatBridge
+        from desktop.memory import PinnedMemory
+        bridge = ChatBridge(memory=PinnedMemory(self.root / "memory-native.db"))
+        self.addCleanup(bridge.close)
+        outcome = {}
+        activity = []
+        bridge._course.route(0, {"api": "openai", "port": server.server_port}, "demo",
+                             "Create a PDF saying hello",
+                             lambda session, error: outcome.update(session=session, error=error),
+                             course=False, mcp=True, flow=FakeFlow(), invocations=activity,
+                             native_tools=True)
+        deadline = time.time() + 8
+        while time.time() < deadline and "session" not in outcome and "error" not in outcome:
+            QTest.qWait(30)
+        self.assertIn("session", outcome, outcome)
+        self.assertEqual(calls, [("latex.create_pdf", {"source": "hello", "title": "Hello"})], (calls, activity, outcome, written))
+        first = next(body for body in written if body.get("stream"))
+        self.assertIn("tools", first)
+        self.assertNotIn("tool_choice", first)
+        names = [entry["function"]["name"] for entry in first["tools"]]
+        self.assertIn("grove_ready", names)
+        self.assertIn("latex_create_pdf", names)
+        system = first["messages"][0]["content"]
+        self.assertIn("ALWAYS invoke exactly one function", system)
+        self.assertNotIn('{"action":"call"', system)
+        self.assertNotIn("<raw name=", system)
+
+
+
+    def test_native_empty_replies_fall_back_to_json_transport(self):
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        written = []
+
+        class Mock(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+            def do_GET(self):
+                self.send_response(200); self.end_headers()
+                self.wfile.write(json.dumps({"data": [{"id": "demo"}]}).encode())
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                written.append(body)
+                step_posts = [entry for entry in written if entry.get("stream")]
+                if len(step_posts) <= 2:
+                    reply = ""
+                else:
+                    reply = json.dumps({"action": "ready", "reason": "Nothing else is needed."})
+                chunk = json.dumps({"choices": [{"delta": {"content": reply}, "finish_reason": "stop"}]})
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                self.wfile.write(("data: " + chunk + "\n\n").encode())
+                self.wfile.flush()
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Mock)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+
+        class FakeFlow:
+            discovered = True
+            discovery_error = ""
+            def tools_context(self):
+                return [{"name": "web.search", "input_schema": {"type": "object", "properties": {"query": {"type": "string"}}}}]
+            def is_local_tool(self, tool):
+                return False
+            def discover(self, turn, activity, done):
+                done(self)
+            def execute(self, tool, arguments, reason, done, notes_open=False):
+                done({"record": None, "tool": tool, "error": "unexpected"})
+
+        from desktop.grove import ChatBridge
+        from desktop.memory import PinnedMemory
+        bridge = ChatBridge(memory=PinnedMemory(self.root / "memory-native-fallback.db"))
+        self.addCleanup(bridge.close)
+        outcome = {}
+        activity = []
+        bridge._course.route(0, {"api": "openai", "port": server.server_port}, "demo", "hello",
+                             lambda session, error: outcome.update(session=session, error=error),
+                             course=False, mcp=True, flow=FakeFlow(), invocations=activity,
+                             native_tools=True)
+        deadline = time.time() + 8
+        while time.time() < deadline and "session" not in outcome and "error" not in outcome:
+            QTest.qWait(30)
+        self.assertIn("session", outcome, (outcome, activity))
+        steps = [entry for entry in written if entry.get("stream")]
+        self.assertGreaterEqual(len(steps), 3)
+        self.assertIn("tools", steps[0])
+        self.assertIn("tools", steps[1])
+        self.assertNotIn("tools", steps[2])
+        self.assertTrue(any("using JSON actions" in str(item.get("summary")) for item in activity), activity)
+
+
+
+    def test_file_creating_tool_is_not_reexecuted_in_same_turn(self):
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        written = []
+        calls = []
+
+        def native_chunks(name, arguments):
+            first = {"choices": [{"delta": {"tool_calls": [{"index": 0, "function": {"name": name, "arguments": arguments}}]}, "finish_reason": None}]}
+            finish = {"choices": [{"delta": {"content": ""}, "finish_reason": "tool_calls"}]}
+            return "".join("data: " + json.dumps(part) + "\n\n" for part in (first, finish))
+
+        class Mock(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+            def do_GET(self):
+                self.send_response(200); self.end_headers()
+                self.wfile.write(json.dumps({"data": [{"id": "demo"}]}).encode())
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                written.append(body)
+                count = len([entry for entry in written if entry.get("stream")])
+                if count <= 2:
+                    payload = native_chunks("latex_create_pdf", json.dumps({"source": "hello" + str(count), "title": "Hello"}))
+                else:
+                    payload = native_chunks("grove_ready", json.dumps({"reason": "The document exists."}))
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                self.wfile.write(payload.encode())
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Mock)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+
+        class FakeFlow:
+            discovered = True
+            discovery_error = ""
+            def tools_context(self):
+                return [{"name": "latex.create_pdf", "input_schema": {"type": "object", "properties": {"source": {"type": "string"}, "title": {"type": "string"}}}}]
+            def is_local_tool(self, tool):
+                return True
+            def discover(self, turn, activity, done):
+                done(self)
+            def execute(self, tool, arguments, reason, done, notes_open=False):
+                calls.append(dict(arguments))
+                done({"records": [{"kind": "file", "title": "hello.pdf", "text": "PDF created", "tool": tool, "sources": []}],
+                      "files": [{"name": "hello.pdf", "path": "missing", "pages": 1}], "tool": tool})
+
+        from desktop.grove import ChatBridge
+        from desktop.memory import PinnedMemory
+        bridge = ChatBridge(memory=PinnedMemory(self.root / "memory-fileguard.db"))
+        self.addCleanup(bridge.close)
+        outcome = {}
+        activity = []
+        bridge._course.route(0, {"api": "openai", "port": server.server_port}, "demo", "Create a PDF",
+                             lambda session, error: outcome.update(session=session, error=error),
+                             course=False, mcp=True, flow=FakeFlow(), invocations=activity,
+                             native_tools=True)
+        deadline = time.time() + 8
+        while time.time() < deadline and "session" not in outcome and "error" not in outcome:
+            QTest.qWait(30)
+        self.assertIn("session", outcome, (outcome, activity))
+        self.assertEqual(len(calls), 1, (calls, activity))
+        self.assertTrue(any("file already exists" in str(item.get("summary")) for item in activity), activity)
+
+
 if __name__ == "__main__":
     unittest.main()
