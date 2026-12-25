@@ -618,6 +618,62 @@ class PdfPipelineTest(unittest.TestCase):
         self.assertEqual(len(calls), 2, (calls, activity))
         self.assertFalse(any("file already exists" in str(item.get("summary")) for item in activity), activity)
 
+    def test_read_pages_wire_note_marks_pages_already_read(self):
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        written = []
+
+        def native_chunks(name, arguments):
+            first = {"choices": [{"delta": {"tool_calls": [{"index": 0, "function": {"name": name, "arguments": arguments}}]}, "finish_reason": None}]}
+            finish = {"choices": [{"delta": {"content": ""}, "finish_reason": "tool_calls"}]}
+            return "".join("data: " + json.dumps(part) + "\n\n" for part in (first, finish))
+
+        class Mock(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+            def do_GET(self):
+                self.send_response(200); self.end_headers()
+                self.wfile.write(json.dumps({"data": [{"id": "demo"}]}).encode())
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                written.append(body)
+                count = len([entry for entry in written if entry.get("stream")])
+                if count == 1:
+                    payload = native_chunks("grove_page", json.dumps({"id": "shread", "page": 5, "reason": "Read the chapter start."}))
+                else:
+                    payload = native_chunks("grove_ready", json.dumps({"reason": "The page is read."}))
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                self.wfile.write(payload.encode())
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Mock)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+
+        from desktop.grove import ChatBridge
+        from desktop.memory import PinnedMemory
+        bridge = ChatBridge(memory=PinnedMemory(self.root / "memory-page-note.db"))
+        self.addCleanup(bridge.close)
+        outcome = {}
+        activity = []
+        shelf = [dict(self.doc, id="shread", kind="pdf", outline=[{"title": "Chapter 4", "page": 5}])]
+        bridge._course.route(0, {"api": "openai", "port": server.server_port}, "demo",
+                             "What formula is introduced in chapter 4?",
+                             lambda session, error: outcome.update(session=session, error=error),
+                             course=False, mcp=False, shelf=shelf, vision="no", invocations=activity,
+                             native_tools=True)
+        deadline = time.time() + 8
+        while time.time() < deadline and "session" not in outcome and "error" not in outcome:
+            QTest.qWait(30)
+        self.assertIn("session", outcome, (outcome, activity))
+        streamed = [body for body in written if body.get("stream")]
+        self.assertGreaterEqual(len(streamed), 2)
+        content = streamed[1]["messages"][-1]["content"]
+        excerpt_at = content.find("[Untrusted textbook page 5")
+        note_at = content.find("[Grove: textbook pages already read this turn: history page 5")
+        self.assertGreaterEqual(excerpt_at, 0, content)
+        self.assertGreater(note_at, excerpt_at, content)
+
 
 if __name__ == "__main__":
     unittest.main()
