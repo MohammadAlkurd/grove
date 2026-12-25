@@ -1398,7 +1398,7 @@ Item {
                     tip: (composeColumn.width < 720 ? "Tools, " + (pane.mcpOn ? "on" : "off") + ". " : "")
                          + "Online search, PDFs and other connected tools"
                     onClicked: {
-                        if (!localChat.mcpAvailable()) { app.dialog = "tools"; return }
+                        if (!localChat.mcpAvailable() && !app.modelSettings.toolSupport) { app.dialog = "tools"; return }
                         mcpMenu.open()
                     }
                     Popup {
