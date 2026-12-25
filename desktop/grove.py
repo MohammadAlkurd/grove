@@ -2477,7 +2477,8 @@ class ChatBridge(QObject):
             capture = self._captures.get(index)
             if capture is not None:
                 status = capture.state().get("status", "requested")
-                chat.capture_status = status
+                if chat is not None:
+                    chat.capture_status = status
                 session_data["ruleCapture"] = status
             elif chat is not None and chat.capture_status:
                 session_data["ruleCapture"] = chat.capture_status
