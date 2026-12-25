@@ -125,7 +125,8 @@ fn native_ready_tool(ctx: &Value) -> NativeTool {
         ] {
             properties.insert(name.into(), schema);
         }
-        description.push_str(" Use keep for exact opened IDs that remain relevant. Optional course fields include missing, observation, question, lesson and step; suggestRule offers an explicit typed convention when no rule was missing.");
+        properties.insert("assume".into(), json!({"type":"boolean"}));
+        description.push_str(" Use keep for exact opened IDs that remain relevant. Optional course fields include missing, observation, question, lesson and step; suggestRule offers an explicit typed convention when no rule was missing. assume is true only for a learner-chosen best guess.");
         let missing_rule_context = ctx
             .get("missingRule")
             .and_then(|value| value.as_str())
@@ -138,8 +139,7 @@ fn native_ready_tool(ctx: &Value) -> NativeTool {
                 .unwrap_or(false);
         if missing_rule_context {
             properties.insert("rule".into(), json!({"type":"string"}));
-            properties.insert("assume".into(), json!({"type":"boolean"}));
-            description.push_str(" When the learner supplies a missing course rule, rule carries its exact verbatim text; never use both rule and suggestRule. assume is true only for a learner-chosen best guess.");
+            description.push_str(" When the learner supplies a missing course rule, rule carries its exact verbatim text; never use both rule and suggestRule.");
         }
     }
     if ctx
@@ -1247,6 +1247,17 @@ mod main_tests {
         assert!(!props.contains_key("observation"));
         assert!(!props.contains_key("images"));
         assert!(!props.contains_key("pages"));
+        assert!(!props.contains_key("rule"));
+
+        let mut turn = step_turn(r#"{"course":true}"#, false);
+        turn.native_tools = true;
+        let tools = native_tool_definitions(&turn);
+        let ready = tools
+            .iter()
+            .find(|tool| tool.wire_name == "grove_ready")
+            .expect("ready tool");
+        let props = ready.schema["properties"].as_object().unwrap();
+        assert!(props.contains_key("assume"));
         assert!(!props.contains_key("rule"));
 
         let mut turn = step_turn(
