@@ -74,6 +74,10 @@ def _same_file_call(previous, current):
     return bool(previous[2] and previous[2] == current[2])
 
 
+def _page_read_cap(state):
+    return 6 if len(state.get("shelf") or []) >= 2 else 4
+
+
 from desktop.memory import SCOPE_NODES
 from desktop.qtutil import delete_later
 
@@ -1842,7 +1846,7 @@ class CourseMemory(QObject):
             if books or shelf_now:
                 if books:
                     context["books"] = books
-                if len(state.get("book_pages") or []) >= 4:
+                if len(state.get("book_pages") or []) >= _page_read_cap(state):
                     context["bookInstructions"] = (
                         "The textbook page reading limit is reached. Do not request more pages; "
                         "finish your selection now with ready, keeping the book id and the pages you need.")
@@ -1957,7 +1961,7 @@ class CourseMemory(QObject):
                     "{} page {}".format(str(read.get("title", ""))[:40], read.get("page"))
                     for read in reads[:6]
                 )
-                page_cap = 6 if len(state.get("shelf") or []) >= 2 else 4
+                page_cap = _page_read_cap(state)
                 if len(reads) >= page_cap:
                     page_instruction = "The textbook page reading limit is reached. Do not request more pages; use the pages already read as evidence, and choose ready when no other action is needed."
                 else:
@@ -2190,8 +2194,7 @@ class CourseMemory(QObject):
                     # compare or combine them); memory-linked books keep the
                     # one-active-book rule. The total cap is 6 with 2+ shelf
                     # items, 4 otherwise — and never more than 4 per single item.
-                    shelf_count = len(state.get("shelf") or [])
-                    total_cap = 6 if shelf_count >= 2 else 4
+                    total_cap = _page_read_cap(state)
                     per_item = {}
                     for r in reads:
                         per_item[r["id"]] = per_item.get(r["id"], 0) + 1

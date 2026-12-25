@@ -12,7 +12,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtTest import QTest
 
-from desktop.tutor import coverage_intent, named_scope_from_question, resolve_document_scope, scope_from_question
+from desktop.tutor import _page_read_cap, coverage_intent, named_scope_from_question, resolve_document_scope, scope_from_question
 
 
 def write_pdf(path, pages):
@@ -68,6 +68,8 @@ class PdfPipelineTest(unittest.TestCase):
                           resolve_document_scope(self.doc, "summarise pages 5-7")["end"]), (5, 7))
         chapter = resolve_document_scope(self.doc, "summarise chapter 4")
         self.assertEqual((chapter["start"], chapter["end"], chapter["resolved"]), (5, 7, True))
+        self.assertEqual(_page_read_cap({"shelf": [{}]}), 4)
+        self.assertEqual(_page_read_cap({"shelf": [{}, {}]}), 6)
 
     def test_named_section_scanning(self):
         scope = resolve_document_scope(self.doc, "explain section consequences")
