@@ -86,7 +86,7 @@ def _response_preference_request(question):
     text = _typed_question(question).lower()
     intent = re.search(r"\b(?:remember|save|store|record|forget|correct|update)\b", text)
     refused = re.search(
-        r"\b(?:do not|don't|dont|never|stop)\s+(?:remember|save|store|record|forget|correct|update)\b",
+        r"\b(?:do not|don't|dont|never|stop)\s+(?:remember|save|store|record|correct|update)\b",
         text)
     wants = re.search(r"\b(?:i|the learner|the user)\s+(?:prefer|like|want|need)\b", text)
     response_shape = re.search(

@@ -72,6 +72,7 @@ class PdfPipelineTest(unittest.TestCase):
         self.assertEqual(_page_read_cap({"shelf": [{}, {}]}), 6)
         self.assertTrue(_response_preference_request("remember that I prefer metric units"))
         self.assertTrue(_response_preference_request("remember that I want concise answers"))
+        self.assertTrue(_response_preference_request("Never forget that I prefer concise answers"))
         self.assertFalse(_response_preference_request("I want concise answers"))
         self.assertFalse(_response_preference_request("Do not save this: I prefer concise answers."))
         self.assertFalse(_response_preference_request(
