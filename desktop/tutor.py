@@ -678,7 +678,7 @@ def scope_from_question(question):
     match = re.search(r"pages?\s+(\d+)\s*(?:-|–|to)\s*(\d+)", qlow)
     if match:
         return (int(match.group(1)), int(match.group(2)))
-    match = re.search(r"from\s+(\d+)\s*(?:-|–|to)\s*(\d+)\s+pages?(?!\s+(?:long|length)\b)", qlow)
+    match = re.search(r"from\s+(\d+)\s*(?:-|–|to)\s*(\d+)\s+pages?\b(?!\s+(?:long|length)\b)", qlow)
     if match:
         return (int(match.group(1)), int(match.group(2)))
     return None
