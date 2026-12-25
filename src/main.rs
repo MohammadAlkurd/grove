@@ -898,7 +898,7 @@ fn run() -> Result<()> {
         let models = if query.model.is_empty() {
             query.provider.models()?
         } else {
-            vec![query.provider.details(&query.model)?]
+            vec![query.provider.lookup_details(&query.model)?]
         };
         println!("{}", serde_json::to_string(&models)?);
         return Ok(());

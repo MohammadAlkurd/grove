@@ -354,6 +354,22 @@ impl Provider {
         Ok(models)
     }
 
+    /// Capability-rich lookup for the model picker. Runtime `details` stays
+    /// cheap/static for cloud providers because the worker calls it before
+    /// every generation; OpenRouter's per-model tool support only exists in
+    /// the catalog, so selection-time lookup must consult that catalog.
+    pub fn lookup_details(&self, id: &str) -> Result<Model> {
+        if self.cloud == Some(Cloud::Openrouter) {
+            self.cloud_base()?;
+            return self
+                .models()?
+                .into_iter()
+                .find(|model| model.id == id)
+                .ok_or("Selected model is no longer listed".into());
+        }
+        self.details(id)
+    }
+
     pub fn details(&self, id: &str) -> Result<Model> {
         if let Some(cloud) = self.cloud {
             self.cloud_base()?;
