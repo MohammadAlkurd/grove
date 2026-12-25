@@ -2794,7 +2794,9 @@ class CourseMemory(QObject):
             if part_idx >= len(parts):
                 digest = pipe.get("digest", "").strip()[:PIPELINE_FINAL_CHARS]
                 if not digest:
-                    pipe_fail("The document was read, but compression failed.")
+                    pipe_manual_fallback(
+                        "the pages were read, but the model could not compress them within its output limit; "
+                        "ask for a smaller page range or send the important pages as text/images")
                     return
                 notes = []
                 if pipe.get("errors"):
