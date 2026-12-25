@@ -48,8 +48,11 @@ QtObject {
     readonly property bool namedEffort: options.some(option => typeof option === "string")
     readonly property var effort: {
         if (overrideSelection) return overrideSelection.think
-        const saved = JSON.parse(prefs.efforts)[key]
-        if (options.includes(saved)) return saved
+        const savedEfforts = JSON.parse(prefs.efforts)
+        if (Object.prototype.hasOwnProperty.call(savedEfforts, key)) {
+            const saved = savedEfforts[key]
+            if (saved === null || options.includes(saved)) return saved
+        }
         if (options.includes(true)) return true
         return options.includes(false) ? false : null
     }
