@@ -21,14 +21,15 @@ Rectangle {
 
     FileDialog {
         id: saver
-        title: "Save a copy"
+        title: "Download"
         fileMode: FileDialog.SaveFile
         defaultSuffix: "pdf"
         nameFilters: ["PDF files (*.pdf)"]
+        currentFile: card.fileName || "document.pdf"
         onAccepted: {
             if (typeof localChat !== "undefined" && localChat.saveFileCopy(card.filePath, selectedFile))
-                app.toast("Copy saved")
-            else app.toast("Could not save a copy")
+                app.toast("Downloaded")
+            else app.toast("Could not download the file")
         }
     }
 
@@ -94,8 +95,9 @@ Rectangle {
                 anchors.verticalCenter: parent.verticalCenter
             }
             Btn {
-                objectName: "fileCardSaveCopy"
-                text: "Save a copy…"; size: 12; pad: 9
+                objectName: "fileCardDownload"
+                text: "Download"; size: 12; pad: 9; symbol: "download"; iconSize: 13; gap: 5
+                tip: "Save a copy anywhere on this computer"
                 onClicked: saver.open()
             }
         }

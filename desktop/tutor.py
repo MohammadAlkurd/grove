@@ -491,6 +491,95 @@ def strip_native_wrappers(text):
     return out.strip()
 
 
+class StepJsonFilter:
+    """Incremental stream filter for the final answer: small models sometimes
+    answer with a step-protocol JSON object ({"action":"ready",...}) instead of
+    prose, because the lookup phase saturated the context with that shape.
+    While the reply could still become such an object the text is held back;
+    once confirmed it is suppressed wholesale and the user-facing text trapped
+    inside is recovered at finish. A reply that diverges from the shape is
+    ordinary prose and flushes through, a few tokens late at most."""
+
+    TEMPLATE = '{"action"'
+
+    def __init__(self):
+        self.pending = ""
+        self.state = "undecided"  # undecided | passthrough | suppressing
+
+    def _head_state(self, buf):
+        s = buf.lstrip()
+        if s.startswith("`"):
+            # lenient skip of a partial or complete opening fence — analysis
+            # only, the buffered text itself is never modified
+            rest = s.lstrip("`")
+            low = rest.lower()
+            if not rest:
+                return "prefix"  # only backticks so far
+            if low.isalpha() and "json".startswith(low):
+                return "prefix"  # inside the fence language word
+            if low.startswith("json"):
+                rest = rest[4:]
+            s = rest.lstrip()
+            if not s:
+                return "prefix"  # fence complete, nothing after it yet
+        compact = re.sub(r"\s+", "", s)
+        if compact.startswith(self.TEMPLATE):
+            return "match"
+        if len(compact) < len(self.TEMPLATE) and self.TEMPLATE.startswith(compact):
+            return "prefix"
+        return "no"
+
+    def feed(self, text):
+        if not text:
+            return ""
+        if self.state == "passthrough":
+            return text
+        if self.state == "suppressing":
+            self.pending += text
+            return ""
+        self.pending += text
+        head = self._head_state(self.pending)
+        if head == "match":
+            self.state = "suppressing"
+            return ""
+        if head == "prefix":
+            return ""
+        self.state = "passthrough"
+        out, self.pending = self.pending, ""
+        return out
+
+    def finish(self):
+        """End of stream. Returns (visible_tail, trapped_text): trapped_text is
+        the user-facing string recovered from inside a confirmed step object,
+        or None when no object was suppressed."""
+        pending, state = self.pending, self.state
+        self.pending = ""
+        self.state = "passthrough"
+        if state != "suppressing":
+            return pending, None
+        text = pending.strip()
+        if text.startswith("```"):
+            text = re.sub(r"^```(?:json)?\s*", "", text)
+            text = re.sub(r"```\s*$", "", text)
+        recovered = None
+        try:
+            obj = json.loads(text)
+            if isinstance(obj, dict):
+                for key in ("answer", "text", "reason"):
+                    value = obj.get(key)
+                    if isinstance(value, str) and value.strip():
+                        recovered = value.strip()
+                        break
+        except ValueError:
+            m = re.search(r'"(?:answer|text|reason)"\s*:\s*"((?:[^"\\]|\\.)*)', text)
+            if m:
+                try:
+                    recovered = json.loads('"' + m.group(1) + '"').strip() or None
+                except ValueError:
+                    recovered = None
+        return "", recovered
+
+
 class NativeCallStripper:
     """Incremental stream filter dropping native tool-call wrappers from the
     final answer as it streams, so raw model syntax never reaches the bubble.

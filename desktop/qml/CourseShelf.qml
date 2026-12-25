@@ -92,6 +92,25 @@ FocusScope {
         localChat.discardTempFile(entry.path)
         removeItem(entry.id)
     }
+    property string downloadPath: ""
+    FileDialog {
+        id: downloader
+        title: "Download"
+        fileMode: FileDialog.SaveFile
+        onAccepted: {
+            if (!localChat.downloadFile(shelf.downloadPath, selectedFile))
+                app.toast("Could not download the file")
+            else app.toast("Downloaded")
+        }
+    }
+    function downloadTemp(entry) {
+        shelf.downloadPath = entry.path
+        downloader.currentFile = (entry.title || "download") +
+            (entry.kind === "image" ? ".png" : ".pdf")
+        downloader.defaultSuffix = entry.kind === "image" ? "png" : "pdf"
+        downloader.nameFilters = entry.kind === "image" ? ["PNG images (*.png)"] : ["PDF files (*.pdf)"]
+        downloader.open()
+    }
     function removeItem(id) {
         writeItems(items().filter(e => e.id !== id))
         if (current.id === id) backToList()
@@ -148,6 +167,7 @@ FocusScope {
         rangeFrom = 1; rangeTo = 1
         linkReview = null; linkError = ""
         linkDescribing = false
+        linkAlready = null
         outlineOpen = false
         zoom = 1.0
         settledZoom = 1.0
@@ -231,14 +251,23 @@ FocusScope {
     }
     property bool linkDescribing: false
     property bool linkFallback: false
+    property string linkTitle: ""
+    property var linkAlready: null   // same book already linked: dedupe card
     function linkHere() {
         linkError = ""
         linkFallback = false
+        linkAlready = null
+        // no title is typed in this UI, so "" lets the model name the note;
+        // a typed title would win over the model's
         const result = localChat.planBookLink("file://" + current.path, "root",
-                                              current.title || "Course material", "", page, false,
+                                              "", "", page, false,
                                               app.modelSettings.provider, app.modelSettings.model,
                                               app.modelSettings.vision)
         if (result.error) { linkError = result.error; return }
+        if (result.already) {
+            linkAlready = result.already
+            return
+        }
         if (result.pending) {
             // one bounded model call reads sample pages and writes the
             // description; the review rows arrive through bookLinkPlanned
@@ -247,7 +276,21 @@ FocusScope {
             return
         }
         linkFallback = !!result.fallback
+        linkTitle = result.title || ""
         linkReview = result.review || []
+    }
+    function linkAnotherPage() {
+        linkError = ""
+        const result = localChat.planBookLinkAnother()
+        if (result.error) { linkError = result.error; return }
+        linkAlready = null
+        linkFallback = false
+        linkTitle = result.title || ""
+        linkReview = result.review || []
+    }
+    function openLinkedNote() {
+        linkAlready = null
+        app.openMemory()
     }
     function applyLink() {
         linkBusy = true
@@ -271,6 +314,7 @@ FocusScope {
             shelf.linkDescribing = false
             if (result.error) { shelf.linkError = result.error; return }
             shelf.linkFallback = !!result.fallback
+            shelf.linkTitle = result.title || ""
             shelf.linkReview = result.review || []
         }
         function onBookLinkDone(result) {
@@ -675,7 +719,8 @@ FocusScope {
                                     }
                                     Row {
                                         id: actions
-                                        width: 86  // reserved: the meta column never jumps on hover
+                                        // reserved per visible button: the meta column never jumps on hover
+                                        width: shelfRow.modelData.temporary ? 112 : 86
                                         anchors.verticalCenter: parent.verticalCenter
                                         spacing: 2
                                         visible: rowHover.hovered
@@ -691,6 +736,13 @@ FocusScope {
                                             symbol: "archive"; iconSize: 13; ink: app.green; width: 26; height: 28
                                             tip: "Save to Library"
                                             onClicked: shelf.saveTemp(shelfRow.modelData)
+                                        }
+                                        Btn {
+                                            objectName: "shelfItemDownload"
+                                            visible: !!shelfRow.modelData.temporary
+                                            symbol: "download"; iconSize: 13; ink: app.muted; width: 26; height: 28
+                                            tip: "Download"
+                                            onClicked: shelf.downloadTemp(shelfRow.modelData)
                                         }
                                         Btn {
                                             objectName: "shelfItemDiscard"
@@ -767,12 +819,44 @@ FocusScope {
                     Layout.fillWidth: true; wrapMode: Text.Wrap; size: 12; color: app.muted
                     text: "Reading the book to describe it…"
                 }
+                // already-linked card: the same book is never described or
+                // duplicated silently — open the existing note or link another
+                // start page reusing its title and description
+                Column {
+                    visible: !!shelf.linkAlready
+                    Layout.fillWidth: true; spacing: 6
+                    Rectangle { width: parent.width; height: 1; color: app.edge }
+                    Txt {
+                        width: parent.width; wrapMode: Text.Wrap; size: 12; weight: Font.DemiBold
+                        text: "Already linked as \u201c" + ((shelf.linkAlready || {}).title || "") + "\u201d"
+                    }
+                    Row {
+                        spacing: 8
+                        Btn {
+                            objectName: "shelfLinkOpenExisting"
+                            text: "Open that note"; size: 12
+                            ink: app.accentText; fill: app.green; over: app.pressedGreen
+                            onClicked: shelf.openLinkedNote()
+                        }
+                        Btn {
+                            objectName: "shelfLinkAnotherPage"
+                            visible: !(shelf.linkAlready || {}).samePage
+                            text: "Link another start page"; size: 12; ink: app.muted
+                            onClicked: { shelf.linkAlready = null; shelf.linkAnotherPage() }
+                        }
+                    }
+                }
                 // inline review card
                 Column {
                     visible: !!shelf.linkReview && (shelf.linkReview || []).length > 0
                     Layout.fillWidth: true; spacing: 6
                     Rectangle { width: parent.width; height: 1; color: app.edge }
                     Txt { text: "Save to memory?"; size: 13; weight: Font.DemiBold }
+                    Txt {
+                        visible: !!shelf.linkTitle
+                        width: parent.width; wrapMode: Text.Wrap; size: 12; weight: Font.DemiBold
+                        text: shelf.linkTitle
+                    }
                     Repeater {
                         model: shelf.linkReview || []
                         delegate: Txt {
@@ -784,7 +868,7 @@ FocusScope {
                     Txt {
                         visible: shelf.linkFallback
                         width: parent.width; wrapMode: Text.Wrap; size: 11; color: app.muted
-                        text: "Couldn't summarize the book — the note uses the outline only."
+                        text: "Couldn't summarize the book — the note uses the file name and outline."
                     }
                     Txt {
                         visible: !!shelf.linkError; color: "#CD5C5C"; size: 11
@@ -802,7 +886,7 @@ FocusScope {
                         Btn {
                             objectName: "shelfLinkDiscard"
                             text: "Discard"; size: 12; ink: app.muted
-                            onClicked: { shelf.linkReview = null; localChat.cancelBookLink() }
+                            onClicked: { shelf.linkReview = null; shelf.linkAlready = null; localChat.cancelBookLink() }
                         }
                     }
                 }
@@ -883,24 +967,6 @@ FocusScope {
                         clip: true
                         boundsBehavior: Flickable.StopAtBounds
                         flickableDirection: shelf.zoom > 1.001 ? Flickable.HorizontalAndVerticalFlick : Flickable.VerticalFlick
-                        WheelHandler {
-                            // Ctrl+wheel zooms around the cursor. Accepted explicitly
-                            // so the flickable never scrolls on the same gesture, and
-                            // trackpad pixel deltas count as much as angle deltas.
-                            // NOTE: handlers inside a Flickable live in its content item,
-                            // so event.x/y are content coordinates; zoomAt expects
-                            // viewport coordinates, hence the contentX/Y subtraction.
-                            acceptedModifiers: Qt.ControlModifier
-                            onWheel: event => {
-                                const dy = event.angleDelta.y !== 0 ? event.angleDelta.y : event.pixelDelta.y * 4
-                                if (dy === 0) { event.accepted = true; return }
-                                const factor = dy > 0 ? 1.15 : 1 / 1.15
-                                shelf.zoomAt(shelf.zoom * factor,
-                                             event.x - pdfFlick.contentX,
-                                             event.y - pdfFlick.contentY)
-                                event.accepted = true
-                            }
-                        }
                         WheelHandler {
                             // plain wheel: scroll manually and always accept. The
                             // flickable must never see the event (it would double
@@ -984,6 +1050,20 @@ FocusScope {
                                     }
                                 }
                             }
+                        }
+                    }
+                    // Ctrl+wheel must be caught before the flickable's own wheel
+                    // scroll, so it sits in an overlay above the pages. Plain
+                    // wheel is rejected and falls through to the flickable.
+                    MouseArea {
+                        anchors.fill: pdfFlick
+                        acceptedButtons: Qt.NoButton
+                        onWheel: wheel => {
+                            if (!(wheel.modifiers & Qt.ControlModifier)) { wheel.accepted = false; return }
+                            const dy = wheel.angleDelta.y !== 0 ? wheel.angleDelta.y : wheel.pixelDelta.y * 4
+                            if (dy !== 0)
+                                shelf.zoomAt(shelf.zoom * (dy > 0 ? 1.15 : 1 / 1.15), wheel.x, wheel.y)
+                            wheel.accepted = true
                         }
                     }
                 }
@@ -1071,7 +1151,7 @@ FocusScope {
                     }
                     Btn {
                         objectName: "shelfLinkMemory"
-                        visible: (!shelf.linkReview || (shelf.linkReview || []).length === 0) && !shelf.linkDescribing
+                        visible: (!shelf.linkReview || (shelf.linkReview || []).length === 0) && !shelf.linkDescribing && !shelf.linkAlready
                         symbol: "bookmark"; iconSize: 14; ink: app.muted; width: 34; height: 34; outline: app.line
                         tip: "Link to memory from page " + shelf.page + " — nothing is saved before you Apply"
                         onClicked: shelf.linkHere()

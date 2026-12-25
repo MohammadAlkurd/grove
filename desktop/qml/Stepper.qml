@@ -27,13 +27,35 @@ Item {
             enabled: s.value > s.from
             onClicked: s.bump(-1)
         }
-        Txt {
+        Rectangle {
             id: field
-            text: s.value
-            size: s.compact ? 13 : 15
-            horizontalAlignment: Text.AlignHCenter
-            width: Math.max(s.compact ? 26 : 30, contentWidth + 10)
+            width: Math.max(s.compact ? 34 : 42, input.contentWidth + 14)
             height: s.box
+            radius: 8
+            color: input.activeFocus ? app.inset : "transparent"
+            border.color: input.activeFocus ? app.green : "transparent"
+            TextInput {
+                id: input
+                objectName: "stepperInput"
+                anchors.fill: parent
+                horizontalAlignment: Text.AlignHCenter
+                verticalAlignment: Text.AlignVCenter
+                font.family: app.sans
+                font.pixelSize: s.compact ? 13 : 15
+                color: app.ink
+                selectByMouse: true
+                inputMethodHints: Qt.ImhDigitsOnly
+                validator: IntValidator { bottom: 0; top: 999999 }
+                text: String(s.value)
+                onActiveFocusChanged: if (activeFocus) selectAll()
+                function commit() {
+                    const n = parseInt(text, 10)
+                    s.value = isNaN(n) ? s.value : Math.max(s.from, Math.min(s.to, n))
+                    text = String(s.value)
+                }
+                onEditingFinished: commit()
+                Connections { target: s; function onValueChanged() { if (!input.activeFocus) input.text = String(s.value) } }
+            }
         }
         Btn {
             id: plus

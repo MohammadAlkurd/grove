@@ -297,19 +297,6 @@ FocusScope {
                 hint: "Search, PDFs, MCP servers"
                 onClicked: app.dialog = "tools"
             }
-            Btn {
-                objectName: "keepThinkingToggle"
-                width: parent.width; start: true; symbol: "brain"
-                text: "Keep thinking between steps"
-                hint: "Helps multi-step replies; turn off to compare"
-                trailing: (typeof localChat !== "undefined" && localChat.keepThinkingOn()) ? "check" : ""
-                onClicked: {
-                    if (typeof localChat === "undefined") return
-                    localChat.setKeepThinking(!localChat.keepThinkingOn())
-                    refresh()
-                }
-                function refresh() { trailing = localChat.keepThinkingOn() ? "check" : "" }
-            }
             Column {
                 width: parent.width; spacing: 8
                 property bool open: false

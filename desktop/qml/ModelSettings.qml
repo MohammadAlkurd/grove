@@ -69,6 +69,24 @@ QtObject {
             refresh()
         }
     }
+    function removeProvider(index) {
+        // removal shifts every later index, so the stored selections shift
+        // with it; a selection pointing at the removed entry falls back to
+        // the first provider (its model string survives either way)
+        const list = JSON.parse(prefs.providers)
+        if (index < 0 || index >= list.length) return
+        list.splice(index, 1)
+        prefs.providers = JSON.stringify(list)
+        for (const key of ["tutor", "memory"]) {
+            const raw = prefs[key]
+            if (!raw) continue
+            const sel = JSON.parse(raw)
+            if (sel.index === index) sel.index = 0
+            else if (sel.index > index) sel.index -= 1
+            prefs[key] = JSON.stringify(sel)
+        }
+        refresh()
+    }
     function refresh() {
         options = []
         ready = false

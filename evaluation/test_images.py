@@ -270,18 +270,35 @@ class TutorImagesTest(EnvCase):
         self.assertEqual(len(images), 2)  # bogus/img99 never materialize
         self.assertEqual(images[0]["id"], "img1")
 
-    def test_vision_yes_attaches_pngs_unknown_does_not(self):
-        # unknown vision: step wire carries no image bytes
+    def test_vision_unknown_attaches_like_yes(self):
+        # unknown vision means the model is treated as image-capable: only an
+        # explicit 'no' is text-only. The final answer carries the picture.
         bridge, server, written, terminal = self.build(
             [call_step(tool="img.pics"), json.dumps({"action": "ready", "images": ["img1"]})],
             vision="unknown")
         self.approve_when_asked(bridge, terminal)
         self.assertEqual(self.wait(terminal), "finished")
-        step_bodies = [b for b in written if "tutoring session before the tutor answers"
-                       in json.dumps(b["messages"][0])]
-        for body in step_bodies:
+        tutor_posts = []
+        for body in written:
+            system = next((m["content"] for m in body["messages"] if m["role"] == "system"), "")
+            if "tutoring session before" not in system and "You condense" not in system:
+                tutor_posts.append(body)
+        self.assertTrue(tutor_posts)
+        last_user = tutor_posts[-1]["messages"][-1]
+        content = last_user["content"]
+        self.assertIsInstance(content, list, "unknown vision must attach like yes")
+        self.assertTrue(any(part.get("type") == "image_url" for part in content))
+
+    def test_vision_no_never_attaches(self):
+        bridge, server, written, terminal = self.build(
+            [call_step(tool="img.pics"), json.dumps({"action": "ready", "images": ["img1"]})],
+            vision="no")
+        self.approve_when_asked(bridge, terminal)
+        self.assertEqual(self.wait(terminal), "finished")
+        for body in written:
             for message in body["messages"]:
-                self.assertNotIn("images", message, "unknown vision must not attach")
+                blob = json.dumps(message)
+                self.assertNotIn("image_url", blob, "explicit text-only models never get image bytes")
 
     def test_vision_yes_attaches(self):
         bridge, server, written, terminal = self.build(

@@ -201,6 +201,10 @@ Column {
             }
         }
     }
+    // A configured cloud provider is one compact row — status and Forget. The
+    // connect form (inputs, notes, buttons) exists only while a key is missing:
+    // either never added, or saved-but-could-not-unlock (then a short warning
+    // replaces the first-time explanations).
     Column {
         id: cloudSection
         width: parent.width; spacing: 8
@@ -212,32 +216,39 @@ Column {
             if (typeof localChat === "undefined") return false
             return !!cloudItem.cloud && localChat.isSaved(cloudItem.cloud)
         }
-        // a configured provider shows only its status and Forget; the notices
-        // and input fields exist solely for adding a key (or re-adding one
-        // after it was forgotten or could not be unlocked)
         readonly property bool configured: picker.keyConnected
+        RowLayout {
+            visible: cloudSection.configured
+            width: parent.width
+            Txt {
+                Layout.fillWidth: true; size: 13; color: app.muted
+                elide: Text.ElideRight; textFormat: Text.PlainText
+                text: cloudSection.saved ? "Connected · saved on this device" : "Connected for this session"
+            }
+            Btn {
+                objectName: "forgetCloud"
+                text: "Forget"; size: 12; pad: 9; implicitHeight: 28; ink: app.sine
+                onClicked: picker.forgetKey()
+            }
+        }
+        Note {
+            visible: !cloudSection.configured && cloudSection.saved
+            text: "The saved credential could not be unlocked. Enter the key again, or Forget to remove the saved copy."
+            color: app.sine
+        }
         Note {
             objectName: "cloudPrivacyNote"
-            visible: !cloudSection.configured
+            visible: !cloudSection.configured && !cloudSection.saved
             text: "Cloud models receive your recent messages and attachments."
             color: app.sine
         }
         Note {
-            objectName: "cloudflareNote"
-            visible: !cloudSection.configured && cloudSection.cloudItem.cloud === "cloudflare"
-            text: "Needs an API token and Account ID from your Cloudflare dashboard."
-            color: app.sine
-        }
-        Note {
-            objectName: "openaiNote"
-            visible: !cloudSection.configured && cloudSection.cloudItem.cloud === "openai"
-            text: "Needs an API key from platform.openai.com."
-            color: app.sine
-        }
-        Note {
-            objectName: "anthropicNote"
-            visible: !cloudSection.configured && cloudSection.cloudItem.cloud === "anthropic"
-            text: "Needs an API key from console.anthropic.com."
+            objectName: "cloudHelpNote"
+            visible: !cloudSection.configured && !cloudSection.saved
+            text: cloudSection.cloudItem.cloud === "cloudflare" ? "Needs an API token and Account ID from your Cloudflare dashboard."
+                : cloudSection.cloudItem.cloud === "openai" ? "Needs an API key from platform.openai.com."
+                : cloudSection.cloudItem.cloud === "anthropic" ? "Needs an API key from console.anthropic.com."
+                : ""
             color: app.sine
         }
         Input {
@@ -270,30 +281,45 @@ Column {
         }
         Row {
             spacing: 8
+            visible: !cloudSection.configured
             Btn {
                 objectName: "connectCloud"
-                visible: !cloudSection.configured
                 text: remember.checked ? "Connect" : "Connect for session"
                 fill: app.green; ink: app.accentText; over: app.pressedGreen
                 enabled: cloudKey.text.trim().length > 0 && (typeof localChat === "undefined" || !localChat.vaultBusy)
                 onClicked: picker.connectKey()
             }
             Btn {
-                objectName: "forgetCloud"
-                text: "Forget"; visible: picker.keyConnected || cloudSection.saved; ink: app.sine
+                objectName: "forgetSavedCloud"
+                text: "Forget"; visible: cloudSection.saved; ink: app.sine
                 onClicked: picker.forgetKey()
             }
         }
-        Note {
-            visible: picker.keyConnected
-            text: cloudSection.saved
-                ? "Connected. An encrypted copy is saved on this device and restored when Grove starts."
-                : "Connected for this session only. The key is cleared when Grove closes."
+    }
+    // Local servers get the same treatment: one compact row with Forget, which
+    // removes the server from the list entirely.
+    RowLayout {
+        width: parent.width
+        visible: !picker.adding && picker.providerIndex >= 0
+                 && !store.providers[picker.providerIndex].cloud
+        Txt {
+            Layout.fillWidth: true; size: 13; color: app.muted
+            elide: Text.ElideRight; textFormat: Text.PlainText
+            text: localForgetConfirm.confirming ? "Remove this server from the list?" : ""
         }
-        Note {
-            visible: !picker.keyConnected && cloudSection.saved
-            text: "An encrypted credential is saved on this device but could not be unlocked. You can enter the key again, or use Forget to remove the saved copy."
-            color: app.sine
+        Btn {
+            id: localForgetConfirm
+            property bool confirming: false
+            objectName: "forgetLocal"
+            text: confirming ? "Really forget?" : "Forget"
+            size: 12; pad: 9; implicitHeight: 28; ink: app.sine
+            onClicked: {
+                if (!confirming) { confirming = true; return }
+                confirming = false
+                const removed = picker.providerIndex
+                store.removeProvider(removed)
+                picker.browse(Math.max(0, removed - 1))
+            }
         }
     }
     RowLayout {
@@ -311,22 +337,28 @@ Column {
         text: "Current model unavailable: " + store.error
         color: app.sine
     }
-    Column {
-        width: parent.width; visible: !picker.adding; spacing: 2
-        Repeater {
-            model: picker.entries
-            Btn {
-                required property var modelData
-                objectName: "model-" + modelData.id
-                width: parent.width; height: 40; start: true
-                enabled: !modelData.unavailable && app.pendingChat === -1
-                text: modelData.id; hint: modelData.unavailable; symbol: "cpu"
-                trailing: picker.providerIndex === picker.selection.index && picker.selection.model === modelData.id ? "check" : ""
-                ink: trailing ? app.green : app.ink
-                onClicked: {
-                    store.select(picker.providerIndex, modelData.id, picker.editingMemory)
-                    if (!picker.editingMemory) app.dialog = ""
-                }
+    // big catalogs (OpenRouter especially) must not stretch the dialog — the
+    // list caps at seven rows and scrolls past that
+    ListView {
+        width: parent.width
+        visible: !picker.adding
+        height: visible ? Math.min(contentHeight, 7 * 42) : 0
+        clip: true
+        spacing: 2
+        model: picker.entries
+        boundsBehavior: Flickable.StopAtBounds
+        ScrollBar.vertical: ScrollBar { width: 8; policy: ScrollBar.AsNeeded }
+        delegate: Btn {
+            required property var modelData
+            objectName: "model-" + modelData.id
+            width: ListView.view.width - 12; height: 40; start: true
+            enabled: !modelData.unavailable && app.pendingChat === -1
+            text: modelData.id; hint: modelData.unavailable; symbol: "cpu"
+            trailing: picker.providerIndex === picker.selection.index && picker.selection.model === modelData.id ? "check" : ""
+            ink: trailing ? app.green : app.ink
+            onClicked: {
+                store.select(picker.providerIndex, modelData.id, picker.editingMemory)
+                if (!picker.editingMemory) app.dialog = ""
             }
         }
     }

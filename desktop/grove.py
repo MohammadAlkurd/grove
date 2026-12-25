@@ -18,7 +18,7 @@ from evaluation.check_modes import CASES, make_turn
 from desktop.memory import PinnedMemory
 from desktop.qtutil import delete_later, _safe_emit
 from desktop.tutor import _sanitize as _sanitize_error
-from desktop.tutor import NativeCallStripper, convert_native_call
+from desktop.tutor import NativeCallStripper, StepJsonFilter, convert_native_call
 from desktop.mcp_flow import McpFlow, mcp_configured
 from desktop import mcp_config
 from desktop.vault import Vault, VaultError
@@ -30,6 +30,25 @@ ROOT = DESKTOP.parent
 MAIN_QML = DESKTOP / "qml/Main.qml"
 WORKER = ROOT / "target/debug/grove-chat"
 IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif"}
+
+
+# server-side vision input is capped at 1.2M pixels (mm-processor-kwargs
+# max_pixels) — anything larger is rescaled there regardless. Doing the same
+# rescale here means the wire payload carries only pixels the model can use.
+IMAGE_PIXEL_BUDGET = 1200000
+
+
+def cap_image_pixels(image, budget=IMAGE_PIXEL_BUDGET):
+    """Downscale an image only when it exceeds the pixel budget — large phone
+    photos and screenshots shrink to what the vision server actually consumes;
+    anything already within budget passes through untouched."""
+    w, h = image.width(), image.height()
+    pixels = w * h
+    if pixels <= budget or pixels <= 0:
+        return image
+    scale = (budget / pixels) ** 0.5
+    return image.scaled(max(1, int(w * scale)), max(1, int(h * scale)),
+                        Qt.KeepAspectRatio, Qt.SmoothTransformation)
 
 
 def encode_png(image):
@@ -47,7 +66,7 @@ def read_image(path):
     image = reader.read()
     if image.isNull():
         raise ValueError("Could not read the selected image.")
-    return encode_png(image)
+    return encode_png(cap_image_pixels(image))
 
 
 def local_paths(urls):
@@ -466,14 +485,6 @@ class ChatBridge(QObject):
             return False
         return self._mcp_settings().value("ui/courseOn", "1") == "1"
 
-    @Slot(bool)
-    def setKeepThinking(self, enabled):
-        self._mcp_settings().setValue("ui/keepThinking", "1" if enabled else "0")
-
-    @Slot(result=bool)
-    def keepThinkingOn(self):
-        return self._mcp_settings().value("ui/keepThinking", "1") == "1"
-
     @Slot(result="QVariantList")
     def turnInvocations(self):
         """Live (or just-completed) invocations of the pending/current answer:
@@ -791,6 +802,18 @@ class ChatBridge(QObject):
         out = {key: message[key] for key in keep if key in message and message[key] not in (None, "", [], {})}
         if "mine" in message:
             out["mine"] = bool(message["mine"])
+        if isinstance(out.get("invocations"), list):
+            capped = []
+            for inv in out["invocations"]:
+                if not isinstance(inv, dict):
+                    continue
+                row = dict(inv)
+                row.pop("t0", None)  # monotonic clock means nothing after restore
+                text = str(row.get("thinking", "") or "")
+                if len(text) > 6000:
+                    row["thinking"] = text[-6000:]
+                capped.append(row)
+            out["invocations"] = capped
         return out
 
     @staticmethod
@@ -1067,6 +1090,60 @@ class ChatBridge(QObject):
         except OSError:
             return False
 
+    @Slot(str, "QUrl", result=bool)
+    def downloadFile(self, path, url):
+        """Copy a created/fetched file to a learner-chosen download location.
+        Same source rules as opening; the target must be local, keep the
+        source's extension family, and never be the source itself."""
+        path = str(path)
+        if not self._file_openable(path) and not self._session_path_ok(path):
+            return False
+        try:
+            if not url.isLocalFile():
+                return False
+            target = Path(url.toLocalFile())
+        except Exception:
+            return False
+        source_suffix = Path(path).suffix.lower()
+        if source_suffix not in (".pdf", ".png", ".jpg", ".jpeg"):
+            return False
+        if target.suffix.lower() != source_suffix:
+            return False
+        try:
+            import shutil as _shutil
+            if target.resolve() == Path(path).resolve():
+                return False
+            _shutil.copyfile(path, str(target))
+            return True
+        except OSError:
+            return False
+
+    @Slot(str, "QUrl", result=bool)
+    def saveImageCopy(self, data64, url):
+        """Write one answer picture's bytes to a learner-chosen location —
+        a plain download, never a Library import. Target must be a local
+        .png; the payload must decode and stay within the image size caps."""
+        import base64 as _b64
+        try:
+            if not url.isLocalFile():
+                return False
+            target = Path(url.toLocalFile())
+        except Exception:
+            return False
+        if target.suffix.lower() != ".png":
+            return False
+        try:
+            data = _b64.b64decode(str(data64), validate=True)
+        except ValueError:
+            return False
+        if not data or len(data) > 8 * 1024 * 1024 or not data.startswith(b"\x89PNG"):
+            return False
+        try:
+            target.write_bytes(data)
+            return True
+        except OSError:
+            return False
+
     @Slot(str, result=bool)
     def fileExists(self, path):
         return self._file_openable(str(path), recorded=False)
@@ -1236,6 +1313,78 @@ class ChatBridge(QObject):
         except (TypeError, ValueError):
             return {"error": "That page is outside this book."}
 
+    @staticmethod
+    def _clean_book_title(path):
+        """Memory-node title from a file name: no extension, no '(1)' copy
+        junk, no separator noise — the fallback when no model or learner
+        title is available."""
+        import re
+        stem = Path(str(path)).stem
+        stem = re.sub(r"\s*[\(\[]\d+[\)\]]\s*$", "", stem)  # trailing (1) / [2]
+        stem = re.sub(r"[_\-]+", " ", stem)
+        stem = " ".join(stem.split()).strip(" .")
+        return (stem or "Linked document")[:80]
+
+    @staticmethod
+    def _sanitize_model_title(raw, path):
+        """Model-supplied titles still get the filename-junk treatment: no
+        extensions, no copy markers, capped, never empty."""
+        import re
+        title = " ".join(str(raw or "").split())
+        title = re.sub(r"\.(pdf|txt|md|epub)$", "", title, flags=re.IGNORECASE)
+        title = re.sub(r"\s*[\(\[]\d+[\)\]]\s*$", "", title)
+        title = title.strip(" .")
+        if not title:
+            return ""
+        return title[:80]
+
+    def _find_linked_book(self, path):
+        """Existing memory nodes already linking this same book: matched by
+        the library copy's realpath, or by size plus streaming sha256 when the
+        paths differ. Never raises; worst case is no detection."""
+        import hashlib
+        if not self.memory:
+            return []
+        entries = self.memory.book_ref_entries()
+        if not entries:
+            return []
+        try:
+            source_real = str(Path(path).resolve())
+            source_size = Path(path).stat().st_size
+        except OSError:
+            return []
+
+        def digest_of(target):
+            try:
+                digest = hashlib.sha256()
+                with open(target, "rb") as handle:
+                    while True:
+                        block = handle.read(1 << 20)
+                        if not block:
+                            break
+                        digest.update(block)
+                return digest.hexdigest()
+            except OSError:
+                return ""
+
+        matches = []
+        source_digest = ""
+        for entry in entries:
+            ref_path = entry.get("path") or ""
+            try:
+                if str(Path(ref_path).resolve()) == source_real:
+                    matches.append(entry)
+                    continue
+            except OSError:
+                pass
+            if entry.get("size") != source_size:
+                continue
+            if not source_digest:
+                source_digest = digest_of(path)
+            if source_digest and digest_of(ref_path) == source_digest:
+                matches.append(entry)
+        return matches
+
     @Slot(str, str, str, str, int, bool, "QVariantMap", str, str, result="QVariantMap")
     def planBookLink(self, url, parent, title, topic, page, visual,
                      provider=None, model="", vision="unknown"):
@@ -1253,8 +1402,6 @@ class ChatBridge(QObject):
         title = str(title).strip()[:120]
         topic = str(topic).strip()[:600]
         parent = str(parent)
-        if not title:
-            return {"error": "Give the textbook note a title."}
         try:
             if isinstance(page, bool):
                 raise bookmod.BookError("That page is outside this book.")
@@ -1269,12 +1416,14 @@ class ChatBridge(QObject):
             return {"error": "Choose a memory folder outside the pinned branch."}
         outline_lines = ["- {} (page {})".format(entry["title"], entry["page"])
                          for entry in info["outline"][:30]]
+        fallback_title = title or self._clean_book_title(path)
         text = topic if topic else "Linked textbook reference."
         text += "\n\nStarts at page " + str(page) + "."
         if outline_lines:
             text += "\n\nOutline:\n" + "\n".join(outline_lines)
         text = text[:2800]  # stays inside the memory content limit regardless of outline size
-        ops = [{"op": "create", "id": "new1", "kind": "note", "parent": parent, "title": title, "text": text}]
+        ops = [{"op": "create", "id": "new1", "kind": "note", "parent": parent,
+                "title": fallback_title, "text": text}]
         head = self.memory.head()
         preview = self.memory.prepare(ops, [parent], head)
         if preview.get("error"):
@@ -1286,19 +1435,30 @@ class ChatBridge(QObject):
             stat = bookmod.stat_of(path)
         except bookmod.BookError as error:
             return {"error": str(error)}
+        # the same book already linked elsewhere is never described again and
+        # never duplicated silently: the card offers the existing note instead
+        existing = self._find_linked_book(path)
+        if existing:
+            best = existing[0]
+            same_page = any(int(e.get("start") or 1) == page for e in existing)
+            self._book_already = {"url": str(url), "parent": parent, "page": page,
+                                  "existing": existing, "title": best.get("title") or ""}
+            return {"already": {"title": best.get("title") or "", "node": best.get("id") or "",
+                                "samePage": bool(same_page)}}
+        self._book_already = None
         is_text = info.get("kind") == "text"
-        # sample up to 4 pages: page 1, the start page, two spread across the
-        # book — they drive both the description call and the visual decision
+        # sample the first pages plus the start page: they drive both the
+        # description call and the visual decision
         count = int(info.get("count") or 1)
         spread = []
-        for cand in (1, page, round(count / 3), round(2 * count / 3)):
+        for cand in (1, 2, 3, page):
             cand = max(1, min(count, int(cand)))
             if cand not in spread:
                 spread.append(cand)
         spread = spread[:4]
         samples = []
         sparse_votes = 0
-        vision_yes = str(vision) == "yes"
+        vision_yes = str(vision) != "no"
         for physical in spread:
             try:
                 read = bookmod.read_page(path, physical, visual=False)
@@ -1309,8 +1469,8 @@ class ChatBridge(QObject):
             if sparse:
                 sparse_votes += 1
             entry = {"page": physical, "text": text_now}
-            # a vision-capable model gets text-sparse pages as images instead
-            if sparse and vision_yes and not is_text:
+            # page samples go to the model as images plus text
+            if not is_text:
                 try:
                     rendered = bookmod.read_page(path, physical, visual=True)
                     if rendered.get("png"):
@@ -1324,21 +1484,22 @@ class ChatBridge(QObject):
         auto_visual = bool(samples) and sparse_votes * 2 >= len(samples) and vision_yes
         book_visual = (bool(visual) or auto_visual) and not is_text
         self._book_plan = {
-            "ops": ops, "head": preview.get("head", head), "parent": parent, "title": title,
+            "ops": ops, "head": preview.get("head", head), "parent": parent, "title": fallback_title,
+            "user_title": title, "fallback_title": fallback_title,
             "source": str(Path(path).resolve()), "source_stat": stat,
             "book": {"start": page, "visual": book_visual},
             "topic": topic, "outline_lines": outline_lines, "page": page,
             "samples": samples, "count": count, "is_text": is_text,
         }
-        plan_label = "Create '{}' under '{}', starting at page {}".format(title, target["title"], page)
+        plan_label = "Create '{}' under '{}', starting at page {}".format(fallback_title, target["title"], page)
         if not provider or not model:
             # no model given: deterministic text at once (the fallback body)
             return {"review": preview.get("review", []), "head": self._book_plan["head"],
-                    "plan": plan_label}
+                    "plan": plan_label, "title": fallback_title, "fallback": True}
         started = self._describe_book(provider, model)
         if not started:
             return {"review": preview.get("review", []), "head": self._book_plan["head"],
-                    "plan": plan_label, "fallback": True}
+                    "plan": plan_label, "title": fallback_title, "fallback": True}
         return {"pending": True, "plan": plan_label}
 
     def _kill_book_describe(self):
@@ -1408,7 +1569,7 @@ class ChatBridge(QObject):
         timer.setSingleShot(True)
         state["timer"] = timer
 
-        def finish(description="", keywords=None, fallback=True):
+        def finish(description="", keywords=None, fallback=True, model_title=""):
             if getattr(self, "_book_describe", None) is not state or state.get("done"):
                 return
             state["done"] = True
@@ -1416,9 +1577,14 @@ class ChatBridge(QObject):
             current = getattr(self, "_book_plan", None)
             if current is not plan or not self.memory:
                 return  # superseded or cancelled while the call ran
+            # the learner's own title always wins; then the model's; last the
+            # cleaned file name — never raw first-page text anywhere
+            final_title = (plan.get("user_title") or model_title
+                           or plan.get("fallback_title") or "Linked document")[:80]
+            plan["title"] = final_title
             text = self._book_note_text(plan, description, keywords)
             ops = [{"op": "create", "id": "new1", "kind": "note",
-                    "parent": plan["parent"], "title": plan["title"], "text": text}]
+                    "parent": plan["parent"], "title": final_title, "text": text}]
             preview = self.memory.prepare(ops, [plan["parent"]], plan["head"])
             if preview.get("error"):
                 self.bookLinkPlanned.emit({"error": preview["error"]})
@@ -1426,7 +1592,8 @@ class ChatBridge(QObject):
             plan["ops"] = ops
             self.bookLinkPlanned.emit({"review": preview.get("review", []),
                                        "fallback": bool(fallback),
-                                       "description": description})
+                                       "description": description,
+                                       "title": final_title})
 
         def drain():
             if getattr(self, "_book_describe", None) is not state:
@@ -1444,7 +1611,7 @@ class ChatBridge(QObject):
             if getattr(self, "_book_describe", None) is not state or state.get("done"):
                 return
             raw = state["text"].strip()
-            description, keywords = "", None
+            description, keywords, model_title = "", None, ""
             start = raw.find("{")
             end = raw.rfind("}")
             if start >= 0 and end > start:
@@ -1452,6 +1619,8 @@ class ChatBridge(QObject):
                     parsed = json.loads(raw[start:end + 1])
                     if isinstance(parsed.get("description"), str) and parsed["description"].strip():
                         description = " ".join(parsed["description"].split())[:900]
+                    if isinstance(parsed.get("title"), str) and parsed["title"].strip():
+                        model_title = self._sanitize_model_title(parsed["title"], plan.get("source", ""))
                     if isinstance(parsed.get("keywords"), list):
                         keys = [str(k).strip()[:40] for k in parsed["keywords"]
                                 if isinstance(k, str) and k.strip()][:8]
@@ -1460,7 +1629,7 @@ class ChatBridge(QObject):
                 except ValueError:
                     pass
             if description:
-                finish(description, keywords, fallback=False)
+                finish(description, keywords, fallback=False, model_title=model_title)
             else:
                 finish()
 
@@ -1480,11 +1649,63 @@ class ChatBridge(QObject):
         process.closeWriteChannel()
         return True
 
+    @Slot(result="QVariantMap")
+    def planBookLinkAnother(self):
+        """'Link another start page' on an already-linked book: a new node at
+        the chosen page reusing the existing node's title and description —
+        zero model calls, since the book was already described once."""
+        import re
+        from desktop import books as bookmod
+        stashed = getattr(self, "_book_already", None)
+        if not stashed or not self.memory:
+            return {"error": "There is no earlier link to reuse."}
+        existing = stashed.get("existing") or []
+        if not existing:
+            return {"error": "There is no earlier link to reuse."}
+        path = QUrl(str(stashed["url"])).toLocalFile() if QUrl(str(stashed["url"])).isLocalFile() else str(stashed["url"])
+        page = int(stashed.get("page") or 1)
+        parent = str(stashed.get("parent") or "root")
+        try:
+            info = bookmod.load_info(path)
+            stat = bookmod.stat_of(path)
+        except bookmod.BookError as error:
+            return {"error": str(error)}
+        node = self.memory.inspect_node(existing[0]["id"])
+        if not node:
+            return {"error": "The earlier note no longer exists."}
+        title = str(node.get("title") or existing[0].get("title") or "")[:80]
+        body = str(node.get("text") or "")
+        line = "Starts at page " + str(page) + "."
+        if re.search(r"Starts at page \d+\.", body):
+            body = re.sub(r"Starts at page \d+\.", line, body, count=1)
+        else:
+            body = (body + "\n\n" + line).strip()
+        ops = [{"op": "create", "id": "new1", "kind": "note",
+                "parent": parent, "title": title, "text": body[:2800]}]
+        head = self.memory.head()
+        preview = self.memory.prepare(ops, [parent], head)
+        if preview.get("error"):
+            return {"error": preview["error"]}
+        self._kill_book_describe()
+        self._book_plan = {
+            "ops": ops, "head": preview.get("head", head), "parent": parent, "title": title,
+            "user_title": "", "fallback_title": title,
+            "source": str(Path(path).resolve()), "source_stat": stat,
+            "book": {"start": page, "visual": bool((existing[0] or {}).get("visual"))},
+            "topic": "", "outline_lines": [], "page": page,
+            "samples": [], "count": int(info.get("count") or 1),
+            "is_text": info.get("kind") == "text",
+        }
+        return {"review": preview.get("review", []), "head": self._book_plan["head"],
+                "plan": "Create '{}' starting at page {}".format(title, page),
+                "title": title, "reused": True}
+
     @Slot()
     def cancelBookLink(self):
         """Closing the dialog without Apply discards any staged link plan."""
         self._kill_book_describe()
         self._book_plan = None
+        self._book_already = None
 
     @Slot(result="QVariantMap")
     def applyBookLink(self):
@@ -1699,7 +1920,7 @@ class ChatBridge(QObject):
             return {"image": {
                 "name": f"Pasted image {next(self.paste_ids)}.png",
                 "url": "data:image/png;base64," + encode_png(preview),
-                "png": encode_png(image),
+                "png": encode_png(cap_image_pixels(image)),
             }}
         except ValueError as error:
             return {"error": str(error)}
@@ -2058,7 +2279,7 @@ class ChatBridge(QObject):
                                   "count": int(entry.get("count") or 0),
                                   "kind": "text" if entry.get("kind") == "text" else "pdf",
                                   "outline": entry.get("outline") or []})
-            viewing = turn.pop("viewing", None)
+            turn.pop("viewing", None)
 
             def run_route(injected_call=None):
                 # a fresh turn state per pass; a re-entered pass (converted native
@@ -2084,9 +2305,8 @@ class ChatBridge(QObject):
                                    vision=str(turn.get("vision") or "unknown"),
                                    mode=turn.get("mode") or "normal",
                                    shelf=shelf if course_on else [],
-                                   viewing=viewing if course_on else None,
                                    injected_call=injected_call,
-                                   keep_thinking=self._mcp_settings().value("ui/keepThinking", "1") == "1",
+                                   keep_thinking=True,  # always on: multi-step gathering needs the continuity
                                    interrupted_thinking=(getattr(self, "_interrupted", {}) or {}).pop(index, "")
                                    if injected_call is None else "")
 
@@ -2203,7 +2423,7 @@ class ChatBridge(QObject):
             ]
             session_data = {"records": records}
             for key in ("missing", "observation", "question", "lesson", "step", "assume",
-                        "observations", "questions", "inspected"):
+                        "observations", "questions", "inspected", "stepNotes"):
                 if key in session:
                     session_data[key] = session[key]
             # textbook pages read this turn are untrusted reference context;
@@ -2682,6 +2902,7 @@ class ChatBridge(QObject):
             turn["context"] = json.dumps(base_ctx, ensure_ascii=False)
         self._memfilter = MemoryRequestFilter(agent_available)
         self._nativefilter = NativeCallStripper()
+        self._stepjsonfilter = StepJsonFilter()
         self._turn_mem_request = None
         records = []
         try:
@@ -2721,7 +2942,7 @@ class ChatBridge(QObject):
             final = dict(turn["messages"][-1])
             final["images"] = list(final.get("images") or []) + list(book_images)
             turn["messages"] = list(turn["messages"][:-1]) + [final]
-        self._turn_invocations.append({"label": "Answer", "running": True,
+        self._turn_invocations.append({"label": "Answer", "running": True, "kind": "answer",
                                        "thinking": "", "summary": "Answering…", "error": ""})
         self.worker.start(str(WORKER), [])
         self.worker.write(json.dumps(turn, ensure_ascii=False).encode("utf-8"))
@@ -2743,6 +2964,8 @@ class ChatBridge(QObject):
                 self._raw_answer = getattr(self, "_raw_answer", "") + piece
                 if getattr(self, "_nativefilter", None) is not None:
                     piece = self._nativefilter.feed(piece)
+                if piece and getattr(self, "_stepjsonfilter", None) is not None:
+                    piece = self._stepjsonfilter.feed(piece)
                 if piece and getattr(self, "_memfilter", None) is not None:
                     piece = self._memfilter.feed(piece)
                 if piece:
@@ -2785,12 +3008,41 @@ class ChatBridge(QObject):
             return
         tail, _stripped = filter_.finish()
         if tail:
-            if getattr(self, "_memfilter", None) is not None:
+            if getattr(self, "_stepjsonfilter", None) is not None:
+                tail = self._stepjsonfilter.feed(tail)
+            if tail and getattr(self, "_memfilter", None) is not None:
                 tail = self._memfilter.feed(tail)
             if tail:
                 self.answer += tail
                 self.delta.emit(tail)
         self._nativefilter = None
+
+    def _finish_stepjsonfilter(self):
+        """Flush the step-JSON filter: undecided held-back text flushes through
+        as prose; a confirmed step-protocol object stays suppressed and the
+        user-facing text trapped inside it becomes the answer instead — the
+        raw JSON never reaches the bubble."""
+        filter_ = getattr(self, "_stepjsonfilter", None)
+        if filter_ is None:
+            return
+        tail, trapped = filter_.finish()
+        if trapped:
+            # the whole reply was a step object: recover, never show it raw
+            piece = trapped
+            if getattr(self, "_memfilter", None) is not None:
+                piece = self._memfilter.feed(piece)
+            if piece:
+                self.answer += piece
+                self.delta.emit(piece)
+            self._stepjsonfilter = None
+            return
+        if tail:
+            if getattr(self, "_memfilter", None) is not None:
+                tail = self._memfilter.feed(tail)
+            if tail:
+                self.answer += tail
+                self.delta.emit(tail)
+        self._stepjsonfilter = None
 
     def _finish_memfilter(self):
         """Drain the stream filter: emit any held-back non-tag text, capture a
@@ -2871,6 +3123,7 @@ class ChatBridge(QObject):
     def complete(self):
         self.read_events()
         self._finish_nativefilter()
+        self._finish_stepjsonfilter()
         self._finish_memfilter()
         if not self.cancelled and self.result and self._try_native_final_reentry():
             return  # the re-entered step loop owns the turn now

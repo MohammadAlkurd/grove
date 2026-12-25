@@ -301,6 +301,23 @@ def render_page_png(path, page, width):
         document.close()
 
 
+def parse_pages(value):
+    """12, "12", "12-14", "12,13,14" or [12, 13] as ordered unique page numbers; [] if malformed."""
+    parts = value if isinstance(value, list) else str(value).split(",") if isinstance(value, str) else [value]
+    pages = []
+    for part in parts:
+        if isinstance(part, float) and part.is_integer():
+            part = int(part)
+        match = re.fullmatch(r"\s*(\d{1,6})\s*(?:[-–]\s*(\d{1,6})\s*)?", str(part))
+        if isinstance(part, bool) or not match:
+            return []
+        first, last = int(match[1]), int(match[2] or match[1])
+        if last < first:
+            return []
+        pages.extend(range(first, min(last, first + 19) + 1))
+    return list(dict.fromkeys(pages))
+
+
 def read_page(path, page, visual=False):
     """One physical 1-based page: capped plain text, printed label, optional PNG.
     Raises BookError for out-of-range or unreadable input."""

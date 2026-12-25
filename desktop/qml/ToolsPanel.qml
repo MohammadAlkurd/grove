@@ -153,9 +153,10 @@ Column {
         color: app.sine
     }
 
-    // ---- configured servers ---------------------------------------------------
+    // ---- configured servers (hidden while the add form is open — the form ----
+    // ---- needs the room and the cards are not part of the decision) -----------
     Repeater {
-        model: panel.state.servers || []
+        model: panel.adding ? [] : (panel.state.servers || [])
         delegate: Rectangle {
             id: serverCard
             required property var modelData
