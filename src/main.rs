@@ -518,6 +518,22 @@ fn valid_temp_memory_id(value: &str) -> bool {
         .unwrap_or(false)
 }
 
+fn looks_like_existing_memory_id(value: &str) -> bool {
+    if matches!(
+        value,
+        "root" | "pinned" | "skills" | "pin:all" | "pin:normal" | "pin:teach" | "pin:guide"
+    ) {
+        return true;
+    }
+    let lengths = [8usize, 4, 4, 4, 12];
+    let parts: Vec<&str> = value.split('-').collect();
+    parts.len() == 5
+        && parts
+            .iter()
+            .zip(lengths)
+            .all(|(part, len)| part.len() == len && part.chars().all(|ch| ch.is_ascii_hexdigit()))
+}
+
 fn normalize_native_memory_ids(object: &mut serde_json::Map<String, Value>) {
     let Some(changes) = object
         .get_mut("changes")
@@ -547,6 +563,9 @@ fn normalize_native_memory_ids(object: &mut serde_json::Map<String, Value>) {
             .unwrap_or("")
             .trim()
             .to_string();
+        if looks_like_existing_memory_id(&raw) {
+            continue; // never reinterpret an existing node as a temporary create id
+        }
         if !raw.is_empty() && counts.get(&raw).copied().unwrap_or(0) != 1 {
             continue; // duplicate temporary ids stay invalid instead of being silently merged
         }
@@ -1287,6 +1306,23 @@ mod main_tests {
         assert_eq!(parsed["changes"][0]["id"], "new1");
         assert_eq!(parsed["changes"][1]["id"], "new2");
         assert_eq!(parsed["changes"][1]["parent"], "new1");
+    }
+
+    #[test]
+    fn native_memory_normalization_does_not_retarget_existing_ids() {
+        let ctx = r#"{"course":true,"canStage":true}"#;
+        let mut turn = step_turn(ctx, false);
+        turn.native_tools = true;
+        let tools = native_tool_definitions(&turn);
+        let mut calls = vec![];
+        collect_native_call_chunks(
+            &json!({"tool_calls":[{"index":0,"function":{"name":"grove_memory","arguments":r#"{"changes":[{"op":"create","id":"skills","parent":"root","kind":"folder","title":"Skills copy"},{"op":"create","id":"note","parent":"skills","kind":"note","title":"Style"}]}"#}}]}),
+            &mut calls,
+        );
+        let action = native_action_json(&calls, &tools).expect("converted memory action");
+        let parsed: Value = serde_json::from_str(&action).unwrap();
+        assert_eq!(parsed["changes"][0]["id"], "skills");
+        assert_eq!(parsed["changes"][1]["parent"], "skills");
     }
 
     #[test]
