@@ -64,6 +64,22 @@ fn agent(seconds: u64) -> ureq::Agent {
         .into()
 }
 
+fn stream_agent() -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .proxy(None)
+        .max_redirects(0)
+        .timeout_connect(Some(Duration::from_secs(10)))
+        .timeout_send_request(Some(Duration::from_secs(30)))
+        .timeout_send_body(Some(Duration::from_secs(30)))
+        .timeout_recv_response(Some(Duration::from_secs(120)))
+        // Streaming generation can legitimately take minutes on a CPU-local
+        // model. Bound transport stalls, not total answer length: every chunk
+        // restarts this read timeout.
+        .timeout_per_read(Some(Duration::from_secs(90)))
+        .build()
+        .into()
+}
+
 fn cloud_model_id(cloud: Cloud, id: &str) -> Option<String> {
     let id = id.trim();
     match cloud {
@@ -442,7 +458,7 @@ impl Provider {
             Api::Anthropic => "/v1/messages",
         };
         let cloud = self.is_cloud();
-        let mut request = agent(240).post(self.url(path)?);
+        let mut request = stream_agent().post(self.url(path)?);
         if cloud {
             request = self.authenticate(request);
         }
