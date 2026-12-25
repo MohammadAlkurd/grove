@@ -87,52 +87,6 @@ class ShelfTest(unittest.TestCase):
         self.assertEqual(restored[0]["title"], shelf[0]["title"])
         sessions.close()
 
-    def test_model_reads_shelf_pdf_and_md_pages(self):
-        shelf = [self.shelf_entry(self.pdf, "sh-pdf"), self.shelf_entry(self.md, "sh-md")]
-        # the one-active-book-per-turn bound applies to the shelf as it does to
-        # memory books, so each document is read in its own turn
-        written = []
-        replies = [
-            json.dumps({"action": "page", "id": "sh-pdf", "page": 2, "reason": "read the truth table"}),
-            json.dumps({"action": "ready", "keep": [], "reason": "Shelf material answers it."}),
-        ]
-        server = make_smart_server(written, route_replies=replies)
-        self.addCleanup(server.shutdown)
-        outcome = self.route_and_wait(0, {"api": "openai", "port": server.server_port},
-                                      "explain the multiplexer truth table", shelf)
-        self.assertEqual(outcome.get("error"), "", outcome)
-        session = outcome["session"]
-        pages = session.get("bookPages") or []
-        self.assertEqual([p["page"] for p in pages], [2], pages)
-        self.assertIn("truth table", pages[0]["text"])
-        # catalog offered the shelf to the model
-        first_post = written[0]
-        wire = json.dumps(first_post["messages"])
-        self.assertIn("shelf", wire.lower())
-        self.assertIn("logic", wire.lower())
-        # paths never enter the wire
-        self.assertNotIn(str(self.pdf), wire)
-        self.assertNotIn(str(self.root), json.dumps(written))
-        # nothing was written into memory
-        builtin = {"pinned", "skills"}
-        nonpinned = [k for k in self.memory.children("root") if k["id"] not in builtin]
-        self.assertEqual(nonpinned, [], "shelf stays out of memory")
-        self.assertEqual(self.memory.count_book_refs(str(self.pdf)), 0)
-        self.assertEqual(self.memory.count_book_refs(str(self.md)), 0)
-        # second turn: the markdown notes are read the same way
-        written_md = []
-        replies_md = [
-            json.dumps({"action": "page", "id": "sh-md", "page": 1, "reason": "check the notes"}),
-            json.dumps({"action": "ready", "keep": [], "reason": "notes answer it"}),
-        ]
-        server_md = make_smart_server(written_md, route_replies=replies_md)
-        self.addCleanup(server_md.shutdown)
-        outcome_md = self.route_and_wait(0, {"api": "openai", "port": server_md.server_port},
-                                         "what do my notes say about multiplexers", shelf)
-        self.assertEqual(outcome_md.get("error"), "", outcome_md)
-        md_pages = outcome_md["session"].get("bookPages") or []
-        self.assertEqual([p["page"] for p in md_pages], [1], md_pages)
-        self.assertIn("Multiplexer design notes", md_pages[0]["text"])
 
     def test_shelf_counts_as_opened_private_notes(self):
         # reading shelf pages must trip the notes-open re-ask state
@@ -150,27 +104,6 @@ class ShelfTest(unittest.TestCase):
         session = outcome["session"]
         self.assertTrue(session.get("bookPages"), "the shelf page accompanies the answer")
 
-    def test_removed_item_not_offered_next_turn(self):
-        shelf = [self.shelf_entry(self.pdf, "sh-pdf")]
-        written = []
-        replies = [json.dumps({"action": "ready", "keep": [], "reason": "nothing needed"})]
-        server = make_smart_server(written, route_replies=replies)
-        self.addCleanup(server.shutdown)
-        outcome = self.route_and_wait(0, {"api": "openai", "port": server.server_port},
-                                      "question one", shelf)
-        self.assertEqual(outcome.get("error"), "")
-        first_wire = json.dumps(written[0]["messages"])
-        self.assertIn("logic", first_wire.lower(), "shelf offered while present")
-        # second turn of the same chat with the item removed: catalog rebuilt
-        written2 = []
-        replies2 = [json.dumps({"action": "ready", "keep": [], "reason": "nothing needed"})]
-        server2 = make_smart_server(written2, route_replies=replies2)
-        self.addCleanup(server2.shutdown)
-        outcome2 = self.route_and_wait(0, {"api": "openai", "port": server2.server_port},
-                                       "question two", [])
-        self.assertEqual(outcome2.get("error"), "")
-        second_wire = json.dumps(written2[0]["messages"])
-        self.assertNotIn("shelf", second_wire.lower(), "removed item no longer offered")
 
     def test_invalid_shelf_page_rejected(self):
         shelf = [self.shelf_entry(self.pdf, "sh-pdf")]

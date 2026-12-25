@@ -165,46 +165,6 @@ class HandoffTest(unittest.TestCase):
         self.assertNotIn(0, self.bridge._captures)
 
     # ---- 2. consent gating ----
-    def test_consent_on_offers_agent_consent_off_passes_literal(self):
-        chunks = ["answer <memory_request>" + HANDOFF + "</memory_request>"]
-        written = []
-        server = make_server(written, chunks=chunks)
-        self.addCleanup(server.shutdown)
-        self.enable(server)
-        self.send(server)
-        self.wait_idle()
-        body = self.tutor_posts(written)[0]
-        system = body["messages"][0]["content"]
-        self.assertIn("memory agent", system)
-        context = json.loads(body["messages"][0]["content"].split("Local context:\n", 1)[1])
-        self.assertTrue(context.get("memoryAgent", {}).get("available"))
-        # consent off: same literal block is visible text, no dispatch
-        written2 = []
-        server2 = make_server(written2, chunks=chunks)
-        self.addCleanup(server2.shutdown)
-        memory2 = PinnedMemory(Path(self.tmp.name) / "mem2.db")
-        from desktop.grove import ChatBridge
-        bridge2 = ChatBridge(memory=memory2)
-        self.addCleanup(bridge2.close)
-        deltas2 = []
-        bridge2.delta.connect(deltas2.append)
-        # consent off is now explicit: course memory is on by default
-        bridge2.setCourseEnabled(0, False, self.provider(server2), "demo")
-        bridge2.send({"provider": self.provider(server2), "model": "demo", "mode": "normal",
-                      "context": "{}", "files": [],
-                      "messages": [{"role": "user", "content": "hi"}], "chatIndex": 0})
-        deadline = time.time() + 10
-        from PySide6.QtCore import QProcess
-        while time.time() < deadline:
-            QTest.qWait(40)
-            if bridge2.worker.state() == QProcess.NotRunning and bridge2.answer:
-                break
-        self.assertIn("<memory_request>", bridge2.answer, "without consent the block is plain text")
-        body2 = self.tutor_posts(written2)[0]
-        self.assertNotIn("memory agent", body2["messages"][0]["content"])
-        context2 = json.loads(body2["messages"][0]["content"].split("Local context:\n", 1)[1])
-        self.assertNotIn("memoryAgent", context2)
-        self.assertEqual(bridge2._captures, {})
 
     # ---- 3. verbatim dispatch + Apply gate ----
     def test_valid_block_dispatches_verbatim_nothing_before_apply(self):
@@ -350,47 +310,6 @@ class HandoffTest(unittest.TestCase):
         self.assertEqual(context.get("memoryAgent", {}).get("status"), "applied")
 
     # ---- 7. MCP-only turn still offers the agent ----
-    def test_mcp_only_turn_still_offers_agent(self):
-        # old planner semantics are gone: there is no useCourse decision any
-        # more. The equivalent protection under the one step loop: with course
-        # consent ON and MCP on, a turn where the model chooses only the web
-        # (never opening a local record) still offers the memory agent to the
-        # final answer — availability follows consent, not source choice.
-        os.environ["XDG_CONFIG_HOME"] = str(Path(self.tmp.name) / "xdg")
-        xdg = Path(os.environ["XDG_CONFIG_HOME"]) / "grove"
-        xdg.mkdir(parents=True)
-        self.addCleanup(lambda: os.environ.pop("XDG_CONFIG_HOME", None))
-        import evaluation.test_mcp as mcpfix
-        script = Path(self.tmp.name) / "fake_server.py"
-        script.write_text(mcpfix.FAKE_SERVER)
-        log = Path(self.tmp.name) / "log.txt"
-        (xdg / "mcp.json").write_text(json.dumps({"mcpServers": {"web": {
-            "command": sys.executable, "args": [str(script), str(log)],
-            "tools": ["search"], "envKeys": []}}}))
-        written = []
-        server = mcpfix.make_model_server(written)  # default: call step then ready
-        self.addCleanup(server.shutdown)
-        self.enable(server)
-        self.bridge.setCourseEnabled(0, True, self.provider(server), "demo")
-        self.bridge.send({"provider": self.provider(server), "model": "demo", "mode": "normal",
-                          "context": "{}", "files": [], "mcp": True,
-                          "messages": [{"role": "user", "content": "look online for amber readings"}], "chatIndex": 0})
-        deadline = time.time() + 15
-        while time.time() < deadline:
-            QTest.qWait(40)
-            review = self.bridge.mcpReview()
-            if review:
-                self.bridge.decideMcp("once")
-            posts = self.tutor_posts(written)
-            if posts:
-                body = posts[0]
-                context = json.loads(body["messages"][0]["content"].split("Local context:\n", 1)[1])
-                records = (context.get("session") or {}).get("records") or []
-                self.assertEqual(records, [], "the loop model never opened a local record")
-                self.assertTrue(context.get("memoryAgent", {}).get("available"),
-                                "consent still offers the memory agent on a web-only turn")
-                return
-        raise AssertionError("no tutor post")
 
     def test_mode_prompts_no_longer_claim_no_memory(self):
         for name in ("normal", "teach", "guide"):

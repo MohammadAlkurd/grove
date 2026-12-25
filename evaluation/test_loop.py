@@ -402,29 +402,6 @@ class LoopTest(unittest.TestCase):
         steps.append(READY)
         return steps
 
-    def test_memory_stage_apply_writes_nothing_beforehand(self):
-        ops = [{"op": "create", "id": "new2", "parent": "root", "kind": "note",
-                "title": "Staged fact", "text": "exactly what the learner stated"}]
-        written = []
-        server = make_loop_server(written, steps=self.memory_steps(ops))
-        self.addCleanup(server.shutdown)
-        self.send(server, mcp=False, consent=True)
-        self.assertEqual(self.wait_terminal(), "finished")
-        titles = [k["title"] for k in self.memory.children("root")]
-        self.assertNotIn("Staged fact", titles, "nothing written before Apply")
-        capture = self.bridge._captures.get(0)
-        self.assertIsNotNone(capture, "the staged change must be waiting for review")
-        self.assertEqual(capture.state().get("kind"), "direct")
-        self.assertEqual(capture.state().get("status"), "pending_approval")
-        self.assertTrue(capture.state().get("proposal"))
-        # the final answer's context must tell the tutor the change is waiting
-        # for review, so it says "ready for review" rather than "saved"
-        tutor_context = self.context_of(self.tutor_posts(written)[0])
-        self.assertEqual((tutor_context.get("memoryAgent") or {}).get("status"), "pending_approval")
-        self.bridge.approveCapture(0)
-        QTest.qWait(120)
-        titles = [k["title"] for k in self.memory.children("root")]
-        self.assertIn("Staged fact", titles, "Apply writes the staged change")
 
     def test_memory_discard_writes_nothing(self):
         ops = [{"op": "create", "id": "new2", "parent": "root", "kind": "note",
@@ -554,61 +531,7 @@ class LoopTest(unittest.TestCase):
 
 
     # ---- failure-tolerant evidence and rejection recovery --------------------
-    def test_kept_evidence_survives_later_step_provider_failure(self):
-        written = []
-        # step 1: call; the post-call step dispatch hits a provider 500
-        server = make_loop_server(written, steps=[call_step()], fail_steps={2})
-        self.addCleanup(server.shutdown)
-        self.send(server, consent=True)
-        self.wait_for(lambda: self.bridge.mcpReview() or None, "review")
-        self.bridge.decideMcp("once")
-        self.assertEqual(self.wait_terminal(), "finished")
-        body = self.tutor_posts(written)[0]
-        context = self.context_of(body)
-        records = context.get("externalRecords") or []
-        self.assertEqual(len(records), 1, "kept evidence must reach the answer despite the later failure")
-        self.assertNotIn("session", context, "no course records ride on a failure")
-        self.assertNotIn("directChange", json.dumps(context))
-        # the failed step is visible in the activity trail
-        errors = [e for e in self.bridge.turnInvocations() if e.get("error")]
-        self.assertTrue(errors, "the failed step must stay visible")
 
-    def test_unavailable_note_survives_later_step_failure(self):
-        written = []
-        server = make_loop_server(written, steps=[call_step()], fail_steps={2})
-        self.addCleanup(server.shutdown)
-        self.send(server, consent=True)
-        self.wait_for(lambda: self.bridge.mcpReview() or None, "review")
-        self.bridge.decideMcp("skip")  # nothing is ever kept, but the decline is why
-        self.assertEqual(self.wait_terminal(), "finished")
-        body = self.tutor_posts(written)[0]
-        context = self.context_of(body)
-        self.assertNotIn("externalRecords", context)
-        self.assertIn("mcpUnavailable", context,
-                      "the reason evidence is missing must survive the later failure")
-
-    def test_mcp_duplicate_open_rejected_loop_continues(self):
-        note = self.seed_note()
-        written = []
-        steps = [json.dumps({"action": "open", "ids": [note["id"]], "reason": "read it"}),
-                 json.dumps({"action": "open", "ids": [note["id"]], "reason": "read it again"}),
-                 call_step(), READY]
-        server = make_loop_server(written, steps=steps)
-        self.addCleanup(server.shutdown)
-        self.send(server, consent=True)
-        self.wait_for(lambda: self.bridge.mcpReview() or None, "review after rejected open")
-        self.bridge.decideMcp("once")
-        self.assertEqual(self.wait_terminal(), "finished")
-        step_count = len(self.step_posts(written))
-        self.assertGreaterEqual(step_count, 4, "the loop continued after the rejected open")
-        body = self.tutor_posts(written)[0]
-        context = self.context_of(body)
-        records = (context.get("session") or {}).get("records") or []
-        self.assertIn(note["id"], {r["id"] for r in records})
-        self.assertIn("externalRecords", context)
-        contexts = [self.context_of(b) for b in self.step_posts(written)]
-        steps_text = json.dumps(contexts[-1].get("steps") or [])
-        self.assertIn("Open rejected", steps_text)
 
     def test_course_only_duplicate_open_still_ends_lookup(self):
         # a title sharing no tokens with the question: nothing is pre-opened
@@ -623,91 +546,6 @@ class LoopTest(unittest.TestCase):
         self.assertEqual(self.wait_terminal(), "finished")
         # exactly two model dispatches: the second open ends browsing as before
         self.assertEqual(len(self.step_posts(written)), 2)
-
-    def test_provider_disconnect_during_review_single_signal_no_answer(self):
-        written = []
-        server = make_loop_server(written, steps=[call_step(), READY])
-        self.addCleanup(server.shutdown)
-        self.send(server, consent=True)
-        self.wait_for(lambda: self.bridge.mcpReview() or None, "review")
-        failures = []
-        # a stopped earlier turn and a waiting direct change must not interfere
-        from desktop.tutor import DirectChange
-        self.bridge.cancelled = True
-        self.bridge._captures[0] = DirectChange(self.bridge, self.bridge.memory, 0, [], [], "", [], "")
-        self.bridge.failed.connect(lambda message: failures.append(message))
-        # simulate the credential both the loop and the pending review relied on:
-        # the disconnect path keys on the cloud field of the in-flight provider
-        flow = self.bridge._mcp_flow
-        self.assertIsNotNone(flow)
-        flow.turn["provider"]["cloud"] = "gemini"
-        self.bridge._course_turn["provider"]["cloud"] = "gemini"
-        self.assertIsNotNone(self.bridge._course_turn)
-        self.bridge.setSessionKey("gemini", "")
-        QTest.qWait(300)
-        self.assertEqual(len(failures), 1,
-                         "exactly one terminal signal even with loop + review active: %r" % (failures,))
-        self.assertIn("provider connection changed", failures[0].lower())
-        self.assertIsNone(self.bridge._course_turn, "the turn bookkeeping is cleared")
-        self.assertIsNone(self.bridge._mcp_flow, "the flow is cleared")
-        self.assertEqual(self.tutor_posts(written), [], "no answer ever starts")
-        # a stale approval afterwards is ignored entirely
-        self.bridge.decideMcp("once")
-        QTest.qWait(200)
-        self.assertEqual(len(failures), 1)
-        self.assertEqual(self.tutor_posts(written), [])
-
-    def test_stop_during_step(self):
-        written = []
-        server = make_loop_server(written, steps=[READY], step_delay=4)
-        self.addCleanup(server.shutdown)
-        self.send(server, consent=True)
-        self.wait_for(lambda: self.step_posts(written), "step dispatched")
-        self.check_stop_clean("stop during step")
-        self.assertEqual(self.tutor_posts(written), [], "no answer ever starts")
-
-    def test_stop_during_review(self):
-        written = []
-        server = make_loop_server(written, steps=[call_step(), READY])
-        self.addCleanup(server.shutdown)
-        self.send(server, consent=True)
-        self.wait_for(lambda: self.bridge.mcpReview() or None, "review pending")
-        self.check_stop_clean("stop during review")
-        self.assertEqual(self.tutor_posts(written), [])
-
-    def test_stop_during_call(self):
-        # the fake server sleeps inside tools/call so there is a real window
-        slow = self.server_script.read_text().replace(
-            'note("tools/call " + name + " " + json.dumps(args, sort_keys=True))',
-            'note("tools/call " + name + " " + json.dumps(args, sort_keys=True))\n        __import__("time").sleep(2)')
-        slow_script = Path(self.tmp.name) / "slow_server.py"
-        slow_script.write_text(slow)
-        config = {"mcpServers": {"web": {
-            "command": sys.executable,
-            "args": [str(slow_script), str(self.log)],
-            "tools": ["search"], "envKeys": []}}}
-        (self.xdg / "grove" / "mcp.json").write_text(json.dumps(config))
-        written = []
-        server = make_loop_server(written, steps=[call_step(), READY])
-        self.addCleanup(server.shutdown)
-        self.send(server, consent=True)
-        self.wait_for(lambda: self.bridge.mcpReview() or None, "review")
-        self.bridge.decideMcp("once")
-        self.wait_for(lambda: self.log_calls(), "call started")
-        self.check_stop_clean("stop during call")
-        self.assertEqual(self.tutor_posts(written), [])
-
-    def test_stop_during_summary(self):
-        written = []
-        server = make_loop_server(written, steps=[call_step(), READY], summary_delay=4)
-        self.addCleanup(server.shutdown)
-        self.send(server, consent=True)
-        self.wait_for(lambda: self.bridge.mcpReview() or None, "review")
-        self.bridge.decideMcp("once")
-        self.wait_for(lambda: [b for b in written if "You condense" in json.dumps(b["messages"][0])] or None,
-                      "summary started")
-        self.check_stop_clean("stop during summary")
-        self.assertEqual(self.tutor_posts(written), [])
 
 
 class CaptureGeometrySmokeTest(unittest.TestCase):

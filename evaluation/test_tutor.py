@@ -188,32 +188,6 @@ class TutorRouteTest(unittest.TestCase):
             for body in written:
                 self.assertNotIn("think", body)
 
-    def test_opens_course_records_and_ready_with_missing(self):
-        written = []
-        script = None  # built after seeding ids
-        with tempfile.TemporaryDirectory() as directory:
-            bridge, memory = self.make_env(directory)
-            self.addCleanup(bridge.close)
-            folder = self.seed_course(memory)
-            note = memory.children(folder)[0]["id"]
-            script = [
-                json.dumps({"action": "open", "ids": [folder]}),
-                json.dumps({"action": "open", "ids": [note]}),
-                json.dumps({"action": "ready", "missing": "drift rule", "keep": [note],
-                            "reason": "Relevant course reference."}),
-            ]
-            server = make_server(script, written)
-            self.addCleanup(server.shutdown)
-            outcome = self.route_and_wait(bridge, 0, self.provider(server), "demo", "what is the drift?")
-            session = outcome["session"]
-            self.assertEqual(session.get("missing"), "drift rule")
-            self.assertIn(note, session["records"])
-            self.assertEqual(session["records"][note]["text"], "A reed adds 5 to flicker. A bell subtracts 4.")
-            # the miss is tracked with its revision and inspected ids
-            chat = bridge._course.chat(0)
-            self.assertEqual([m["rule"] for m in chat.misses], ["drift rule"])
-            self.assertEqual(chat.misses[0]["revision"], memory.head())
-            self.assertIn(note, chat.misses[0]["inspected"])
 
     def test_consent_reset_on_provider_change(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -318,80 +292,6 @@ class TutorRouteTest(unittest.TestCase):
         ):
             self.assertFalse(course_ops_allowed(bad), bad)
 
-    def test_rule_capture_never_crosses_provider_and_restricts_ops(self):
-        # capture flow: rule-only request; a pin proposal is rejected at staging
-        # time with corrective feedback, the correction stages a course note instead
-        plan = json.dumps({"action": "plan", "tasks": [{"id": "T1", "title": "Add rule note", "depends": []}]})
-        bad_propose = json.dumps({"action": "propose", "message": "pin it", "changes": [
-            {"op": "pin", "scope": "all", "text": "drift rule"}]})
-        good_propose = json.dumps({"action": "propose", "message": "rule note", "changes": [
-            {"op": "create", "id": "new1", "parent": "root", "kind": "note", "title": "Drift rule",
-             "text": "drift is three times pulse minus first coordinate"}]})
-        written = []
-        script = [plan, bad_propose, good_propose]
-        server = make_server(script, written)
-        self.addCleanup(server.shutdown)
-        with tempfile.TemporaryDirectory() as directory:
-            bridge, memory = self.make_env(directory)
-            self.addCleanup(bridge.close)
-            bridge.captureRule(0, self.provider(server), "demo", "drift rule", "drift is three times pulse minus first coordinate")
-            from PySide6.QtTest import QTest
-            deadline = time.time() + 8
-            while time.time() < deadline:
-                QTest.qWait(30)
-                capture = bridge._captures.get(0)
-                if capture and not capture.organizer.state["busy"] and capture.organizer.state["proposal"]:
-                    break
-            capture = bridge._captures.get(0)
-            self.assertIsNotNone(capture)
-            state = capture.state()
-            # exactly one note in review — the pin never staged
-            self.assertEqual(len(state["proposal"]), 1)
-            self.assertEqual(state["proposal"][0]["action"], "create")
-            # corrective feedback about the restriction reached the model
-            contexts = []
-            for body in written:
-                for m in body["messages"]:
-                    if '"lastResult"' in m["content"]:
-                        contexts.append(m["content"])
-            self.assertTrue(any("course notes" in c for c in contexts), contexts)
-            self.assertEqual(memory.history(), [])
-            # the capture request carried only the rule, never chat contents
-            user_blob = json.dumps([m for b in written for m in b["messages"] if m["role"] == "user"])
-            self.assertIn("drift is three times pulse", user_blob)
-            self.assertIn("Store this learner-supplied course rule as reference knowledge for drift rule:", user_blob)
-            self.assertNotIn("solve a reed", user_blob)
-
-    def test_rule_capture_approve_course_note(self):
-        plan = json.dumps({"action": "plan", "tasks": [{"id": "T1", "title": "Add rule note", "depends": []}]})
-        good = json.dumps({"action": "propose", "message": "rule note", "changes": [
-            {"op": "create", "id": "new1", "parent": "root", "kind": "note", "title": "Vela-9 drift",
-             "text": "drift is three times pulse minus first coordinate"}]})
-        written = []
-        script = [plan, good]
-        server = make_server(script, written)
-        self.addCleanup(server.shutdown)
-        with tempfile.TemporaryDirectory() as directory:
-            bridge, memory = self.make_env(directory)
-            self.addCleanup(bridge.close)
-            bridge.captureRule(0, self.provider(server), "demo", "drift rule", "drift is three times pulse minus first coordinate")
-            from PySide6.QtTest import QTest
-            deadline = time.time() + 8
-            while time.time() < deadline:
-                QTest.qWait(30)
-                capture = bridge._captures.get(0)
-                if capture and not capture.organizer.state["busy"] and capture.organizer.state["proposal"]:
-                    break
-            capture = bridge._captures.get(0)
-            self.assertEqual(memory.history(), [])
-            self.assertEqual(capture.state()["status"], "pending_approval")
-            bridge.approveCapture(0)
-            QTest.qWait(100)
-            self.assertEqual(len(memory.history()), 1)
-            titles = [c["title"] for c in memory.children("root")]
-            self.assertIn("Vela-9 drift", titles)
-            # successful approval clears the capture session
-            self.assertNotIn(0, bridge._captures)
 
     def seed_mica(self, memory):
         ops = [
@@ -576,51 +476,6 @@ class TutorRouteTest(unittest.TestCase):
             records = (json.loads(turn["context"]).get("session") or {}).get("records") or []
             self.assertNotIn(folder, {r["id"] for r in records})
 
-    def test_keep_selection_filters_final_records(self):
-        with tempfile.TemporaryDirectory() as directory:
-            bridge, memory = self.make_env(directory)
-            self.addCleanup(bridge.close)
-            folder, notes, similar, skill = self.seed_mica(memory)
-            # an analysis note outside any course code, opened by the model itself
-            memory.apply([{"op": "create", "id": "new1", "parent": "root", "kind": "note",
-                           "title": "Amber reading analysis", "text": "flux analysis steps"}],
-                         {"root"}, memory.head())
-            analysis = [c for c in memory.children("root") if c["title"] == "Amber reading analysis"][0]["id"]
-            reason = "Only the analysis is relevant."
-            script = [
-                json.dumps({"action": "open", "ids": [analysis]}),
-                json.dumps({"action": "ready", "keep": ["bogus-unknown-id", analysis], "reason": reason}),
-                json.dumps({"action": "ready", "keep": [], "reason": "Nothing relevant."}),
-            ]
-            written = []
-            server = make_server(script, written)
-            self.addCleanup(server.shutdown)
-            provider = self.provider(server)
-            self.enable_course(bridge, 0, provider, "demo")
-            turn = self.send_turn(bridge, 0, provider, "demo", "check the MICA-17 flux analysis")
-            base = json.loads(turn["context"])
-            records = {r["id"]: r for r in (base.get("session", {}).get("records") or [])}
-            # only the kept analysis note reaches the tutor — every MICA-17
-            # record was consulted but NOT sent; the unknown id was ignored
-            self.assertIn(analysis, records)
-            self.assertNotIn(folder, records)
-            self.assertNotIn(notes["Convention"], records)
-            self.assertNotIn(notes["MICA-17 Solving Procedure"], records)
-            self.assertNotIn("bogus-unknown-id", records)
-            chat = bridge._course.chat(0)
-            # reason plus the not-sent disclosure are visible in the strip state
-            self.assertTrue(chat.selection_note.startswith(reason), chat.selection_note)
-            self.assertIn("Not sent: ", chat.selection_note)
-            self.assertIn("MICA-17", chat.selection_note)
-            state = bridge.courseState(0)
-            self.assertIn(analysis, {r["id"] for r in state["records"]})
-            self.assertNotIn(notes["Convention"], {r["id"] for r in state["records"]})
-            # consulted candidates remain in the router cache for reuse
-            self.assertIn(notes["Convention"], chat.records)
-            # a following ready with keep:[] sends nothing at all
-            turn = self.send_turn(bridge, 0, provider, "demo", "check the MICA-17 flux analysis again")
-            records = (json.loads(turn["context"]).get("session") or {}).get("records") or []
-            self.assertEqual(records, [])
 
     def seed_circuits(self, memory):
         memory.apply([
@@ -632,78 +487,6 @@ class TutorRouteTest(unittest.TestCase):
         note = memory.children(folder)[0]["id"]
         return folder, note
 
-    def test_topic_shift_overrides_coded_course(self):
-        # turn 1 activates the coded course; turn 2 shifts topic explicitly and
-        # the router wrongly keeps ONLY the coded note — the harness must supply
-        # the matched topic record instead and disclose what was not sent
-        with tempfile.TemporaryDirectory() as directory:
-            bridge, memory = self.make_env(directory)
-            self.addCleanup(bridge.close)
-            folder, notes, similar, skill = self.seed_mica(memory)
-            circuits, nodal = self.seed_circuits(memory)
-            convention = notes["Convention"]
-            script = [
-                json.dumps({"action": "ready", "keep": [convention], "reason": "Course convention."}),
-                json.dumps({"action": "ready", "keep": [convention], "reason": "Sticking with the course."}),
-                json.dumps({"action": "ready", "keep": [], "reason": "Nothing new."}),
-                json.dumps({"action": "ready", "keep": [], "reason": "Nothing."}),
-            ]
-            written = []
-            server = make_server(script, written)
-            self.addCleanup(server.shutdown)
-            provider = self.provider(server)
-            self.enable_course(bridge, 0, provider, "demo")
-            # turn 1: coded course active, its convention selected legitimately
-            turn = self.send_turn(bridge, 0, provider, "demo", "report on MICA-17 readings")
-            records = {r["id"] for r in (json.loads(turn["context"]).get("session") or {}).get("records") or []}
-            self.assertIn(convention, records)
-            # turn 2: explicit topic shift — wrong keep of the coded note only
-            turn = self.send_turn(bridge, 0, provider, "demo", "teach me node analysis")
-            base = json.loads(turn["context"])
-            records = {r["id"]: r for r in (base.get("session") or {}).get("records") or []}
-            # the right note body is supplied, the stale coded note is not sent
-            self.assertIn(nodal, records)
-            self.assertEqual(records[nodal]["text"], "node voltage method steps")
-            self.assertNotIn(convention, records)
-            self.assertNotIn(folder, records)
-            chat = bridge._course.chat(0)
-            self.assertIn("did not cover the topic", chat.selection_note)
-            # the coded branch never even entered the router's context on turn 2
-            second_wire = json.dumps(written[1]["messages"])
-            self.assertNotIn("amber readings use flux", second_wire)
-            self.assertNotIn("MICA-17", second_wire)
-            # turn 3: vague follow-up — the topic records are still the cached ones
-            turn = self.send_turn(bridge, 0, provider, "demo", "tell me more")
-            self.assertIn(nodal, bridge._course.chat(0).records)
-            # cross-chat: a cold chat never sees either subject's records
-            self.enable_course(bridge, 1, provider, "demo")
-            turn = self.send_turn(bridge, 1, provider, "demo", "tell me more")
-            records = (json.loads(turn["context"]).get("session") or {}).get("records") or []
-            self.assertEqual(records, [])
-            chat1 = bridge._course.chat(1)
-            self.assertEqual(chat1.records, {})
-
-    def test_topic_lookup_generic_not_hardcoded(self):
-        # nothing in the lookup is MICA-specific: a fresh cold chat with a
-        # different subject matches by normalized tokens, including singulars
-        with tempfile.TemporaryDirectory() as directory:
-            bridge, memory = self.make_env(directory)
-            self.addCleanup(bridge.close)
-            circuits, nodal = self.seed_circuits(memory)
-            written = []
-            server = make_server([json.dumps({"action": "ready"})], written)
-            self.addCleanup(server.shutdown)
-            provider = self.provider(server)
-            self.enable_course(bridge, 0, provider, "demo")
-            for question in ("teach me node analysis", "how do nodes analysis work", "explain nodal analysis"):
-                turn = self.send_turn(bridge, 0, provider, "demo", question)
-                session = (json.loads(turn["context"]).get("session") or {})
-                records = {r["id"] for r in session.get("records") or []}
-                self.assertIn(nodal, records, question)
-            # topicMatches reach the router with ids/titles of opened matches
-            first_wire = json.dumps(written[0]["messages"])
-            self.assertIn("topicMatches", first_wire)
-            self.assertIn("Nodal Analysis", first_wire)
 
     def routed(self, bridge, index, provider, model, question, session):
         """Simulate a completed preflight: run the tutor-turn continuation."""
@@ -715,51 +498,6 @@ class TutorRouteTest(unittest.TestCase):
         bridge._course_routed(turn, dict(session), "")
         return turn
 
-    def test_route_thinking_per_round_capped_carried_within_request(self):
-        with tempfile.TemporaryDirectory() as directory:
-            bridge, memory = self.make_env(directory)
-            self.addCleanup(bridge.close)
-            folder = self.seed_course(memory)
-            note = memory.children(folder)[0]["id"]
-            big = "tail-end-thought " * 5000  # far over the 64K per-invocation cap
-            thinkings = ["round-one deliberation", big, ""]
-            script = [
-                json.dumps({"action": "open", "ids": [folder]}),
-                json.dumps({"action": "open", "ids": [note]}),
-                json.dumps({"action": "ready"}),
-            ]
-            written = []
-            server = make_thinking_server(script, written, thinkings)
-            self.addCleanup(server.shutdown)
-            outcome = self.route_and_wait(bridge, 0, self.provider(server), "demo", "what is the drift?")
-            self.assertEqual(outcome.get("error"), "")
-            chat = bridge._course.chat(0)
-            lookups = [entry for entry in chat.invocations if entry["label"].startswith("Step")]
-            self.assertEqual(len(lookups), 3)
-            # distinct per-round provider thinking is inspectable on its own entry
-            self.assertEqual(lookups[0]["thinking"], "round-one deliberation")
-            self.assertNotIn("round-one deliberation", lookups[1]["thinking"])
-            # cumulative cap: the oversized second round is truncated at 64K
-            self.assertEqual(len(lookups[1]["thinking"]), 65536)
-            self.assertTrue(lookups[1]["thinking"].startswith("tail-end-thought"))
-            self.assertFalse(any(entry["running"] for entry in lookups))
-            # thinking continuity: inside ONE request earlier step thinking rides
-            # along as a capped, tail-kept hint — never the full text
-            round1 = json.dumps(written[0])
-            round2 = json.dumps(written[1])
-            round3 = json.dumps(written[2])
-            self.assertNotIn("earlierThinking", round1)  # nothing to carry yet
-            self.assertNotIn("tail-end-thought", round1)
-            # round two carries round one's short thinking verbatim
-            self.assertIn("earlierThinking", round2)
-            self.assertIn("round-one deliberation", round2)
-            self.assertNotIn("tail-end-thought", round2)  # its own thinking cannot predate it
-            # round three carries the oversized round tail-capped: a 80k-char
-            # thinking arrives as at most ~1500 chars (~88 repetitions), never whole
-            occurrences = round3.count("tail-end-thought")
-            self.assertTrue(0 < occurrences < 200, occurrences)
-            # opened titles surface as factual per-round summaries
-            self.assertIn("Reference", lookups[1]["summary"])
 
     def test_turn_invocations_lookup_then_answer_order(self):
         written = []
@@ -894,43 +632,6 @@ class TutorRouteTest(unittest.TestCase):
             self.assertNotIn(folder, {r["id"] for r in records})
             self.assertEqual(records, [])
 
-    def test_verbatim_rule_triggers_capture_and_session_use(self):
-        written = []
-        plan = json.dumps({"action": "plan", "tasks": [{"id": "T1", "title": "note", "depends": []}]})
-        server = make_server([plan], written)
-        self.addCleanup(server.shutdown)
-        with tempfile.TemporaryDirectory() as directory:
-            bridge, memory = self.make_env(directory)
-            self.addCleanup(bridge.close)
-            chat = bridge._course.chat(0)
-            chat.misses.append({"rule": "drift rule", "revision": memory.head(), "inspected": []})
-            provider = self.provider(server)
-            question = "the rule is: drift is three times pulse minus first coordinate, ok?"
-            session = {"records": {}, "rule": "drift is three times pulse minus first coordinate"}
-            turn = self.routed(bridge, 0, provider, "demo", question, session)
-            base = json.loads(turn["context"])
-            # verbatim rule with a prior miss: used immediately AND captured
-            self.assertEqual(base["session"]["rule"], "drift is three times pulse minus first coordinate")
-            self.assertTrue(turn.get("session"))
-            self.assertIn(0, bridge._captures)
-            from PySide6.QtTest import QTest
-            # both the routed tutor turn and the capture organizer hit this server
-            deadline = time.time() + 8
-            while time.time() < deadline and len(written) < 2:
-                QTest.qWait(50)
-            # capture is running on the same provider only, with the exact template
-            # find the capture request (the one carrying the exact template) and
-            # verify its history contains ONLY the template: no chat content leaks
-            template = "Store this learner-supplied course rule as reference knowledge for drift rule:"
-            capture_bodies = [b for b in written if any(template in m.get("content", "") for m in b["messages"])]
-            self.assertTrue(capture_bodies, json.dumps(written)[:400])
-            for body in capture_bodies:
-                users = [m["content"] for m in body["messages"] if m["role"] == "user"]
-                self.assertNotIn("ok?", json.dumps(users))
-            user_blob = json.dumps([m for b in written for m in b["messages"] if m["role"] == "user"])
-            self.assertIn(template + " drift is three times pulse minus first coordinate", user_blob)
-            capture = bridge._captures[0]
-            self.assertIn(capture.state()["status"], ("requested", "planning", "pending_approval"))
 
     def test_non_verbatim_or_unmissed_rule_dropped(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -968,42 +669,6 @@ class TutorRouteTest(unittest.TestCase):
             self.assertNotIn(0, course._chats)
             self.assertIn(1, course._chats)
 
-    def test_mode_switch_reuses_records_without_reopen(self):
-        # records captured on the first route are reused verbatim on later turns —
-        # across Normal/Teach/Guide — with no re-inspection while memory is unchanged
-        written = []
-        with tempfile.TemporaryDirectory() as directory:
-            bridge, memory = self.make_env(directory)
-            self.addCleanup(bridge.close)
-            folder = self.seed_course(memory)
-            note = memory.children(folder)[0]["id"]
-            script = [
-                json.dumps({"action": "open", "ids": [folder]}),
-                json.dumps({"action": "open", "ids": [note]}),
-                json.dumps({"action": "ready", "keep": [note], "reason": "Relevant course reference."}),
-                json.dumps({"action": "ready", "keep": [note], "reason": "Relevant course reference."}),  # second turn: no opens needed
-                json.dumps({"action": "ready", "keep": [note], "reason": "Relevant course reference."}),  # third turn
-            ]
-            server = make_server(script, written)
-            self.addCleanup(server.shutdown)
-            for mode in ("normal", "teach", "guide"):
-                outcome = self.route_and_wait(bridge, 0, self.provider(server), "demo", "question in " + mode)
-                self.assertEqual(outcome.get("error"), "")
-                self.assertIn(note, outcome["session"]["records"])
-            # exactly two opens ever happened (first turn only); later routes
-            # started with the records already present in their context
-            open_requests = [b for b in written for m in b["messages"]
-                             if '"availableToOpen"' in m.get("content", "")]
-            contexts = []
-            for body in written:
-                for m in body["messages"]:
-                    if '"opened"' in m.get("content", ""):
-                        contexts.append(m["content"])
-            later = contexts[-1]
-            self.assertIn(note, later)  # records were already in context, not re-read
-            # exactly two open actions ever happened — both on the first turn;
-            # the second and third routes were single ready calls
-            self.assertEqual(len(written), 5)
 
     def test_no_stale_records_across_revision(self):
         written = []

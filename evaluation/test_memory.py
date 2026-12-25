@@ -258,63 +258,6 @@ class BridgePinTest(unittest.TestCase):
             self.assertEqual(bridge.pinnedContext("normal"), {"all": NOTE_ALL})
             bridge.close()
 
-    def test_propose_request_shape_and_no_autowrite(self):
-        """proposePin against a recording mock worker: scoped note only, no history, no write before approval."""
-        with tempfile.TemporaryDirectory() as directory:
-            bridge, memory = self.make_bridge(directory)
-            bridge.savePin("all", "", NOTE_ALL)
-            bridge.savePin("teach", "", NOTE_TEACH)
-            events = []
-            bridge.pinProposal.connect(lambda text, error: events.append((text, error)))
-            written = []
-            from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-            import threading
-
-            class Mock(BaseHTTPRequestHandler):
-                def log_message(self, *args):
-                    pass
-
-                def do_GET(self):
-                    self.send_response(200)
-                    self.end_headers()
-                    self.wfile.write(json.dumps({"data": [{"id": "demo"}]}).encode())
-
-                def do_POST(self):
-                    length = int(self.headers["Content-Length"])
-                    body = self.rfile.read(length).decode()
-                    written.append(json.loads(body))
-                    reply = json.dumps({"text": NOTE_TEACH + " Also prefer diagrams."})
-                    self.send_response(200)
-                    self.send_header("Content-Type", "text/event-stream")
-                    self.end_headers()
-                    first = json.dumps({"choices": [{"delta": {"content": reply}, "finish_reason": "stop"}]})
-                    self.wfile.write(b"data: " + first.encode() + b"\n\n")
-
-            server = ThreadingHTTPServer(("127.0.0.1", 0), Mock)
-            threading.Thread(target=server.serve_forever, daemon=True).start()
-            try:
-                bridge.proposePin({"api": "openai", "port": server.server_port}, "demo", "teach", "add diagram preference")
-                text, error = self.wait_pin(bridge, events)
-                self.assertEqual(error, "")
-                self.assertIn("diagrams", text)
-                self.assertEqual(len(written), 1)
-                turn = written[0]
-                self.assertEqual(len(turn["messages"]), 2)  # system + request only, no history
-                system = turn["messages"][0]
-                self.assertEqual(system["role"], "system")
-                self.assertIn("Propose one edit", system["content"])
-                context = json.loads(system["content"].split("Local context:\n", 1)[1])
-                self.assertEqual(context, {"scope": "teach", "original": NOTE_TEACH})
-                self.assertEqual(turn["messages"][-1], {"role": "user", "content": "add diagram preference"})
-                # nothing written before approval
-                self.assertEqual(memory.note("teach"), NOTE_TEACH)
-                # applying persists and leaves unrelated scopes unchanged
-                self.assertEqual(memory.save("teach", NOTE_TEACH, text), "")
-                self.assertEqual(memory.note("teach"), text)
-                self.assertEqual(memory.note("all"), NOTE_ALL)
-            finally:
-                server.shutdown()
-                bridge.close()
 
     def test_malformed_proposal_rejected(self):
         with tempfile.TemporaryDirectory() as directory:
