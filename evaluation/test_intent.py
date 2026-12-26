@@ -92,7 +92,7 @@ class IntentTest(unittest.TestCase):
         text = "Smmarize paegs 5 to 7 in 3 points. Quoted example: ‘pages 8–11’."
         intent = self.resolve(text, result(document="4 to 6"), result(document="5 to 7"))
         self.assertEqual(intent.ranges, ((5, 7),))
-        self.assertEqual(self.calls[0][1]["properties"]["document"]["enum"], ["none", "read", "5 to 7", "3"])
+        self.assertEqual(self.calls[0][1]["properties"]["document"]["enum"], ["none", "read", "whole", "5 to 7", "3"])
         self.assertEqual(len(self.calls), 2)
         invalid = result(document="5 to 8")
         self.assertTrue(self.resolve(text, invalid, invalid).clarification)

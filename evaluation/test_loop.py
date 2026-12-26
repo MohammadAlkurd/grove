@@ -302,6 +302,29 @@ class LoopTest(unittest.TestCase):
                 self.assertFalse(final["memoryAgent"]["available"])
                 self.assertNotIn(0, self.bridge._captures)
 
+    def test_scoped_lookup_navigates_the_shelf_and_summary_reads_every_page(self):
+        from evaluation.test_pdf_pipeline import write_pdf
+        pdf = self.xdg / "lab.pdf"
+        write_pdf(pdf, [f"Observation {n}. The lab took the morning reading from a shaded vessel." for n in range(4)])
+        written = []
+        page = json.dumps({"action": "page", "id": "lab", "page": 2})
+        server = make_loop_server(written, steps=[page, READY])
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        for document, question, pages in [
+                ("read", "Where was the vessel in the lab handout?", [2]),
+                ("whole", "Give me an overview of the handout.", [1, 2, 3, 4])]:
+            server.intent = {"document": document}
+            self.terminal.clear()
+            written.clear()
+            self.bridge.send({"provider": self.provider(server), "model": "demo", "mode": "normal",
+                              "chatIndex": 0, "context": "{}", "files": [], "mcp": False, "vision": "no",
+                              "shelf": [{"id": "lab", "kind": "pdf", "path": str(pdf), "count": 4}],
+                              "messages": [{"role": "user", "content": question}]})
+            self.assertEqual(self.wait_terminal(), "finished")
+            session = self.context_of(self.tutor_posts(written)[0])["session"]
+            self.assertEqual([p["page"] for p in session["bookPages"]], pages)
+
     def test_classified_page_span_survives_a_cancelled_save_and_offline_lookup(self):
         from evaluation.test_pdf_pipeline import write_pdf
         pdf = self.xdg / "lab.pdf"

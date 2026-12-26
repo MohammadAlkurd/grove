@@ -10,7 +10,7 @@ _CHOICES = {
     "preference": ("none", *SCOPE_NODES, "current", "multiple", "uncertain"),
     "records": ("none", "write", "read", "cancel"),
     "web": ("none", "search"),
-    "document": ("none", "read"),
+    "document": ("none", "read", "whole"),
 }
 
 
@@ -23,6 +23,7 @@ class Intent:
     ranges: tuple[tuple[int, int], ...] = ()
     clarification: str = ""
     delivery: str = "none"
+    whole_document: bool = False
 
     @property
     def writable(self):
@@ -112,7 +113,7 @@ def _parse(reply, choices, mode, scopes, ranges, spans):
         ranges = (spans[document],)
     return Intent(scopes=scopes, records=data["records"], web=data["web"] == "search",
                   read=read, ranges=tuple(ranges) if read else (), clarification=clarification,
-                  delivery=data.get("delivery", "none"))
+                  delivery=data.get("delivery", "none"), whole_document=document == "whole")
 
 
 class IntentResolver:

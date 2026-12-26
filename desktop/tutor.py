@@ -3647,7 +3647,12 @@ class CourseMemory(QObject):
         # the model is used only for image transcription and compression,
         # never to decide whether coverage is complete.
         def pipe_candidate():
-            if not (intent.read if intent else coverage_intent(question)):
+            # A targeted lookup can navigate the shelf one page at a time.
+            # Only run coverage for a selected scope or a full-document task.
+            if intent:
+                if not intent.read or not (intent.ranges or intent.whole_document or named_scope_from_question(question)):
+                    return None
+            elif not coverage_intent(question):
                 return None
             docs = [item for item in (state.get("shelf") or [])
                     if item.get("path") and int(item.get("count") or 0) > 0]
