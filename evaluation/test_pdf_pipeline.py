@@ -73,6 +73,9 @@ class PdfPipelineTest(unittest.TestCase):
         self.assertEqual(scope_from_question("Summarise pages 1, 2, and 3"), (1, 3))
         self.assertEqual(scope_from_question("Use pages 1 and 2 and 3 questions"), (1, 2))
         self.assertEqual(scope_from_question("Use pages 1–2, 10 multiple-choice questions."), (1, 2))
+        self.assertEqual(scope_from_question("Use pages 1 and 2, 10 challenging questions."), (1, 2))
+        self.assertEqual(scope_from_question("Use pages 1–2, 5 difficult conceptual questions."), (1, 2))
+        self.assertEqual(scope_from_question("Use pages 1 and 2 for practice questions."), (1, 2))
         self.assertEqual(scope_from_question("Summarize pages 1 and 2 using bullet points."), (1, 2))
         self.assertEqual(scope_from_question("Summarize pages 1, 2 and 3 as questions."), (1, 3))
         self.assertEqual(scope_from_question("Use pages 1 and 2, 5 short answer questions."), (1, 2))
@@ -1692,6 +1695,7 @@ class PdfPipelineTest(unittest.TestCase):
 
     def test_export_uses_the_whole_page_list_without_filling_gaps(self):
         for label, pages in (("1–2, 10 multiple-choice questions", [1, 2]),
+                             ("1 and 2, 10 challenging questions", [1, 2]),
                              ("1 and 2 and 3", [1, 2, 3]), ("1, 2 and 5", [1, 2, 5]),
                              ("1-2 and page 5", [1, 2, 5])):
             with self.subTest(label=label):

@@ -788,11 +788,13 @@ def _page_ranges(question):
     if match:
         item = re.compile(r"(\d+)(?:\s*(?:-|–|to)\s*(?:page\s+)?(\d+))?\b")
         separator = re.compile(r"\s*(?:,\s*(?:and\s+)?|and\s+|&\s*)(pages?\s+)?")
-        # A bare number followed by a quantity noun can start the output
-        # specification, e.g. "pages 1–2, 10 multiple-choice questions".
-        quantity = re.compile(r"\d+\s+(?:(?:short(?:[ -]answer)?|long|multiple[ -]choice|"
-                              r"true[ -]or[ -]false|open[ -]ended|practice|exam|quiz|bullet)\s+)*"
-                              r"(?:questions?|answers?|copies|exercises?|examples?|pdfs?|items?|marks?|points?)\b")
+        # Output quantities allow free-form modifiers ("10 challenging quiz
+        # questions"). Stop at clause boundaries and formatting phrases so
+        # "pages 1 and 2 using bullet points" still selects both pages.
+        quantity = re.compile(
+            r"\d+\s+(?:(?!(?:as|in|using|with|for|from|of|on|into|to|and|then|by|without|"
+            r"create|make|write|generate|prepare|produce|give|include|add|use)\b)[a-z-]+\s+){0,4}"
+            r"(?:questions?|answers?|copies|exercises?|examples?|pdfs?|items?|marks?|points?)\b")
         ranges = []
         pos = match.end()
         while part := item.match(qlow, pos):
