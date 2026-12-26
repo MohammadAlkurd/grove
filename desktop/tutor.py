@@ -86,13 +86,19 @@ def _response_preference_request(question):
     text = _typed_question(question).lower()
     intent = re.search(r"\b(?:remember|save|store|record)\b", text)
     affirmative_forget = re.search(
-        r"\b(?:never|do not|don't|dont)\s+forget\s+(?:that\s+)?(?:i|the learner|the user)\s+(?:prefer|like|want|need)\b",
+        r"\b(?:never|do not|don't|dont)\s+forget\W+(?:that\W+)?(?:i|the learner|the user)\s+(?:prefer|like|want|need)\b",
         text)
-    intent = intent or affirmative_forget
+    preference_edit = re.search(
+        r"\b(?:update|correct|change|remove|delete|forget)\s+(?:my\s+|the\s+|your\s+)?(?:saved\s+)?(?:response\s+)?preference\b",
+        text) or re.search(
+        r"\b(?:update|correct|change|remove|delete|forget)\s+(?:that\s+)?(?:i|the learner|the user)\s+(?:prefer|like|want|need)\b",
+        text)
+    intent = intent or affirmative_forget or preference_edit
     refused = re.search(
         r"\b(?:do not|don't|dont|never|stop)\s+(?:remember|save|store|record|correct|update)\b",
         text)
-    wants = re.search(r"\b(?:i|the learner|the user)\s+(?:prefer|like|want|need)\b", text)
+    wants = (re.search(r"\b(?:i|the learner|the user)\s+(?:prefer|like|want|need)\b", text)
+             or re.search(r"\b(?:my|the learner's|the user's)\s+(?:saved\s+)?(?:response\s+)?preference\s+(?:for|is|to)\b", text))
     response_shape = re.search(
         r"\b(?:answers?|responses?|repl(?:y|ies)|explanations?|format|style|tone|units?|concise|detailed|step-by-step|language)\b",
         text)

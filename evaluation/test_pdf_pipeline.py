@@ -73,6 +73,11 @@ class PdfPipelineTest(unittest.TestCase):
         self.assertTrue(_response_preference_request("remember that I prefer metric units"))
         self.assertTrue(_response_preference_request("remember that I want concise answers"))
         self.assertTrue(_response_preference_request("Never forget that I prefer concise answers"))
+        self.assertTrue(_response_preference_request("Don't forget that I prefer concise answers"))
+        self.assertTrue(_response_preference_request("Don't forget: I prefer concise answers."))
+        self.assertTrue(_response_preference_request("correct that I prefer concise answers"))
+        self.assertTrue(_response_preference_request("update my saved response preference for concise answers"))
+        self.assertTrue(_response_preference_request("remove my preference for metric units"))
         self.assertFalse(_response_preference_request("I want concise answers"))
         self.assertFalse(_response_preference_request(
             "Don't forget to use metric units for this example. I want a short answer"))
