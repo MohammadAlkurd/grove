@@ -249,10 +249,14 @@ fn provider_error_detail(body: &str) -> String {
     let Ok(value) = serde_json::from_str::<Value>(body) else {
         return String::new();
     };
+    let openrouter_raw = value["error"]["metadata"]["raw"]
+        .as_str()
+        .or_else(|| value["error"]["metadata"]["provider_error"]["message"].as_str());
     let message = value["errors"]
         .as_array()
         .and_then(|errors| errors.first())
         .and_then(|error| error["message"].as_str())
+        .or(openrouter_raw)
         .or_else(|| value["error"]["message"].as_str())
         .or_else(|| value["message"].as_str())
         .unwrap_or("");
@@ -837,6 +841,11 @@ pub(crate) mod tests {
         assert_eq!(provider_error_detail(cloudflare), ": first error next line");
         let openrouter = r#"{"error":{"message":"rate limited upstream"}}"#;
         assert_eq!(provider_error_detail(openrouter), ": rate limited upstream");
+        let wrapped = r#"{"error":{"message":"Provider returned error","metadata":{"raw":"gemma free is temporarily rate-limited upstream"}}}"#;
+        assert_eq!(
+            provider_error_detail(wrapped),
+            ": gemma free is temporarily rate-limited upstream"
+        );
         assert_eq!(provider_error_detail("not json"), "");
     }
 
