@@ -95,21 +95,24 @@ def web_lookup_requested(question):
 def _web_lookup_match(text):
     if re.fullmatch(r"can you (?:search|browse|use) (?:the )?(?:web|internet|online)\??", text, re.I):
         return None
-    # "Online" can modify the exercise ("for my online class"). Require
-    # a search medium or an explicit reference to web sources instead.
-    # Relative clauses can qualify the requested results after the medium
-    # ("find examples online that ...").
+    # A clause after the medium can describe the results ("find examples
+    # online that ..."). In an embedded question or activity ("find a way
+    # to study online"), the medium describes the topic of the lesson.
     end = (r"\b(?=\s*(?:$|[.,;:!?\n]|(?:that|which|who|whose|where|when|"
-           r"for|about|from|in|on|to|and|then|with|using|via|again|now|please)\b))")
+           r"for|of|about|from|in|on|to|and|then|with|using|via|again|now|please)\b))")
     sources = r"(?:web|internet|online)\s+(?:sources?|references?|results?|search|lookup)\b"
+    negation = r"not|don['’]t|never|without"
+    topic = rf"(?:(?!\b(?:{negation})\b)[^.!?;\n])*"
+    direct_object = rf"(?:(?!\b(?:{negation}|ways?\s+to|how|whether|if|while)\b)[^.!?;\n])*"
     return re.search(
         r"(?:^|[.!?;:,\n]|\b(?:then|and(?:\s+then)?|please)\b)\s*"
         r"(?:(?:(?:can|could|will|would) you|i (?:need|want) you to)\s+)?(?:please\s+)?(?:also\s+)?(?:only\s+)?"
         r"(?:(?:search|browse|look up)\s+(?:online|the web|the internet)\b"
         r"|(?:search|check|browse|use|consult|look up|verify|find)\s+(?:only\s+)?(?:(?:the|a|an)\s+)?(?:live\s+)?"
         rf"(?:(?:web|internet|online){end}|{sources})"
-        r"|(?:search|look up|verify|check|find)\b(?:(?!\b(?:not|don['’]t|never|without)\b)[^.!?;\n])*"
-        rf"\b(?:(?:online|on the web|on the internet){end}|{sources})"
+        rf"|(?:(?:search|look up)\b{topic}|(?:verify|check|find)\b{direct_object})"
+        rf"\b(?:online|on the web|on the internet){end}"
+        rf"|(?:search|look up|verify|check|find)\b{topic}\b{sources}"
         r"|(?:(?:do|run)\s+an?\s+)?(?:web|internet|online)\s+(?:search|lookup)\s*(?:for\b|:))",
         text, re.I)
 

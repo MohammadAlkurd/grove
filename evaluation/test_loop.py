@@ -641,6 +641,17 @@ class LoopTest(unittest.TestCase):
         self.assertFalse(self.log_calls())
         self.assertEqual(self.bridge.answer, "A search engine ranks indexed pages.")
 
+    def test_tutoring_about_online_safety_works_with_mcp_off(self):
+        written = []
+        answer = "Disable automatic connections to unfamiliar Wi-Fi networks."
+        server = make_loop_server(written, steps=[READY], answer=answer)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.send(server, question="Find a way to stay safe online when using public Wi-Fi.", mcp=False)
+        self.assertEqual(self.wait_terminal(), "finished")
+        self.assertEqual(self.bridge.answer, answer)
+        self.assertFalse(self.log_calls())
+
     def test_web_capabilities_and_quoted_source_are_not_lookup_directives(self):
         from desktop.tutor import web_lookup_requested
         self.assertFalse(web_lookup_requested("Can you search the web?"))
@@ -656,6 +667,11 @@ class LoopTest(unittest.TestCase):
         self.assertTrue(web_lookup_requested("Find examples online that use metric units."))
         self.assertTrue(web_lookup_requested("Find sources on the web which explain the calculation."))
         self.assertFalse(web_lookup_requested("Find examples in my online class that use metric units."))
+        self.assertFalse(web_lookup_requested("Find examples of how people learn online."))
+        self.assertFalse(web_lookup_requested("Check if I'm online."))
+        self.assertTrue(web_lookup_requested("Check that online."))
+        self.assertTrue(web_lookup_requested("Find examples online of how people learn."))
+        self.assertTrue(web_lookup_requested("Find a guide to staying safe on the web using online sources."))
         self.assertTrue(web_lookup_requested("Can you also search online for amber?"))
 
     def test_declined_refinement_keeps_first_search_result(self):
