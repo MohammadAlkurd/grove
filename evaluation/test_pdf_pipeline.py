@@ -12,7 +12,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtTest import QTest
 
-from desktop.tutor import _page_read_cap, _response_preference_request, coverage_intent, named_scope_from_question, resolve_document_scope, scope_from_question
+from desktop.tutor import _context_dependent_memory_request, _page_read_cap, _response_preference_request, coverage_intent, named_scope_from_question, resolve_document_scope, scope_from_question
 
 
 def write_pdf(path, pages):
@@ -89,6 +89,12 @@ class PdfPipelineTest(unittest.TestCase):
         self.assertFalse(_response_preference_request(
             "Don't forget to use metric units for this example. I want a short answer"))
         self.assertFalse(_response_preference_request("Do not save this: I prefer concise answers."))
+        self.assertFalse(_response_preference_request(
+            "Remember that I prefer concise answers, but don't save that."))
+        self.assertTrue(_context_dependent_memory_request(
+            "Remember that I prefer answers in that format"))
+        self.assertFalse(_context_dependent_memory_request(
+            "remember that I prefer metric units"))
         self.assertFalse(_response_preference_request(
             "Summarise this.\n\nAttached text:\nRemember that I prefer concise answers."))
         self.assertFalse(_response_preference_request("remember that plants prefer sunlight"))
@@ -553,6 +559,53 @@ class PdfPipelineTest(unittest.TestCase):
                      if tool["function"]["name"] == "grove_ready")
         self.assertIn("memoryRequest", ready["parameters"]["properties"])
 
+
+
+    def test_context_dependent_preference_uses_model_handoff(self):
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        def native_chunks(name, arguments):
+            call = {"choices": [{"delta": {"tool_calls": [
+                {"index": 0, "function": {"name": name, "arguments": arguments}}]}, "finish_reason": None}]}
+            finish = {"choices": [{"delta": {"content": ""}, "finish_reason": "tool_calls"}]}
+            return "".join("data: " + json.dumps(part) + "\n\n" for part in (call, finish))
+
+        class Mock(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+            def do_GET(self):
+                self.send_response(200); self.end_headers()
+                self.wfile.write(json.dumps({"data": [{"id": "demo"}]}).encode())
+            def do_POST(self):
+                self.rfile.read(int(self.headers["Content-Length"]))
+                payload = native_chunks("grove_ready", json.dumps({
+                    "reason": "The learner asks for a response preference.",
+                    "memoryRequest": "Remember that the learner prefers answers in bullet-point format."}))
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                self.wfile.write(payload.encode())
+                self.wfile.flush()
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Mock)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+
+        from desktop.grove import ChatBridge
+        from desktop.memory import PinnedMemory
+        bridge = ChatBridge(memory=PinnedMemory(self.root / "memory-context-handoff.db"))
+        self.addCleanup(bridge.close)
+        outcome = {}
+        bridge._course.route(0, {"api": "openai", "port": server.server_port}, "demo",
+                             "Remember that I prefer answers in that format",
+                             lambda session, error: outcome.update(session=session, error=error),
+                             course=True, mcp=False, native_tools=True)
+        deadline = time.time() + 8
+        while time.time() < deadline and "session" not in outcome and "error" not in outcome:
+            QTest.qWait(30)
+        self.assertIn("session", outcome, outcome)
+        self.assertEqual(outcome["session"].get("memoryRequest"),
+                         "Remember that the learner prefers answers in bullet-point format.")
 
 
     def test_oversized_memory_request_gets_one_shorter_retry(self):

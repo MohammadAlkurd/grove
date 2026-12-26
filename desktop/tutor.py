@@ -82,6 +82,13 @@ def _typed_question(question):
     return (question or "").split("\n\nAttached text:")[0]
 
 
+def _context_dependent_memory_request(text):
+    return bool(re.search(
+        r"\b(?:this|that|these|those)\s+(?:format|style|tone|way|language|units?|approach|structure|level|detail|length|example)\b"
+        r"|\b(?:above|previous|earlier|before)\b",
+        (text or "").lower()))
+
+
 def _response_preference_request(question):
     text = _typed_question(question).lower()
     # Single newlines are often input wrapping rather than sentence boundaries;
@@ -109,7 +116,10 @@ def _response_preference_request(question):
             clause)
         positive = next((match for match in (save_intent, affirmative_forget, preference_edit)
                          if match is not None), None)
-        if positive and (not refused or positive.start() < refused.start()):
+        withdrawn = re.search(
+            r"\b(?:do not|don't|dont|never)\s+(?:remember|save|store|record)\s+(?:that|this|it)\b",
+            clause)
+        if positive and not withdrawn and (not refused or positive.start() < refused.start()):
             return True
     return False
 
@@ -2554,6 +2564,7 @@ class CourseMemory(QObject):
                     preference_request = _response_preference_request(question)
                     use_typed_request = (course and can_handoff() and not state.get("stage")
                                          and preference_request
+                                         and not _context_dependent_memory_request(typed_request)
                                          and 0 < len(typed_request) <= MEMORY_REQUEST_LIMIT)
                     oversized_request = (course and can_handoff() and not use_typed_request
                                          and not state.get("stage")
