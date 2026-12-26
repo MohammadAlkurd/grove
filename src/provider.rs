@@ -863,7 +863,10 @@ pub(crate) mod tests {
         let openrouter = r#"{"error":{"message":"rate limited upstream"}}"#;
         assert_eq!(provider_error_detail(openrouter), ": rate limited upstream");
         let ollama = r#"{"error":"model does not support tools"}"#;
-        assert_eq!(provider_error_detail(ollama), ": model does not support tools");
+        assert_eq!(
+            provider_error_detail(ollama),
+            ": model does not support tools"
+        );
         let wrapped = r#"{"error":{"message":"Provider returned error","metadata":{"raw":"gemma free is temporarily rate-limited upstream"}}}"#;
         assert_eq!(
             provider_error_detail(wrapped),
