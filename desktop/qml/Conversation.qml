@@ -1143,6 +1143,7 @@ Item {
             }
                 // ---- memory-agent review: visible even with the strip collapsed ----
                 Column {
+                    id: captureCard
                     objectName: "captureCard"
                     visible: !!pane.courseInfo.capture
                     width: parent.width; spacing: 5
@@ -1205,11 +1206,11 @@ Item {
                     }
                     Row {
                         spacing: 8
-                        visible: !!(parent.capture && !(parent.capture.proposal || []).length
-                                    && ["failed", "timeout"].indexOf(parent.capture.status || "") !== -1)
+                        visible: !!(captureCard.capture && !(captureCard.capture.proposal || []).length
+                                    && ["failed", "timeout"].indexOf(captureCard.capture.status || "") !== -1)
                         Btn {
                             objectName: "captureRetry"
-                            visible: !!(parent.capture && parent.capture.retryable)
+                            visible: !!(captureCard.capture && captureCard.capture.retryable)
                             text: "Retry"; size: 12; ink: app.accentText; fill: app.green; over: app.pressedGreen
                             implicitHeight: 26
                             tip: "Continue the same memory request without discarding validated work"

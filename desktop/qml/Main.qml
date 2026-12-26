@@ -334,7 +334,7 @@ ApplicationWindow {
             objectName: "sidebarResizeHandle"
             visible: navigation.visible
             width: 7
-            anchors { left: navigation.right; leftMargin: -3; top: parent.top; bottom: parent.bottom }
+            anchors { left: parent.left; leftMargin: -3; top: parent.top; bottom: parent.bottom }
             cursorShape: Qt.SizeHorCursor
             hoverEnabled: true
             z: 5
