@@ -2316,7 +2316,9 @@ class ChatBridge(QObject):
         tutoring = turn.get("mode") in ("normal", "teach", "guide")
         latest = next((msg for msg in reversed(turn["messages"]) if msg.get("role") == "user"), {})
         question = latest.get("content", "")
-        if (tutoring and not shelf and not snapshot_files and not latest.get("images")
+        # Conversation can carry the active page on its original user message.
+        has_page_image = any(msg.get("role") == "user" and msg.get("images") for msg in turn["messages"])
+        if (tutoring and not shelf and not snapshot_files and not has_page_image
                 and missing_pdf_source(question, self.memory if course_on else None)):
             self._start_turn(turn, lookup_notice=(
                 "Please add the PDF to Course material for this chat, "

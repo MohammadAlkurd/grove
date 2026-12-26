@@ -209,6 +209,24 @@ class LoopTest(unittest.TestCase):
         self.assertFalse(written)
         self.assertFalse(self.log_calls())
 
+    def test_named_pdf_followup_can_use_a_page_image_carried_in_history(self):
+        import base64
+        from evaluation.test_images import PNG_1PX
+        written = []
+        server = make_loop_server(written, steps=[READY], answer="Page 6 describes the flood.")
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.bridge.setCourseEnabled(0, True, self.provider(server), "demo")
+        png = base64.b64encode(PNG_1PX).decode()
+        messages = [{"role": "user", "content": "Here is page 6 of history.pdf.", "images": [png]},
+                    {"role": "assistant", "content": "Which part?"},
+                    {"role": "user", "content": "Summarize page 6 of history.pdf."}]
+        self.bridge.send({"provider": self.provider(server), "model": "demo", "mode": "normal",
+                          "context": "{}", "files": [], "messages": messages, "chatIndex": 0, "vision": "yes"})
+        self.assertEqual(self.wait_terminal(), "finished")
+        self.assertEqual(self.bridge.answer, "Page 6 describes the flood.")
+        self.assertIn(png, json.dumps(self.tutor_posts(written)[0]["messages"]))
+
     # ---- 1. explicit online request: straight to the tool, no graph reads ----
     def test_explicit_search_first_step_is_call_zero_opens(self):
         self.seed_note()
