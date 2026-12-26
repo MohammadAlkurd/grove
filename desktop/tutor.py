@@ -117,9 +117,10 @@ def memory_read_only(question):
             return not directive.search(clause, lookup.end())
         if directive.search(clause):
             return False
-    # A request to apply a saved procedure or verify evidence gives no
-    # instruction to write back the result. Keep compound edits available.
+    # Verification may be a prerequisite for a requested write. Check this
+    # only after lookups and withdrawals so a historical mention stays inert.
     if re.search(r"\b(?:add|edit|change|move|correct|capture|pin|unpin|link|unlink)\b"
+                 r"|\bbefore\s+(?:you\s+(?:save|store|record|update)|saving|storing|recording|updating)\b"
                  r"|\b(?:create|make|write)\b.*\b(?:note|folder|skill|memory)\b", text):
         return False
     return _file_only_pdf_request(text) or bool(re.search(

@@ -1301,6 +1301,10 @@ class PdfPipelineTest(unittest.TestCase):
                      if tool["function"]["name"] == "grove_ready")
         self.assertIn("memoryRequest", ready["parameters"]["properties"])
         for question, allow_save in (
+                ("Verify this source before you save the result to memory.", True),
+                ("Cross-check both sources before saving the result.", True),
+                ("Verify this source but don't save the result.", False),
+                ("Verify whether I asked you to save the result.", False),
                 ("Do you remember whether I prefer detailed answers?", False),
                 ("Do you remember when I said “I prefer metric units, please save that preference”?", False),
                 ('Do you remember my request "I prefer metric units. Please save that preference"?', False),
