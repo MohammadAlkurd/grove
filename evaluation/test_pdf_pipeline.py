@@ -1308,6 +1308,8 @@ class PdfPipelineTest(unittest.TestCase):
                 ("Verify this source before you save the result to memory.", True),
                 ("Verify the source before you save what I wrote.", True),
                 ("Can you verify what we discussed before saving it?", True),
+                ("Could you first verify the source before saving it?", True),
+                ("Could you first explain why I need to verify the source before saving it?", False),
                 ("Cross-check both sources before saving the result.", True),
                 ("Can you verify the source before you save that I prefer concise answers?", True),
                 ("What must I verify before you save that I prefer concise answers?", False),

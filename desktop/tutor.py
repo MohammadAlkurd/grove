@@ -105,7 +105,7 @@ def memory_read_only(question):
     # mention of an earlier request ("I asked you to save ...") cannot.
     request = (
         r"(?:^|[,—–]|\b(?:and|but|then|please)\b)\s*"
-        r"(?:(?:now|please|also|then|instead|(?:can|could|will|would) you|"
+        r"(?:(?:now|please|also|first|then|instead|(?:can|could|will|would) you|"
         r"i(?:'d like| would like| want| need) (?:you )?to)\s+)*")
     directive = re.compile(request + r"(?!remember (?:if|whether|what|which|when|how)\b)" + action)
     verify_directive = re.compile(request + verification)
