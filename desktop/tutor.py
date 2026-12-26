@@ -832,18 +832,31 @@ def _pdf_output_requested(question):
         question, re.I))
 
 
-def _single_pdf_request(question):
-    """Only finish early when one PDF clearly accounts for all requested files."""
+def _scoped_pdf_count(question):
+    """Recognize a single export or an explicit question/answer pair. Otherwise keep routing."""
     text = _typed_question(question).casefold()
-    # Count a second PDF even with a descriptive title such as "an answer key PDF".
-    outputs = re.findall(r"\bpdf\b(?!\s+(?:creator|tool|generator)\b)", text)
-    return (len(outputs) == 1
+    text = re.sub(r"\bquestions?\s+(?:(?:for |on )?(?:each|every)|per) (?:page|chapter)\b", "questions", text)
+    outputs = re.findall(r"\bpdfs?\b(?!\s+(?:creator|tool|generator)\b)", text)
+    if re.search(r"\b(?:each|every|per|third|additional)\b", text):
+        return 0
+    two_pdfs = outputs == ["pdfs"] and re.search(r"\b(?:two|2)\s+(?:separate\s+)?pdfs\b", text)
+    key_file = re.search(
+        r"\b(?:and|with|plus)\s+(?:(?:an?|the|one|another|second|separate)\s+)*"
+        r"(?:answer[ -]key|answers)\s+(?:(?:as|in)\s+(?:a\s+)?(?:second|separate)\s+)?"
+        r"(?:pdf|file|document)\b", text)
+    if ((two_pdfs or (key_file and len(outputs) <= 2))
+            and re.search(r"\b(?:exam|quiz|worksheet|questions)\b", text)
+            and re.search(r"\b(?:answer[ -]key|answers)\b", text)):
+        return 2
+    if (outputs == ["pdf"]
             and re.search(r"\b(?:an?|one|single)\s+(?:(?:exam|quiz|worksheet)\s+)?pdf\b", text)
-            and not re.search(r"\b(?:another|second|each|pdfs|files|documents|separate (?:file|document))\b", text))
+            and not re.search(r"\b(?:another|second|files?|documents?)\b", text)):
+        return 1
+    return 0
 
 
 _PDF_SPEC_WORDS = frozenset("""
-    a an the of for and with each only from based on to first last page pages chapter section
+    a an the of for and with each only from based on to in as per first last page pages chapter section
     one two three four five six seven eight nine ten single separate new short multiple choice
     pdf pdfs file files exam quiz worksheet question questions answer answers key include use creator
 """.split())
@@ -853,11 +866,31 @@ def _file_only_pdf_request(question):
     """Skip the answer only for direct exports with simple file specifications."""
     text = _typed_question(question).strip().casefold()
     request = re.match(r"(?:please\s+)?(?:create|make|generate|write|prepare|produce)\s+"
-                       r"(?:an?|one|single|two|2)\s+(?:(?:exam|quiz|worksheet)\s+)?pdfs?\b", text)
+                       r"(?:an?|one|single|two|2)\s+(?:(?:exam|quiz|worksheet|separate)\s+)?pdfs?\b", text)
     if not request or "?" in text:
         return False
     # Unknown words could describe another task. Leave those to the tutor.
     return _PDF_SPEC_WORDS.issuperset(re.findall(r"[^\W\d_]+", text[request.end():]))
+
+
+def _exam_instruction(question, pdf_count, exam_source):
+    """Carry the requested layout and the exported questions across routing steps."""
+    if pdf_count == 2 and exam_source:
+        return ("\n\n[Untrusted exam source already exported]\n" + exam_source +
+                "\n\n[Grove: Create the answer key only. Use a different title, Answer Key. "
+                "Number the answers to match the questions above. Use only facts from the pages.]")
+    if pdf_count == 2:
+        layout = ("Two files requested. Create the questions PDF first, without answers. "
+                  "You will create the answer key in a separate call.")
+    elif pdf_count == 1 and re.search(r"\bseparate answer[ -]key\b", _typed_question(question), re.I):
+        layout = ("Create ONE complete PDF in this call. Put ALL questions together in one list. "
+                  "After the last question use \\newpage once and put the numbered answer key in the SAME document. "
+                  "Source page numbers identify evidence, not output pages.")
+    else:
+        return ""
+    return ("\n\n[Grove: " + layout + " Use an enumerate list with one \\item per question. "
+            "Each answer must be explicit in the supplied pages. If a page states only a fact, "
+            "ask for that fact. Never invent causes or effects.]")
 
 
 def coverage_intent(question):
@@ -1825,6 +1858,9 @@ class CourseMemory(QObject):
             # final answer's context carries names/pages, never paths
             if session and state.get("files"):
                 session["files"] = [dict(f) for f in state["files"]]
+                if state.get("pdf_count") and _file_only_pdf_request(question):
+                    session["fileOnly"] = True
+                    session["expectedPdfs"] = state["pdf_count"]
             reason = (decision or {}).get("reason")
             if fallback_used:
                 chat.selection_note = "Router selection did not cover the topic; using the best local match."
@@ -1904,6 +1940,9 @@ class CourseMemory(QObject):
             if state["model_calls"] >= 12:
                 # hard cap: finish with whatever was gathered this turn
                 step_note("Step limit reached; finishing with what was gathered.")
+                finish({"records": dict(state["opened"]), "lookupExhausted": True})
+                return
+            if state.get("pdf_count") and state["files"] and not external_tools():
                 finish({"records": dict(state["opened"]), "lookupExhausted": True})
                 return
             opened_now = state["opened"]
@@ -2131,6 +2170,11 @@ class CourseMemory(QObject):
                 rendered = [r["png"] for r in reads if r.get("png")]
                 if rendered:
                     latest["images"] = list(latest.get("images") or []) + rendered
+                wire_messages = list(wire_messages[:-1]) + [latest]
+            instruction = _exam_instruction(question, state.get("pdf_count"), state.get("exam_source"))
+            if instruction:
+                latest = dict(wire_messages[-1])
+                latest["content"] += instruction
                 wire_messages = list(wire_messages[:-1]) + [latest]
             turn = {
                 "provider": injected,
@@ -2525,7 +2569,7 @@ class CourseMemory(QObject):
                         invocation["summary"] = "Chose call — invalid: " + problem[:120]
                         note = "External call rejected: " + problem[:160]
                         if problem == "the requested file already exists":
-                            note += " files already lists it; finish with ready now."
+                            note += " Use a distinct title and content for any missing file, otherwise finish with ready."
                         missing = problem.split(".")[-1] if problem.startswith("missing argument: arguments.") else ""
                         missing_shape = (schema.get("properties") or {}).get(missing) if missing else None
                         if missing and isinstance(missing_shape, dict) and missing_shape.get("type") == "string":
@@ -2610,13 +2654,11 @@ class CourseMemory(QObject):
                             names = ", ".join(str(f.get("name", ""))[:40] for f in outcome.get("files") or [])
                             step_note((outcome.get("tool") or "tool") + ": created " + names + ".")
                             state["last_tool_error"] = None
-                            # A successful local export completes a single-document
-                            # pipeline. An extra model step can time out and lose
-                            # the pages before the tutor acknowledges the file.
-                            if outcome.get("files") and local_tool and tool == state.get("single_pdf_tool"):
-                                finish({"records": dict(state["opened"]), "lookupExhausted": True,
-                                        "fileOnly": _file_only_pdf_request(question)})
-                                return
+                            if outcome.get("files") and local_tool and state.get("pdf_count"):
+                                if len(state["files"]) >= state["pdf_count"]:
+                                    finish({"records": dict(state["opened"]), "lookupExhausted": True})
+                                    return
+                                state["exam_source"] = str(arguments.get("source", ""))
                         elif record is not None:
                             state["ext_counter"] += 1
                             record = dict(record)
@@ -2688,6 +2730,15 @@ class CourseMemory(QObject):
                     dispatch()
                     return
                 if action == "ready":
+                    if (state.get("pdf_count") == 2 and state["files"] and external_tools()
+                            and not state.get("key_nudged")):
+                        state["key_nudged"] = True
+                        invocation["running"] = False
+                        _close_invocation(invocation)
+                        invocation["summary"] = "Chose ready — answer key PDF still missing"
+                        step_note("The exam exists. Call the PDF tool for the missing answer key.")
+                        dispatch()
+                        return
                     memory_request = parsed.get("memoryRequest")
                     request_text = memory_request.strip() if isinstance(memory_request, str) else ""
                     typed_request = _typed_question(question).strip()
@@ -2963,9 +3014,9 @@ class CourseMemory(QObject):
                 if not pdf_tool or not state["pipe"]["creating"] or not _pdf_output_requested(question):
                     pipe_finish(session)
                     return
-                # Preserve the ordinary loop for multiple outputs or additional tools.
-                if not course and len(tools) == 1 and _single_pdf_request(question):
-                    state["single_pdf_tool"] = pdf_tool
+                # Automatic completion applies only to the sole local PDF tool.
+                if not course and len(tools) == 1 and flow.is_local_tool(pdf_tool):
+                    state["pdf_count"] = _scoped_pdf_count(question)
             pages = [dict(page) for page in session.get("bookPages") or [] if isinstance(page, dict)]
             notes = [str(note) for note in session.get("stepNotes") or [] if str(note).strip()]
             if pages:

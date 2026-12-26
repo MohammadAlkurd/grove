@@ -37,7 +37,8 @@ PACKAGES = present_packages()
 DESCRIPTION = (
     "Create a PDF document with LaTeX on this computer. No internet access. "
     "For text, questions and answers use a plain article with no packages. "
-    "When a separate answer key is requested, put answers only after \\newpage in the key. "
+    "In a single PDF put a separate answer key after \\newpage. "
+    "For two PDFs, use distinct titles and put answers only in the key PDF. "
     "source must be the COMPLETE pdflatex document including \\documentclass, "
     "\\begin{document} and \\end{document}. No external files or images: everything must be inside "
     "the source. title is optional (the document's \\title{...} or 'Document' is used). No shell escape. "
@@ -87,9 +88,10 @@ def main():
         # small models escape LaTeX as if it were still inside JSON: commands
         # arrive doubled and the compile error ("no line here to end") tells
         # the model nothing. Refuse early with feedback it can act on — these
-        # four are never legitimate behind a line-break command.
+        # four usually indicate a lost level of JSON unescaping.
         import re as _re
-        doubled = _re.search(r"\\\\(documentclass|usepackage|begin\{|end\{)", source)
+        # A line break followed by a command has an odd number of backslashes.
+        doubled = _re.search(r"(?<!\\)(?:\\\\)+(documentclass|usepackage|begin\{|end\{)", source)
         if doubled:
             raise ValueError(
                 "Commands in your source start with a double backslash, for example \\\\"

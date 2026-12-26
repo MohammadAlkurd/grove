@@ -1576,7 +1576,7 @@ class PdfPipelineTest(unittest.TestCase):
         self.assertTrue(any("malformed tool arguments" in str(item.get("summary")) for item in activity), activity)
 
 
-    def _run_fileguard(self, question, database, shelf=None):
+    def _run_fileguard(self, question, database, shelf=None, titles=("Hello", "Hello")):
         import threading
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
         written = []
@@ -1597,9 +1597,8 @@ class PdfPipelineTest(unittest.TestCase):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 written.append(body)
                 count = len([entry for entry in written if entry.get("stream")])
-                if count <= 2:
-                    plural = any(phrase in json.dumps(body) for phrase in ("two PDFs", "answer key PDF"))
-                    title = "Goodbye" if count == 2 and plural else "Hello"
+                if 0 < count <= len(titles) and titles[count - 1]:
+                    title = titles[count - 1]
                     payload = native_chunks("latex_create_pdf", json.dumps({"source": "hello" + str(count), "title": title}))
                 else:
                     payload = native_chunks("grove_ready", json.dumps({"reason": "The document exists."}))
@@ -1609,6 +1608,7 @@ class PdfPipelineTest(unittest.TestCase):
                 self.wfile.write(payload.encode())
         server = ThreadingHTTPServer(("127.0.0.1", 0), Mock)
         threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
 
         class FakeFlow:
@@ -1622,8 +1622,9 @@ class PdfPipelineTest(unittest.TestCase):
                 done(self)
             def execute(self, tool, arguments, reason, done, notes_open=False):
                 calls.append(dict(arguments))
-                done({"records": [{"kind": "file", "title": "hello.pdf", "text": "PDF created", "tool": tool, "sources": []}],
-                      "files": [{"name": "hello.pdf", "path": "missing", "pages": 1}], "tool": tool})
+                name = arguments["title"].lower() + ".pdf"
+                done({"records": [{"kind": "file", "title": name, "text": "PDF created", "tool": tool, "sources": []}],
+                      "files": [{"name": name, "path": "missing/" + name, "pages": 1}], "tool": tool})
 
         from desktop.grove import ChatBridge
         from desktop.memory import PinnedMemory
@@ -1642,9 +1643,6 @@ class PdfPipelineTest(unittest.TestCase):
         return calls, activity, outcome, written
 
     def test_native_exam_receives_the_requested_pages_before_creation(self):
-        from PySide6.QtCore import QProcess
-        from desktop.grove import ChatBridge
-        from desktop.memory import PinnedMemory
         question = ("Create a PDF exam based only on pages 1 and 2. "
                     "Include two short questions and a separate answer key. Use the PDF creator.")
         calls, activity, outcome, written = self._run_fileguard(
@@ -1659,20 +1657,29 @@ class PdfPipelineTest(unittest.TestCase):
         self.assertIn("fishing village", evidence)
         self.assertIn("market expanded", evidence)
         self.assertNotIn("railway arrived", evidence)
+        self.assertIn("numbered answer key in the SAME document", evidence)
         self.assertNotIn("grove_page", [t["function"]["name"] for t in first["tools"]])
 
+        self._check_pdf_receipt(question, outcome["session"], "Created hello.pdf (1 page).")
+
+    def _check_pdf_receipt(self, question, session, expected):
+        from PySide6.QtCore import QProcess
+        from desktop.grove import ChatBridge
+        from desktop.memory import PinnedMemory
+        self.assertTrue(session.get("fileOnly"))
         bridge = ChatBridge(memory=PinnedMemory(self.root / "confirm.db"))
         self.addCleanup(bridge.close)
         turn = {"provider": {"api": "ollama", "port": 11435}, "model": "demo",
                 "context": "{}", "messages": [{"role": "user", "content": question}]}
         bridge._course_turn = turn
-        bridge.noteFile(outcome["session"]["files"][0])
+        for info in session["files"]:
+            bridge.noteFile(info)
         replies = []
         completed = []
         bridge.delta.connect(replies.append)
         bridge.finished.connect(lambda usage, parts: completed.append(usage))
-        bridge._course_routed(turn, outcome["session"], "")
-        self.assertEqual(replies, ["Created hello.pdf (1 page)."])
+        bridge._course_routed(turn, session, "")
+        self.assertEqual(replies, [expected])
         self.assertEqual(len(completed), 1)
         self.assertEqual(bridge.worker.state(), QProcess.NotRunning)
         self.assertEqual([r["id"] for r in bridge.turnRecords() if r["id"].startswith("bookpage:")],
@@ -1764,16 +1771,43 @@ class PdfPipelineTest(unittest.TestCase):
     def test_two_scoped_pdfs_can_use_the_same_evidence(self):
         for number, question in enumerate((
                 "Create two PDFs from pages 1-2, one for questions and one for answers.",
-                "Create a PDF exam and an answer key PDF from pages 1-2.")):
+                "Create a PDF exam and an answer key PDF from pages 1-2.",
+                "Create a PDF exam with the answer key in a separate file from pages 1-2.",
+                "Create a PDF exam and a separate answer key PDF from pages 1 and 2.")):
             with self.subTest(question=question):
                 calls, activity, outcome, written = self._run_fileguard(
-                    question, f"exam-pair-{number}.db", shelf=[dict(self.doc, id="fixture", kind="pdf")])
+                    question, f"exam-pair-{number}.db", shelf=[dict(self.doc, id="fixture", kind="pdf")],
+                    titles=("Exam", "Answer key"))
                 self.assertEqual(len(calls), 2, activity)
                 self.assertEqual(len(outcome["session"]["files"]), 2)
                 self.assertEqual([page["page"] for page in outcome["session"]["bookPages"]], [1, 2])
-                for body in written:
-                    if body.get("stream"):
-                        self.assertIn("market expanded", body["messages"][-1]["content"])
+                streamed = [body["messages"][-1]["content"] for body in written if body.get("stream")]
+                self.assertEqual(len(streamed), 2)
+                for content in streamed:
+                    self.assertIn("market expanded", content)
+                self.assertIn("hello1", streamed[1])
+                self.assertIn("answer key only", streamed[1])
+                self._check_pdf_receipt(question, outcome["session"],
+                                        "Created exam.pdf (1 page) and answer key.pdf (1 page).")
+
+    def test_exam_duplicate_and_early_ready_report_only_the_actual_file(self):
+        question = "Create a PDF exam and a separate answer key PDF from pages 1-2."
+        calls, activity, outcome, written = self._run_fileguard(
+            question, "duplicate-pair.db", shelf=[dict(self.doc, id="fixture", kind="pdf")],
+            titles=("Exam", "Exam"))
+        self.assertEqual(len(calls), 1, activity)
+        self.assertIn("answer key only", written[-1]["messages"][-1]["content"])
+        self.assertNotIn("finish with ready now", str(written[-1]))
+        self._check_pdf_receipt(question, outcome["session"],
+                                "Created 1 of 2 requested PDFs. Only exam.pdf (1 page) is available.")
+
+    def test_one_question_for_each_page_is_a_single_export(self):
+        question = "Create a PDF exam from pages 1 and 2 and 3. Include one question for each page and an answer key."
+        calls, activity, outcome, written = self._run_fileguard(
+            question, "each-question.db", shelf=[dict(self.doc, id="fixture", kind="pdf")])
+        self.assertEqual(len(calls), 1, activity)
+        self.assertTrue(outcome["session"].get("fileOnly"))
+        self.assertEqual(len([body for body in written if body.get("stream")]), 1)
 
     def test_file_creating_tool_is_not_reexecuted_in_same_turn(self):
         calls, activity, _, written = self._run_fileguard("Create a PDF", "memory-fileguard.db")
@@ -1784,7 +1818,8 @@ class PdfPipelineTest(unittest.TestCase):
 
     def test_plural_file_request_can_create_two_documents(self):
         calls, activity, _, _ = self._run_fileguard(
-            "Create two PDFs: one saying hello and one saying goodbye", "memory-fileguard-plural.db")
+            "Create two PDFs: one saying hello and one saying goodbye", "memory-fileguard-plural.db",
+            titles=("Hello", "Goodbye"))
         self.assertEqual(len(calls), 2, (calls, activity))
         self.assertFalse(any("file already exists" in str(item.get("summary")) for item in activity), activity)
 

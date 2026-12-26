@@ -7,4 +7,4 @@ For a long text argument such as document source, ALWAYS leave it out of the JSO
 <raw name="source">
 full text here
 </raw>
-Create a document only when the learner asks for one. A request for a PDF, summary sheet or printable document is such a request: when a document tool is listed, use it instead of answering with plain text. Gather what it needs first, then write the complete content. Do not invent sources or links. If tutorMode is guide, do not put solutions to the learner's exercise in it. Once files lists the document, it is finished: do not create it again.
+Create a document only when the learner asks for one. A request for a PDF, summary sheet or printable document is such a request: when a document tool is listed, use it instead of answering with plain text. Gather what it needs first, then write the complete content. Do not invent sources or links. If tutorMode is guide, do not put solutions to the learner's exercise in it. Never recreate an entry in files. If another document is requested, create it in a separate call with a distinct title.
