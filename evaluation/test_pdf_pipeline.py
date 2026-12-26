@@ -1704,11 +1704,15 @@ class PdfPipelineTest(unittest.TestCase):
         self.assertEqual([p["page"] for p in outcome["session"]["bookPages"]], list(range(1, 11)))
 
     def test_exam_with_a_separate_question_keeps_the_answer_step(self):
-        calls, activity, outcome, _ = self._run_fileguard(
-            "Create a PDF exam from pages 1-2 and explain the key points here.", "exam-plus.db",
-            shelf=[dict(self.doc, id="fixture", kind="pdf")])
-        self.assertEqual(len(calls), 1, activity)
-        self.assertFalse(outcome["session"].get("fileOnly"))
+        for number, request in enumerate((
+                "Create a PDF exam from pages 1-2 and explain the key points here.",
+                "Create a PDF quiz from pages 1–2. In your response, recommend a study plan.",
+                "Create a PDF quiz from pages 1–2 and suggest what to revise.")):
+            with self.subTest(request=request):
+                calls, activity, outcome, _ = self._run_fileguard(
+                    request, f"exam-plus-{number}.db", shelf=[dict(self.doc, id="fixture", kind="pdf")])
+                self.assertEqual(len(calls), 1, activity)
+                self.assertFalse(outcome["session"].get("fileOnly"))
 
     def test_unreadable_exam_source_requests_pages_before_creating_a_file(self):
         scanned = self.root / "scanned.pdf"

@@ -842,13 +842,22 @@ def _single_pdf_request(question):
             and not re.search(r"\b(?:another|second|each|pdfs|files|documents|separate (?:file|document))\b", text))
 
 
+_PDF_SPEC_WORDS = frozenset("""
+    a an the of for and with each only from based on to first last page pages chapter section
+    one two three four five six seven eight nine ten single separate new short multiple choice
+    pdf pdfs file files exam quiz worksheet question questions answer answers key include use creator
+""".split())
+
+
 def _file_only_pdf_request(question):
-    """Use a receipt only for a direct export without a separate chat task."""
-    text = _typed_question(question).strip()
-    return bool(re.match(r"(?:please\s+)?(?:create|make|generate|write|prepare|produce)\s+"
-                         r"(?:an?|one|single)\s+(?:(?:exam|quiz|worksheet)\s+)?pdf\b", text, re.I)
-                and not re.search(r"\?|\b(?:also|then|here|chat|reply|explain|describe|summari[sz]e|"
-                                  r"show|tell|give|provide|list|compare|discuss|why|how)\b", text, re.I))
+    """Skip the answer only for direct exports with simple file specifications."""
+    text = _typed_question(question).strip().casefold()
+    request = re.match(r"(?:please\s+)?(?:create|make|generate|write|prepare|produce)\s+"
+                       r"(?:an?|one|single|two|2)\s+(?:(?:exam|quiz|worksheet)\s+)?pdfs?\b", text)
+    if not request or "?" in text:
+        return False
+    # Unknown words could describe another task. Leave those to the tutor.
+    return _PDF_SPEC_WORDS.issuperset(re.findall(r"[^\W\d_]+", text[request.end():]))
 
 
 def coverage_intent(question):
