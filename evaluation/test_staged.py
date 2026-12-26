@@ -218,13 +218,16 @@ class StagedTest(unittest.TestCase):
         self.assertEqual(memory.note("all"), "Use metric units.")
 
         reset = "Reset my preferences and remember that I prefer concise answers in all chats."
-        for copied in (None, "Use metric units. Prefer concise answers in all chats.", reset):
-            with self.subTest(copied=copied):
+        copied_pin = "Use metric units. Prefer concise answers in all chats."
+        for request, copied in ((reset, None), (reset, copied_pin), (reset, reset),
+                                (reset.replace(" and remember", ", then remember"), copied_pin),
+                                (reset.replace(" and remember", " and then remember"), copied_pin)):
+            with self.subTest(request=request, copied=copied):
                 steps = [plan]
                 if copied:
                     steps.append(propose(copied))
                 steps.append(propose("Use concise answers."))
-                organizer, memory, written = self.drive(steps, [reset], memory_setup=seed)
+                organizer, memory, written = self.drive(steps, [request], memory_setup=seed)
                 self.assertEqual(len(written), len(steps))
                 self.assertEqual(memory.note("all"), "Use metric units.")
                 self.assertEqual(organizer.state["proposal"][0]["before"], "Use metric units.")
@@ -315,6 +318,12 @@ class StagedTest(unittest.TestCase):
         self.assertEqual(memory.note("all"), "Use concise answers.")
         self.assertEqual(memory.note("guide"), "Give only hints.")
         self.assertEqual(memory.note("teach"), "")
+
+        organizer, memory, _ = self.drive([plan, shared, guide],
+            [question + " Never give direct answers in Guide mode."])
+        self.assertEqual(len(organizer.state["proposal"]), 2)
+        organizer.approve()
+        self.assertEqual(memory.note("guide"), "Give only hints.")
 
     def test_future_task_feedback_reaches_the_next_proposal(self):
         combined = json.loads(PROP1)

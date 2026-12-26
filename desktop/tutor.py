@@ -207,6 +207,9 @@ _PREFERENCE_RESET = (r"reset\s+(?:(?:my|the|all|saved|existing|user|response|nor
                      r"(preferences?|pins?)\b")
 _PREFERENCE_LEAD = r"(?:(?:can|could|will|would) you\s+)?(?:please\s+)?"
 _PREFERENCE_SCOPE = r"\b(all|normal|teach(?:ing)?|guided?)[ -](?:chats?|modes?)\b"
+_PREFERENCE_COMMAND = (r"(?:reset|remember|save|store|record|change|update|correct|replace|edit|"
+                       r"remove|delete|forget|clear|add)\b")
+_PREFERENCE_REFUSAL = r"\b(?:do not|don['’]?t|never|stop)\s+" + _PREFERENCE_COMMAND
 
 
 def _without_preference_help(text):
@@ -224,16 +227,15 @@ def _without_preference_help(text):
 
 
 def _separate_preference_directives(text):
-    # A fresh command ends an earlier refusal. Keep coordinated verbs
-    # ("don't change or reset") and descriptions ("short but clear") together.
-    return re.sub(rf"\b(?:but|then|however)\s+(?={_PREFERENCE_LEAD}"
-                  r"(?:reset|remember|save|store|record|change|update|correct|replace|edit|remove|delete|forget)\b)",
-                  ". ", text, flags=re.I)
+    # Only a refusal needs a boundary before a fresh command. Elsewhere
+    # "then" can join a reset to its replacement or steps of a single rule.
+    return re.sub(rf"({_PREFERENCE_REFUSAL}[^.!?;,\n]*?),?\s+\b(?:but|then|however)\s+"
+                  rf"(?={_PREFERENCE_LEAD}{_PREFERENCE_COMMAND})", r"\1. ", text, flags=re.I)
 
 
 def preference_directives(text):
     text = _separate_preference_directives(_without_preference_help(text))
-    return re.sub(r"\b(?:do not|don['’]?t|never)\b[^.!?;,\n]*", "", text, flags=re.I)
+    return re.sub(_PREFERENCE_REFUSAL + r"[^.!?;,\n]*", "", text, flags=re.I)
 
 
 def preference_scopes(text):
@@ -246,7 +248,7 @@ def preference_scopes(text):
 def preference_reset_requested(text, *, full=False):
     text = preference_directives(text)
     reset = re.search(
-        r"(?:^|[.!?;:,\n]|\b(?:then|and|please)\b)\s*" + _PREFERENCE_LEAD + _PREFERENCE_RESET,
+        r"(?:^|[.!?;:,\n]|\b(?:then|and|but|however|please)\b)\s*" + _PREFERENCE_LEAD + _PREFERENCE_RESET,
         text, re.I)
     if not full or not reset:
         return bool(reset)
