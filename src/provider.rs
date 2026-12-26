@@ -213,16 +213,9 @@ fn cloud_efforts(cloud: Cloud, id: &str) -> Vec<Value> {
         };
     }
     if cloud == Cloud::Cloudflare && id == CF_MODELS[0] {
-        // Workers AI Gemma 4 enables reasoning by default. Booleans map to
-        // chat_template_kwargs.enable_thinking; named values map to
-        // reasoning_effort.
-        return vec![
-            json!(false),
-            json!(true),
-            json!("low"),
-            json!("medium"),
-            json!("high"),
-        ];
+        // Workers AI's Gemma schema exposes chat_template_kwargs.enable_thinking
+        // as a binary control; it does not document a graded effort ladder.
+        return vec![json!(false), json!(true)];
     }
     if cloud == Cloud::Openrouter && id.to_ascii_lowercase().starts_with("google/gemma-4-") {
         // OpenRouter catalogues Gemma 4 with configurable reasoning and accepts
@@ -705,6 +698,10 @@ pub(crate) mod tests {
         assert_eq!(
             cloud_efforts(Cloud::Openrouter, "google/gemma-4-31b-it:free"),
             vec![json!("none"), json!("low"), json!("medium"), json!("high")]
+        );
+        assert_eq!(
+            cloud_efforts(Cloud::Cloudflare, CF_MODELS[0]),
+            vec![json!(false), json!(true)]
         );
         assert!(cloud_efforts(Cloud::Gemini, "gemini-unknown").is_empty());
     }

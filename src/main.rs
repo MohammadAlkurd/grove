@@ -522,7 +522,8 @@ fn request(turn: &Turn) -> Value {
                             "clear_thinking": true
                         });
                     } else {
-                        body["reasoning_effort"] = turn.think.clone();
+                        // Legacy/string effort selections mean thinking on for Gemma;
+                        // Cloudflare's schema does not expose a graded ladder.
                         body["chat_template_kwargs"] = json!({
                             "enable_thinking": true,
                             "clear_thinking": true
@@ -1477,7 +1478,7 @@ mod main_tests {
 
         turn.think = json!("low");
         let body = request(&turn);
-        assert_eq!(body["reasoning_effort"], "low");
+        assert!(body.get("reasoning_effort").is_none());
         assert_eq!(body["chat_template_kwargs"]["enable_thinking"], true);
 
         turn.provider.cloud = Some(Cloud::Openrouter);
