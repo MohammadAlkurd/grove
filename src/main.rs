@@ -217,20 +217,27 @@ fn native_plan_schema() -> Value {
     })
 }
 
-fn native_propose_schema() -> Value {
-    let create_schema = json!({
+fn memory_create_schema(
+    max_temporary: usize,
+    id_description: &str,
+    text_description: &str,
+) -> Value {
+    json!({
         "type":"object","additionalProperties":false,
         "properties":{
             "op":{"const":"create"},
-            "id":{"type":"string","pattern":"^new[1-8]$","description":"Fresh temporary id new1 through new8, not used by staged work."},
+            "id":{"type":"string","pattern":format!("^new[1-{max_temporary}]$"),"description":id_description},
             "parent":{"type":"string","description":"Opened parent/folder id, or an earlier temporary create id."},
             "kind":{"type":"string","enum":["folder","note","skill"]},
             "title":{"type":"string","maxLength":80,"description":"Short node label; never the fact itself."},
-            "text":{"type":"string","maxLength":3000,"description":"Complete note or skill content. Folders use an empty string."}
+            "text":{"type":"string","maxLength":3000,"description":text_description}
         },
         "required":["op","id","parent","kind","title","text"]
-    });
-    let edit_schema = json!({
+    })
+}
+
+fn memory_edit_schema() -> Value {
+    json!({
         "type":"object","additionalProperties":false,
         "properties":{
             "op":{"const":"edit"},
@@ -238,7 +245,28 @@ fn native_propose_schema() -> Value {
             "text":{"type":"string","maxLength":3000,"description":"Full replacement content."}
         },
         "required":["op","id","text"]
-    });
+    })
+}
+
+fn memory_edge_schema(op: &str) -> Value {
+    json!({
+        "type":"object","additionalProperties":false,
+        "properties":{
+            "op":{"const":op},
+            "parent":{"type":"string","description":"Opened parent record id, or an earlier temporary create id."},
+            "target":{"type":"string","description":"Opened target record id, or an earlier temporary create id."}
+        },
+        "required":["op","parent","target"]
+    })
+}
+
+fn native_propose_schema() -> Value {
+    let create_schema = memory_create_schema(
+        8,
+        "Fresh temporary id new1 through new8, not used by staged work.",
+        "Complete note or skill content. Folders use an empty string.",
+    );
+    let edit_schema = memory_edit_schema();
     let pin_schema = json!({
         "type":"object","additionalProperties":false,
         "properties":{
@@ -248,17 +276,7 @@ fn native_propose_schema() -> Value {
         },
         "required":["op","scope","text"]
     });
-    let edge_schema = |op: &str| {
-        json!({
-            "type":"object","additionalProperties":false,
-            "properties":{
-                "op":{"const":op},
-                "parent":{"type":"string","description":"Opened parent record id, or an earlier temporary create id."},
-                "target":{"type":"string","description":"Opened target record id, or an earlier temporary create id."}
-            },
-            "required":["op","parent","target"]
-        })
-    };
+    let edge_schema = memory_edge_schema;
     json!({
         "type":"object","additionalProperties":false,
         "properties":{
@@ -372,38 +390,13 @@ fn native_tool_definitions(turn: &Turn) -> Vec<NativeTool> {
         .and_then(|value| value.as_bool())
         .unwrap_or(false)
     {
-        let create_schema = json!({
-            "type":"object","additionalProperties":false,
-            "properties":{
-                "op":{"const":"create"},
-                "id":{"type":"string","pattern":"^new[1-3]$","description":"Temporary id: new1, new2 or new3."},
-                "parent":{"type":"string","description":"Opened parent/folder id, or an earlier temporary create id."},
-                "kind":{"type":"string","enum":["folder","note","skill"]},
-                "title":{"type":"string","maxLength":80,"description":"Short node label; never the fact itself."},
-                "text":{"type":"string","maxLength":3000,"description":"Complete note or skill content; the exact fact belongs here. Folders use an empty string."}
-            },
-            "required":["op","id","parent","kind","title","text"]
-        });
-        let edit_schema = json!({
-            "type":"object","additionalProperties":false,
-            "properties":{
-                "op":{"const":"edit"},
-                "id":{"type":"string","description":"Opened record id, or an earlier temporary create id."},
-                "text":{"type":"string","maxLength":3000,"description":"Full replacement content."}
-            },
-            "required":["op","id","text"]
-        });
-        let edge_schema = |op: &str| {
-            json!({
-                "type":"object","additionalProperties":false,
-                "properties":{
-                    "op":{"const":op},
-                    "parent":{"type":"string","description":"Opened parent record id, or an earlier temporary create id."},
-                    "target":{"type":"string","description":"Opened target record id, or an earlier temporary create id."}
-                },
-                "required":["op","parent","target"]
-            })
-        };
+        let create_schema = memory_create_schema(
+            3,
+            "Temporary id: new1, new2 or new3.",
+            "Complete note or skill content; the exact fact belongs here. Folders use an empty string.",
+        );
+        let edit_schema = memory_edit_schema();
+        let edge_schema = memory_edge_schema;
         out.push(NativeTool {
             wire_name: "grove_memory".into(),
             original_name: "grove_memory".into(),
