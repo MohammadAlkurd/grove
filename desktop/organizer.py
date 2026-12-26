@@ -612,7 +612,8 @@ class Organizer(QObject):
         always = lambda context=None: True
         current_ready = lambda context=None: bool(self._current)
         return ToolRegistry([
-            Tool(name="open", description="Read 1-4 fresh visible memory records.",
+            Tool(name="open", description=("Read 1-4 fresh visible memory records. Skip reads when visible titles are enough; "
+                                           "open pinned preferences only for preference requests and skills only for reusable procedures."),
                  input_schema=schema_open, roles=frozenset({"organizer.plan", "organizer.execute"}),
                  effect="read", approval=False, retryable=False, result_type="json",
                  available=open_available, execute=do_open),
