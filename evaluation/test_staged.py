@@ -275,6 +275,24 @@ class StagedTest(unittest.TestCase):
                 self.assertEqual(memory.note("normal"), "Use concise answers.")
                 self.assertEqual(memory.note("teach"), "Start with an example.")
 
+    def test_all_preferences_in_guide_only_targets_guide(self):
+        def seed(memory):
+            self.assertEqual(memory.save("all", "", "Use metric units."), "")
+            self.assertEqual(memory.save("guide", "", "Show full solutions."), "")
+
+        plan = json.dumps({"action": "plan", "tasks": [
+            {"id": "T1", "title": "Replace pin:guide", "depends": []}]})
+        proposal = json.dumps({"action": "propose", "message": "Replace Guide", "changes": [
+            {"op": "pin", "scope": "guide", "text": "Use short answers."}]})
+        request = "Reset all preferences in Guide mode and remember that I prefer short answers."
+        organizer, memory, written = self.drive([plan, proposal], [request], memory_setup=seed)
+        self.assertEqual([n["id"] for n in self.context_of(written[0])["opened"]], ["root", "pinned", "pin:guide"])
+        self.assertNotIn("pin:all", written[0]["messages"][-1]["content"])
+        self.assertEqual(memory.note("guide"), "Show full solutions.")
+        organizer.approve()
+        self.assertEqual(memory.note("guide"), "Use short answers.")
+        self.assertEqual(memory.note("all"), "Use metric units.")
+
     def test_scoped_reset_preserves_an_addition_to_a_different_pin(self):
         def seed(memory):
             self.assertEqual(memory.save("all", "", "Use metric units."), "")

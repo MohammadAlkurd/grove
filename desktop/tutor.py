@@ -203,12 +203,16 @@ def memory_read_only(question):
         r"|\b(?:use|apply|follow|read)\b[^.!?]{0,60}\b(?:skills?|procedures?)\b", text))
 
 
-_PREFERENCE_MODE = r"(?:all|normal|teach(?:ing)?|guided?)"
+_NAMED_MODE = r"(?:normal|teach(?:ing)?|guided?)"
+_PREFERENCE_MODE = rf"(?:all|{_NAMED_MODE})"
 _PREFERENCE_RESET = (rf"reset\s+(?:(?:my|the|saved|existing|user|response|{_PREFERENCE_MODE}"
                      r"(?:[ -](?:modes?|chats?))?)\s+)*(preferences?|pins?)\b"
                      rf"(?:\s+(?:for|in)\s+(?:the\s+)?{_PREFERENCE_MODE}[ -](?:modes?|chats?)\b)?")
 _PREFERENCE_LEAD = r"(?:(?:can|could|will|would) you\s+)?(?:please\s+)?"
-_PREFERENCE_SCOPE = rf"\b({_PREFERENCE_MODE})[ -](?:chats?|modes?|preferences?|pins?)\b"
+# "All preferences in Guide mode" quantifies the preferences within Guide.
+# Only "all chats" or "all modes" explicitly identifies the shared pin.
+_PREFERENCE_SCOPE = (rf"\b(?:({_PREFERENCE_MODE})[ -](?:chats?|modes?)"
+                     rf"|({_NAMED_MODE})[ -](?:preferences?|pins?))\b")
 _PREFERENCE_DECLARATION = re.compile(
     r"\b(?:my|the|your|the learner's|the user's)\s+(?:saved\s+)?(?:response\s+)?"
     r"preferences?\s+(?:for|is|to)\b", re.I)
@@ -245,7 +249,8 @@ def preference_directives(text):
 
 def preference_scopes(text):
     """Return distinct pin scopes in request order, excluding help and refusals."""
-    names = re.findall(_PREFERENCE_SCOPE, preference_directives(text).casefold())
+    matches = re.findall(_PREFERENCE_SCOPE, preference_directives(text).casefold())
+    names = (mode or pin for mode, pin in matches)
     aliases = {"teaching": "teach", "guided": "guide"}
     return tuple(dict.fromkeys(aliases.get(name, name) for name in names))
 
