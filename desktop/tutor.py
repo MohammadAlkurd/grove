@@ -4172,7 +4172,7 @@ class CourseMemory(QObject):
                         # exercise or a reference to a saved record. Only stop
                         # for a concrete missing input with no independent work.
                         if ((named_missing or _page_ranges(original) or coverage_intent(original))
-                                and not (notes_requested or web_requested or intent.writable)):
+                                and not (notes_requested or web_requested or intent.services or intent.writable)):
                             finish({"lookupNotice": MISSING_PDF})
                             return
                         # A request may need more than one source. Missing
