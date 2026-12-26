@@ -632,7 +632,9 @@ class PinnedMemory:
                     raise MemoryError("The proposal contains an invalid link change.")
                 if not is_open(parent):
                     shown = str(parent)[:60]
-                    raise MemoryError("The link parent %r was not opened first. Use the exact opened parent id, not its title. Creation already includes its parent link." % shown)
+                    pending_ids = [c["id"] for c in pending_creates]
+                    creation_note = " Creation already includes its parent link." if target in pending_ids or parent in pending_ids else ""
+                    raise MemoryError("The link parent %r was not opened first. Use the exact opened parent id, not its title." % shown + creation_note)
                 if not is_open(target):
                     shown = str(target)[:60]
                     raise MemoryError("The link target %r was not opened first. Use the exact opened target id, not its title." % shown)
