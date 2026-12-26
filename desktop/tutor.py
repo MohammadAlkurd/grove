@@ -135,10 +135,16 @@ def memory_read_only(question):
                          r"|\b(?:what|which|how) (?:i|we) (?:need to|have to|must|should)\b", prerequisite):
                 return True
             if re.search(verification, clause):
+                verify = verify_directive.search(prerequisite, start)
+                if not verify:
+                    return True
+                # "Next time, verify" is a rule. In "verify next time's
+                # meeting", the time belongs to the fact being checked.
                 standing_rule = re.search(r"\b(?:in (?:the )?future|from now on|going forward|next time|always|"
-                                          r"every time|each time|whenever)\b", clause)
-                if not standing_rule and not re.search(r"\bfuture\b", clause[before_write.end():]):
-                    return not verify_directive.search(prerequisite, start)
+                                          r"every time|each time|whenever)\s*$", clause[:verify.start()])
+                future_saves = re.match(r"\s+(?:(?:all|any)\s+)?future\b", clause[before_write.end():])
+                if not standing_rule and not future_saves:
+                    return False
         if start:
             return True
     if re.search(r"\b(?:add|edit|change|move|correct|capture|pin|unpin|link|unlink)\b"
