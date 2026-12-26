@@ -1547,13 +1547,15 @@ class CourseMemory(QObject):
             return empty
         graph = self._memory.graph_map(skill_hints=True)
         nodes = {n["id"]: n for n in graph["nodes"]}
+        if "root" not in nodes:
+            return empty
 
         def pinnedish(node_id):
             return node_id == "pinned" or node_id.startswith("pin:")
 
         children = {}
         for edge in graph["edges"]:
-            if pinnedish(edge["parent"]) or pinnedish(edge["child"]):
+            if edge["child"] not in nodes or pinnedish(edge["parent"]) or pinnedish(edge["child"]):
                 continue
             children.setdefault(edge["parent"], []).append(edge["child"])
         depth = {"root": 0}

@@ -341,6 +341,21 @@ class TutorRouteTest(unittest.TestCase):
     def enable_course(self, bridge, index, provider, model):
         bridge.setCourseEnabled(index, True, provider, model)
 
+    def test_unavailable_memory_does_not_block_tutoring(self):
+        written = []
+        server = make_server([json.dumps({"action": "ready"})], written)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        with tempfile.TemporaryDirectory() as directory:
+            bridge, memory = self.make_env(directory)
+            self.addCleanup(bridge.close)
+            memory.error = "Memory storage is unavailable."
+            provider = self.provider(server)
+            self.enable_course(bridge, 0, provider, "demo")
+            turn = self.send_turn(bridge, 0, provider, "demo", "Explain gravity.")
+            self.assertNotIn("read_skill", str(written))
+            self.assertFalse(json.loads(turn["context"]).get("session", {}).get("records"))
+
     def test_skill_catalog_exposes_only_headers_then_reads_exact_selection(self):
         written = []
         server = make_server([
