@@ -3336,7 +3336,7 @@ class RuleCapture(QObject):
         }
 
     def retry(self, provider, model):
-        if self._status() != "failed" or not self.organizer.can_resume():
+        if self._status() != "failed":
             return "This memory request cannot be continued."
         if self.organizer.resume(dict(provider), model, think=self._think):
             self.status = "planning"

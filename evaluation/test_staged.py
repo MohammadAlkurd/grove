@@ -118,6 +118,42 @@ class StagedTest(unittest.TestCase):
         assistant_text = "\n".join(m["text"] for m in organizer.state["messages"] if m["role"] == "assistant")
         self.assertNotIn("Note added to memory.", assistant_text)
 
+    def test_model_mismatch_does_not_reopen_discarded_request(self):
+        organizer, memory, written = self.drive([PLAN2, PROP1, PROP2])
+        self.assertTrue(organizer.state["proposal"])
+        organizer.discard()
+        provider = self.provider(self._server)
+        organizer.send(provider, "other", "new request")
+        self.assertIn("different model", organizer.state["error"])
+        self.assertFalse(organizer.state["retryable"])
+        self.assertFalse(organizer.resume(provider, "demo"))
+        self.assertEqual(len(written), 3)
+        self.assertEqual(memory.history(), [])
+
+    def test_stale_retry_refreshes_error_without_contacting_provider(self):
+        organizer, memory, written = self.drive([""])
+        self.assertTrue(organizer.state["retryable"])
+        self.assertEqual(memory.save("all", "", "New preference"), "")
+        updates = []
+        organizer.changed.connect(lambda: updates.append(organizer.state))
+        self.assertFalse(organizer.resume(self.provider(self._server), "demo"))
+        self.assertTrue(updates)
+        self.assertIn("Memory changed", updates[-1]["error"])
+        self.assertFalse(updates[-1]["retryable"])
+        self.assertEqual(len(written), 1)
+
+    def test_retry_honors_explicit_default_thinking(self):
+        organizer, _, written = self.drive(["", PLAN2, PROP1, PROP2], requests=())
+        provider = self.provider(self._server)
+        organizer.send(provider, "demo", "Add the note", think=False)
+        self.wait_idle(organizer)
+        self.assertIs(written[0]["reasoning_effort"], False)
+        self.assertTrue(organizer.resume(provider, "demo", None))
+        self.wait_idle(organizer)
+        self.assertTrue(organizer.state["proposal"])
+        for body in written[1:]:
+            self.assertNotIn("reasoning_effort", body)
+
     def test_plan_tool_unavailable_during_execution(self):
         # execution-phase plan changes must go through the explicit replan
         # action: the plan tool itself is not even registered for that role

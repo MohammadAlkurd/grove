@@ -55,6 +55,7 @@ class Organizer(QObject):
         self._staged_review = []
         self._current = []
         self._original = ""
+        self._retry_pending = False
         self._corrections = []
         self._handoff = None
         self._last_result = None
@@ -164,6 +165,7 @@ class Organizer(QObject):
         request = str(request).strip()
         if self._busy or not request:
             return
+        self._retry_pending = False
         key, injected = self._key_for(provider, model)
         if injected.get("cloud") and not injected.get("token"):
             self._error = "Connect the cloud provider before using the memory chat."
@@ -186,10 +188,7 @@ class Organizer(QObject):
                 self._error = ("Memory changed while the plan was paused. Nothing was saved; "
                                "start the request again.")
                 self._paused = False
-                self._tasks = []
-                self._staged_ops = []
-                self._staged_review = []
-                self._current = []
+                self._clear_staged()
                 self._emit()
                 return
             # corrections take precedence: force a replanning round while
@@ -409,10 +408,8 @@ class Organizer(QObject):
             process.kill()
         if self._busy:
             self._busy = False
-            self._close_invocation("Failed", "Timed out")
-            self._phase = ""
-            self._error = ("The memory chat timed out waiting for the model. "
-                           "Nothing was saved; try again or use a smaller request.")
+            self._fail("The memory chat timed out waiting for the model. "
+                       "Nothing was saved; try again or use a smaller request.")
             self._emit()
             self._progress()
 
@@ -490,14 +487,14 @@ class Organizer(QObject):
 
     def _fail(self, message):
         self._close_invocation("Failed", message)
+        self._retry_pending = self._staged_mode and bool(self._original)
         self._error = message
         self._phase = ""
 
     def can_resume(self):
         """True when failed staged work can be manually continued without
         reinterpreting memory: same head, no completed proposal and no pause."""
-        return bool(self._staged_mode and self._original and self._error
-                    and not self._busy and not self._paused and self._pending_ops is None
+        return bool(self._retry_pending and not self._busy and not self._paused and self._pending_ops is None
                     and self._memory is not None and self._memory.head() == self._send_head)
 
     @Slot("QVariantMap", str, "QVariant", result=bool)
@@ -507,6 +504,10 @@ class Organizer(QObject):
         staged operations and opened records already owned by Python."""
         provider = dict(provider)
         if not self.can_resume():
+            if self._retry_pending and self._memory and self._memory.head() != self._send_head:
+                self._clear_staged()
+                self._error = "Memory changed since the failed request. Start the request again."
+                self._emit()
             return False
         key, injected = self._key_for(provider, model)
         if key != self._session_key:
@@ -517,10 +518,11 @@ class Organizer(QObject):
             self._error = "Connect the cloud provider before continuing the memory chat."
             self._emit()
             return False
+        self._retry_pending = False
         self._error = ""
         self._live_thinking = ""
         self._phase = ""
-        self._send_think = think if isinstance(think, (bool, str)) else self._send_think
+        self._send_think = think if isinstance(think, (bool, str)) else None
         self._progress()
         self._emit()
         self._dispatch(provider, model)
@@ -1016,14 +1018,8 @@ class Organizer(QObject):
         self._send_think = None
         self._send_native_tools = False
         self._native_fallback = False
-        self._tasks = []
-        self._staged_ops = []
-        self._staged_review = []
-        self._current = []
-        self._original = ""
+        self._clear_staged()
         self._corrections = []
-        self._handoff = None
-        self._last_result = None
         self._replan_used = False
         self._task_retried = False
         self._call_count = 0
@@ -1031,7 +1027,6 @@ class Organizer(QObject):
         self._reads_exhausted = False
         self._correction_active = False
         self._paused = False
-        self._agent_phase = "plan"
         self._emit()
         self._progress()
 
@@ -1051,6 +1046,8 @@ class Organizer(QObject):
         return {"applied": True}
 
     def _clear_staged(self):
+        self._original = ""
+        self._retry_pending = False
         self._tasks = []
         self._staged_ops = []
         self._staged_review = []
