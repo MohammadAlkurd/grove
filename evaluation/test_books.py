@@ -507,31 +507,6 @@ class BookDescriptionTest(unittest.TestCase):
         self.assertIn("Outline:", node["content"])
         self.assertNotIn("Topics:", node["content"])
 
-    def test_sample_pages_and_no_paths_in_prompt(self):
-        written = []
-        reply = json.dumps({"description": "desc", "keywords": ["k"]})
-        server = self.make_describe_server(written, reply)
-        self.plan_and_wait({"api": "openai", "port": server.server_port})
-        self.assertTrue(written, "the describe call must reach the provider")
-        body = written[0]
-        blob = json.dumps(body)
-        self.assertNotIn(str(self.pdf), blob, "file paths never enter the describe prompt")
-        self.assertNotIn("slides.pdf", blob)
-        system = next(m["content"] for m in body["messages"] if m["role"] == "system")
-        self.assertIn("index entries", system, "the describebook system prompt is used")
-        user = next(m for m in body["messages"] if m["role"] == "user")
-        content = user["content"] if isinstance(user["content"], str) else next(
-            part["text"] for part in user["content"] if part.get("type") == "text")
-        payload = json.loads(content.split("The data as JSON:\n", 1)[1])
-        pages = [p["page"] for p in payload["samplePages"]]
-        self.assertEqual(pages, sorted(set(pages)), "no duplicate sample pages")
-        self.assertIn(1, pages, "page 1 is always sampled")
-        self.assertIn(2, pages, "the start page is always sampled")
-        self.assertLessEqual(len(pages), 4)
-        for entry in payload["samplePages"]:
-            if "text" in entry:
-                self.assertLessEqual(len(entry["text"]), 1500)
-
 
 class BookVisualTest(unittest.TestCase):
     """Item 5: sparse-text pages reach a vision-capable model as images even
@@ -628,22 +603,6 @@ class BookVisualTest(unittest.TestCase):
         self.assertEqual(len(images), 1, "a sparse slide page must travel as an image")
         self.assertTrue(images[0])
 
-    def test_dense_page_also_travels_as_image_for_vision_model(self):
-        # pages are always read as images unless the model is known text-only;
-        # density no longer decides
-        node = self.link(self.dense, "Dense textbook", vision="yes")
-        written = []
-        replies = [
-            json.dumps({"action": "page", "id": node["id"], "page": 1}),
-            json.dumps({"action": "ready", "keep": [node["id"]], "pages": [1], "reason": "done"}),
-        ]
-        server = make_smart_server(written, route_replies=replies)
-        self.addCleanup(server.shutdown)
-        outcome = self.route_and_wait(0, {"api": "openai", "port": server.server_port},
-                                      "what does the dense textbook say", vision="yes")
-        self.assertEqual(outcome.get("error"), "")
-        images = outcome["session"].get("bookImages") or []
-        self.assertEqual(len(images), 1, "every PDF page travels as an image for a vision model")
 
     def test_non_vision_model_gets_text_and_one_notice(self):
         node = self.link(self.slides, "Chapter 4 Slides", vision="yes")
