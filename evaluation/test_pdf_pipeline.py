@@ -72,6 +72,8 @@ class PdfPipelineTest(unittest.TestCase):
         self.assertEqual(scope_from_question("Create an exam PDF from pages 1 and 2 and 3"), (1, 3))
         self.assertEqual(scope_from_question("Summarise pages 1, 2, and 3"), (1, 3))
         self.assertEqual(scope_from_question("Use pages 1 and 2 and 3 questions"), (1, 2))
+        self.assertEqual(scope_from_question("Use pages 1–2, 10 multiple-choice questions."), (1, 2))
+        self.assertEqual(scope_from_question("Use pages 4–7, 2–5 and 7"), (2, 7))
         self.assertIsNone(scope_from_question("Create a PDF from pages 2 and 7"))
         self.assertFalse(coverage_intent("Create a PDF saying hello."))
         self.assertIsNone(scope_from_question("write a report from 5 to 7 pages long"))
@@ -1673,7 +1675,8 @@ class PdfPipelineTest(unittest.TestCase):
                          ["bookpage:1", "bookpage:2"])
 
     def test_export_uses_the_whole_page_list_without_filling_gaps(self):
-        for label, pages in (("1 and 2 and 3", [1, 2, 3]), ("1, 2 and 5", [1, 2, 5]),
+        for label, pages in (("1–2, 10 multiple-choice questions", [1, 2]),
+                             ("1 and 2 and 3", [1, 2, 3]), ("1, 2 and 5", [1, 2, 5]),
                              ("1-2 and page 5", [1, 2, 5])):
             with self.subTest(label=label):
                 calls, activity, outcome, written = self._run_fileguard(
@@ -1682,8 +1685,19 @@ class PdfPipelineTest(unittest.TestCase):
                 self.assertEqual(len(calls), 1, activity)
                 self.assertEqual([p["page"] for p in outcome["session"]["bookPages"]], pages)
                 evidence = next(body for body in written if body.get("stream"))["messages"][-1]["content"]
-                self.assertIn("railway arrived" if 3 in pages else "17 November 1919", evidence)
+                self.assertEqual("railway arrived" in evidence, 3 in pages)
+                self.assertEqual("17 November 1919" in evidence, 5 in pages)
                 self.assertNotIn("engineers built", evidence)
+
+    def test_overlapping_ranges_keep_ten_distinct_source_pages(self):
+        doc = self.root / "ten.pdf"
+        write_pdf(doc, [f"Page {n}. The market expanded near the docks after decades of fishing and trade."
+                        for n in range(1, 11)])
+        calls, activity, outcome, _ = self._run_fileguard(
+            "Summarise pages 1–5 and 5–10.", "overlap.db",
+            shelf=[dict(self.doc, path=str(doc), count=10, id="ten", kind="pdf")])
+        self.assertEqual(calls, [], activity)
+        self.assertEqual([p["page"] for p in outcome["session"]["bookPages"]], list(range(1, 11)))
 
     def test_exam_with_a_separate_question_keeps_the_answer_step(self):
         calls, activity, outcome, _ = self._run_fileguard(

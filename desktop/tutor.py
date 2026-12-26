@@ -781,22 +781,31 @@ def _page_ranges(question):
     match = re.search(r"\bpages?\s+(?=\d)", qlow)
     if match:
         item = re.compile(r"(\d+)(?:\s*(?:-|–|to)\s*(?:page\s+)?(\d+))?\b")
-        separator = re.compile(r"\s*(?:,\s*(?:and\s+)?|and\s+|&\s*)(?:pages?\s+)?"
-                               r"(?!\d+\s+(?:questions?|answers?|copies|exercises?|examples?|pdfs?)\b)")
+        separator = re.compile(r"\s*(?:,\s*(?:and\s+)?|and\s+|&\s*)(pages?\s+)?")
+        # A bare number followed by a quantity noun can start the output
+        # specification, e.g. "pages 1–2, 10 multiple-choice questions".
+        quantity = re.compile(r"\d+\s+(?:(?!(?:and|of|with|for|to)\b)[a-z-]+\s+){0,4}"
+                              r"(?:questions?|answers?|copies|exercises?|examples?|pdfs?|items?|marks?|points?)\b")
         ranges = []
         pos = match.end()
         while part := item.match(qlow, pos):
             start = int(part.group(1))
             end = int(part.group(2) or part.group(1))
-            if ranges and ranges[-1][0] <= ranges[-1][1] == start - 1 and end >= start:
-                ranges[-1] = (ranges[-1][0], end)
-            else:
-                ranges.append((start, end))
+            if end < start:
+                return [(start, end)]  # keep the invalid range for the bounds check
+            ranges.append((start, end))
             join = separator.match(qlow, part.end())
-            if not join:
+            if not join or (not join.group(1) and quantity.match(qlow, join.end())):
                 break
             pos = join.end()
-        return ranges
+        merged = []
+        for start, end in sorted(ranges):
+            if merged and start <= merged[-1][1] + 1:
+                first, last = merged[-1]
+                merged[-1] = (first, max(last, end))
+            else:
+                merged.append((start, end))
+        return merged
     match = re.search(r"from\s+(\d+)\s*(?:-|–|to)\s*(\d+)\s+pages?\b(?!\s+(?:long|length)\b)", qlow)
     return [(int(match.group(1)), int(match.group(2)))] if match else []
 
