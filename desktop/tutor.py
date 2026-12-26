@@ -2456,9 +2456,9 @@ class CourseMemory(QObject):
                         pipe_continue_or_finish(state.pop("skill_only"))
                     return
 
-                if parse_error == "bad_escape":
-                    # the model broke backslashes inside a JSON string — never
-                    # guess at the intended text: ask for the raw-block form
+                if parse_error == "bad_escape" and step_tools:
+                    # Only tool arguments support raw blocks. A malformed
+                    # lesson explanation gets the ordinary bounded retry.
                     invocation["running"] = False
                     _close_invocation(invocation)
                     invocation["summary"] = "Step reply had invalid JSON escapes"
@@ -2499,6 +2499,8 @@ class CourseMemory(QObject):
                     invocation["summary"] = "Step reply was not a valid action"
                     if state.get("native_tools"):
                         step_note("Your reply did not invoke exactly one available function. Invoke one function directly; never write answer text or JSON in the message content.")
+                    elif parse_error == "bad_escape":
+                        step_note('Return one JSON action without a reason or formula. If no lookup is needed, return {"action":"ready"}.')
                     elif looks_like_native_call(reply):
                         step_note('Use the JSON action format shown in the instructions: {"action":"call","tool":"exact tool name","arguments":{...},"reason":"..."} — argument names exactly as in the tool schema, long text in a <raw name="..."> block after the object. Do not use native tool-call syntax.')
                     else:

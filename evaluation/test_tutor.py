@@ -376,6 +376,20 @@ class TutorRouteTest(unittest.TestCase):
                     self.assertEqual(solution in notes, mode == "normal")
                     self.assertEqual(any(solution in step for step in steps), mode == "normal")
 
+    def test_broken_formula_in_route_reason_uses_one_correction_without_tools(self):
+        written = []
+        server = make_server([r'{"action":"ready","reason":"Use \sqrt{a}"}'], written)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        with tempfile.TemporaryDirectory() as directory:
+            bridge, _ = self.make_env(directory)
+            self.addCleanup(bridge.close)
+            provider = self.provider(server)
+            self.enable_course(bridge, 0, provider, "demo")
+            turn = self.send_turn(bridge, 0, provider, "demo", "Remind me of the rule.", mode="guide")
+            self.assertEqual(len(written), 2)
+            self.assertNotIn("sqrt", turn["context"])
+
     def test_lesson_skill_choice_uses_the_learners_topic_and_source_material(self):
         written = []
         server = make_server([json.dumps({"action": "ready"})], written)
