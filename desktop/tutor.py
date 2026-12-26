@@ -13,7 +13,7 @@ import time
 import re
 from pathlib import Path
 
-from desktop.provider_errors import native_transport_unsupported
+from desktop.provider_errors import native_empty_note, native_transport_unsupported
 from PySide6.QtCore import QObject, QProcess, QTimer, Signal
 
 ROUTE_TIMEOUT_MS = 120_000
@@ -2141,7 +2141,7 @@ class CourseMemory(QObject):
                     # An empty native reply is usually a transport/tool-calling
                     # miss, not a correctable prose mistake. Do not spend another
                     # model call repeating the same empty response.
-                    use_json_actions("Native function calling returned no usable action. Continue with JSON actions exactly as instructed.")
+                    use_json_actions(native_empty_note(events))
                     return
                 if (parse_error or not isinstance(parsed, dict)) and state.get("parse_retries", 0) < 1:
                     # small models fumble the object once in a while, especially right

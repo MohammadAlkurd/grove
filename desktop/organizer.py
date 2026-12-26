@@ -477,13 +477,13 @@ class Organizer(QObject):
             return "The cloud provider request failed. Check the connection and session key, then try again."
         return "The provider request failed. Check that the server is running and the model is available."
 
-    def _fallback_native(self, provider, model):
+    def _fallback_native(self, provider, model, summary="Native calling failed; using JSON actions"):
         """Switch this organizer session to prompt-JSON after a native transport
         or empty-call failure, preserving the Python-owned tasks and reads."""
         if not self._send_native_tools or self._native_fallback:
             return False
         self._native_fallback = True
-        self._close_invocation("Native calling failed; using JSON actions")
+        self._close_invocation(summary)
         self._dispatch(provider, model)
         return True
 
@@ -804,7 +804,10 @@ class Organizer(QObject):
             return
         reply = "".join(event.get("text", "") for event in events if isinstance(event.get("text"), str)).strip()
         if not reply:
-            if self._fallback_native(provider, model):
+            summary = ("Provider sent no tool payload; using JSON actions"
+                       if events[-1].get("done_reason") == "tool_calls" else
+                       "Native calling returned no action; using JSON actions")
+            if self._fallback_native(provider, model, summary):
                 return
             self._fail("The model returned an empty reply. Try again.")
             return

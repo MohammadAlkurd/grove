@@ -1292,7 +1292,8 @@ class PdfPipelineTest(unittest.TestCase):
                     reply = ""
                 else:
                     reply = json.dumps({"action": "ready", "reason": "Nothing else is needed."})
-                chunk = json.dumps({"choices": [{"delta": {"content": reply}, "finish_reason": "stop"}]})
+                finish = "tool_calls" if len(step_posts) == 1 else "stop"
+                chunk = json.dumps({"choices": [{"delta": {"content": reply}, "finish_reason": finish}]})
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
                 self.end_headers()
@@ -1332,6 +1333,7 @@ class PdfPipelineTest(unittest.TestCase):
         self.assertEqual(len(steps), 2)
         self.assertIn("tools", steps[0])
         self.assertNotIn("tools", steps[1])
+        self.assertIn("no tool-call payload", steps[1]["messages"][0]["content"])
         self.assertTrue(any("using JSON actions" in str(item.get("summary")) for item in activity), activity)
 
 

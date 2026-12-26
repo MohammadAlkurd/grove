@@ -29,3 +29,14 @@ def native_transport_unsupported(stderr):
     if "http" not in text or not any(code in text for code in ("400", "404", "422", "501")):
         return False
     return any(word in text for word in ("tool", "function", "parallel_tool_calls", "tool_choice"))
+
+
+def native_empty_note(events):
+    """User/model-facing note for an empty native-tool reply."""
+    finish = ""
+    if events and isinstance(events[-1], dict):
+        finish = str(events[-1].get("done_reason") or "")
+    if finish == "tool_calls":
+        return ("The provider ended the reply as a tool call but sent no tool-call payload. "
+                "Continue with JSON actions exactly as instructed.")
+    return "Native function calling returned no usable action. Continue with JSON actions exactly as instructed."
