@@ -303,6 +303,15 @@ class StagedTest(unittest.TestCase):
                 self.assertEqual(memory.note("normal"), "Use concise answers.")
                 self.assertEqual(memory.note("teach"), "Start with an example.")
 
+    def test_additive_update_keeps_the_existing_rule(self):
+        organizer, memory, written = self.drive(
+            [], ["Update my Guide preferences to also use hints."],
+            memory_setup=lambda memory: memory.save("guide", "", "Use metric units."))
+        self.assertEqual(written, [])
+        self.assertEqual(memory.note("guide"), "Use metric units.")
+        organizer.approve()
+        self.assertEqual(memory.note("guide"), "Use metric units.\nalso use hints")
+
     def test_mode_qualified_edit_replaces_the_existing_preference(self):
         for prefix, rule in (("Update the Guide mode preference to say ", "I prefer hints, not full answers"),
                              ("Please change my guided mode preference to ", "I want hints instead of answers")):

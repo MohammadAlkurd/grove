@@ -307,7 +307,13 @@ class Organizer(QObject):
         if preference_reset_match(request, scope=scope):
             return False
         directives = preference_directives(request)
-        if preference_edit_match(directives, scope=scope) or re.search(
+        edit = preference_edit_match(directives, scope=scope)
+        if edit:
+            # An edit can extend a pin. Only consider the instruction
+            # introducing its new text, not words inside the rule itself.
+            return bool(re.match(r"\s+(?:to\s+|with\s+)?(?:also|add|include|append)\b",
+                                 directives[edit.end():], re.I))
+        if re.search(
                 r"\b(?:change|replace|edit|remove|delete|forget|instead|no longer)\b"
                 r"|\bclear\s+(?:my|the|all|preferences?|pins?)\b", directives, re.I):
             return False
@@ -359,11 +365,10 @@ class Organizer(QObject):
             return False
         # Only the learner's own rule goes into the preview. Rewriting these
         # across multiple calls can reverse the meaning or mix the scopes.
-        edit = preference_edit_match(self._original)
         for scope in scopes:
             before = self._opened[SCOPE_NODES[scope]]["text"]
             text = rules[scope].strip()
-            if text and scope not in resets and not edit and before:
+            if text and scope not in resets and before and self._adding_preference(scope):
                 if text in before.splitlines():
                     continue
                 text = before + "\n" + text
