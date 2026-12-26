@@ -635,7 +635,7 @@ class PdfPipelineTest(unittest.TestCase):
         self.assertIn("tools", posts[0])
         self.assertNotIn("tools", posts[1])
         self.assertEqual(sum(1 for row in activity if str(row.get("label", "")).startswith("Step ")), 2)
-        self.assertTrue(any("Native calling failed; using JSON actions" in str(row.get("summary", "")) for row in activity),
+        self.assertTrue(any("Provider sent no tool payload; using JSON actions" in str(row.get("summary", "")) for row in activity),
                         activity)
 
 
