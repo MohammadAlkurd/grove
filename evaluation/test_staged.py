@@ -210,6 +210,16 @@ class StagedTest(unittest.TestCase):
         organizer.discard()
         self.assertEqual(memory.note("all"), "Use metric units.")
 
+        organizer, memory, written = self.drive(
+            [plan, propose("Use concise answers.")],
+            ["Reset my preferences and remember that I prefer concise answers in all chats."],
+            memory_setup=seed)
+        self.assertEqual(len(written), 2)
+        self.assertEqual(memory.note("all"), "Use metric units.")
+        self.assertEqual(organizer.state["proposal"][0]["after"], "Use concise answers.")
+        organizer.approve()
+        self.assertEqual(memory.note("all"), "Use concise answers.")
+
     def test_repeated_pin_proposal_replans_without_losing_the_staged_preference(self):
         first = {"id": "T1", "title": "Set response preference", "depends": []}
         duplicate = {"id": "T2", "title": "Update all-mode pin", "depends": ["T1"]}

@@ -295,7 +295,10 @@ class Organizer(QObject):
         self._dispatch(provider, model)
 
     def _adding_preference(self):
+        from desktop.tutor import preference_reset_requested
         request = "\n".join([self._original, *self._corrections])
+        if preference_reset_requested(request):
+            return False
         if re.search(r"\b(?:change|update|correct|replace|edit|remove|delete|forget|instead|no longer)\b"
                      r"|\bclear\s+(?:my|the|all|preferences?|pins?)\b", request, re.I):
             return False
@@ -709,6 +712,9 @@ class Organizer(QObject):
                 plan_description += " The single opened pin:all already covers every mode. Plan one task for all chats."
             if self._adding_preference():
                 propose_description += " Keep the opened text first. Add a short instruction in the tutor's voice."
+            else:
+                propose_description += (" For an explicit full reset, replace the old preferences"
+                                        " with only the newly requested instructions.")
         always = lambda context=None: True
         current_ready = lambda context=None: bool(self._current)
         return ToolRegistry([

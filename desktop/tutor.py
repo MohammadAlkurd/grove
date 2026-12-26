@@ -197,6 +197,14 @@ def memory_read_only(question):
         r"|\b(?:use|apply|follow|read)\b[^.!?]{0,60}\b(?:skills?|procedures?)\b", text))
 
 
+def preference_reset_requested(text):
+    return bool(re.search(
+        r"(?:^|[.!?;:,\n]|\b(?:then|and|please)\b)\s*"
+        r"(?:(?:can|could|will|would) you\s+)?(?:please\s+)?reset\s+"
+        r"(?:(?:my|the|all|saved|existing|user|response|normal|teach|guide)\s+)*(?:preferences?|pins?)\b",
+        text, re.I))
+
+
 def _response_preference_request(question):
     if memory_read_only(question):
         return False
