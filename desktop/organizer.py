@@ -672,8 +672,8 @@ class Organizer(QObject):
         always = lambda context=None: True
         current_ready = lambda context=None: bool(self._current)
         return ToolRegistry([
-            Tool(name="open", description=("Read 1-4 fresh visible memory records. For response preferences open pinned, "
-                                           "then the relevant pin IDs, e.g. pin:all for all chats. "
+            Tool(name="open", description=("Read 1-4 missing records from availableToOpen. Use opened pins directly. "
+                                           "For missing preferences open pinned if needed, then the relevant pin IDs. "
                                            "Read skills only for reusable procedures."),
                  input_schema=schema_open, roles=frozenset({"organizer.plan", "organizer.execute"}),
                  effect="read", approval=False, retryable=False, result_type="json",

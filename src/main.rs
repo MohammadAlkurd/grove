@@ -313,6 +313,21 @@ fn skill_ids(ctx: &Value) -> Vec<&str> {
         .collect()
 }
 
+fn native_open_schema(ctx: &Value, mut schema: Value) -> Value {
+    // Keep large graphs out of the wire schema. Python checks visibility on every call.
+    if let (Some(ids), Some(items)) = (
+        ctx["availableToOpen"]
+            .as_array()
+            .filter(|ids| (1..=32).contains(&ids.len())),
+        schema
+            .pointer_mut("/properties/ids/items")
+            .and_then(Value::as_object_mut),
+    ) {
+        items.insert("enum".into(), json!(ids));
+    }
+    schema
+}
+
 fn native_tool_definitions(turn: &Turn) -> Vec<NativeTool> {
     if !turn.native_tools || turn.provider.api == Api::Anthropic {
         return vec![];
@@ -336,6 +351,20 @@ fn native_tool_definitions(turn: &Turn) -> Vec<NativeTool> {
             if wire.is_empty() || !seen.insert(wire.clone()) {
                 continue;
             }
+            let input_schema = || {
+                entry
+                    .get("input_schema")
+                    .cloned()
+                    .unwrap_or_else(|| json!({"type":"object","properties":{}}))
+            };
+            let schema = match name {
+                "propose" => {
+                    native_propose_schema(ctx["current"].as_array().map_or(1, Vec::len).clamp(1, 8))
+                }
+                "plan" => native_plan_schema(),
+                "open" => native_open_schema(&ctx, input_schema()),
+                _ => input_schema(),
+            };
             out.push(NativeTool {
                 wire_name: wire,
                 original_name: name.to_string(),
@@ -346,16 +375,7 @@ fn native_tool_definitions(turn: &Turn) -> Vec<NativeTool> {
                     .chars()
                     .take(1000)
                     .collect(),
-                schema: if name == "propose" {
-                    native_propose_schema(ctx["current"].as_array().map_or(1, Vec::len).clamp(1, 8))
-                } else if name == "plan" {
-                    native_plan_schema()
-                } else {
-                    entry
-                        .get("input_schema")
-                        .cloned()
-                        .unwrap_or_else(|| json!({"type":"object","properties":{}}))
-                },
+                schema,
                 internal_action: Some(name.to_string()),
             });
         }
@@ -383,26 +403,18 @@ fn native_tool_definitions(turn: &Turn) -> Vec<NativeTool> {
         return out;
     }
     if turn.read {
-        // Limit the schema size for large graphs. Grove validates every call.
-        let mut item = json!({"type":"string"});
-        if let Some(ids) = ctx["availableToOpen"]
-            .as_array()
-            .filter(|ids| (1..=32).contains(&ids.len()))
-        {
-            item["enum"] = json!(ids);
-        }
         out.push(NativeTool {
             wire_name: "grove_open".into(),
             original_name: "grove_open".into(),
             description: "Inspect 1-4 fresh relevant course records using IDs from availableToOpen. Do not repeat IDs.".into(),
-            schema: json!({
+            schema: native_open_schema(&ctx, json!({
                 "type":"object",
                 "properties":{
-                    "ids":{"type":"array","items":item,"minItems":1,"maxItems":4},
+                    "ids":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":4},
                     "reason":{"type":"string"}
                 },
                 "required":["ids"]
-            }),
+            })),
             internal_action: Some("open".into()),
         });
     }
@@ -1554,6 +1566,29 @@ mod main_tests {
             } else {
                 assert!(items.get("enum").is_none());
             }
+        }
+    }
+
+    #[test]
+    fn organizer_open_schema_excludes_pins_already_in_context() {
+        let context = json!({
+            "opened":[{"id":"pin:all"}],
+            "availableToOpen":["pin:teach","skills"],
+            "tools":[{"name":"open","input_schema":{
+                "type":"object","required":["ids"],"properties":{
+                    "ids":{"type":"array","maxItems":4,"items":{"type":"string","maxLength":120}}
+                }
+            }}]
+        });
+        let mut turn = step_turn(&context.to_string(), true);
+        turn.native_tools = true;
+        for mode in [Mode::AgentPlan, Mode::AgentExecute] {
+            turn.mode = mode;
+            let tools = native_tool_definitions(&turn);
+            let ids = &tools[0].schema["properties"]["ids"];
+            assert_eq!(ids["items"]["enum"], context["availableToOpen"]);
+            assert_eq!(ids["items"]["maxLength"], 120);
+            assert_eq!(ids["maxItems"], 4);
         }
     }
 
