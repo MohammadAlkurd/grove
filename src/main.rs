@@ -741,7 +741,8 @@ fn normalize_native_memory_ids(object: &mut serde_json::Map<String, Value>, cont
         if !raw.is_empty() && counts.get(&raw).copied().unwrap_or(0) != 1 {
             continue; // duplicate temporary ids stay invalid instead of being silently merged
         }
-        let canonical = if valid_temp_memory_id(&raw) && !used.contains(&raw) {
+        let duplicate_staged = valid_temp_memory_id(&raw) && used.contains(&raw);
+        let canonical = if valid_temp_memory_id(&raw) && !duplicate_staged {
             raw.clone()
         } else {
             loop {
@@ -753,7 +754,7 @@ fn normalize_native_memory_ids(object: &mut serde_json::Map<String, Value>, cont
             }
         };
         used.insert(canonical.clone());
-        if !raw.is_empty() {
+        if !raw.is_empty() && !duplicate_staged {
             mapping.insert(raw, canonical.clone());
         }
         op.insert("id".into(), json!(canonical));
@@ -1742,6 +1743,14 @@ mod main_tests {
         normalize_native_memory_ids(&mut object, context);
         assert_eq!(object["changes"][0]["id"], "new2");
         assert_eq!(object["changes"][0]["parent"], "new1");
+
+        let mut duplicate = serde_json::json!({"changes":[{"op":"create","id":"new1","parent":"new1","kind":"note","title":"Exam","text":"Monday"}]})
+            .as_object()
+            .unwrap()
+            .clone();
+        normalize_native_memory_ids(&mut duplicate, context);
+        assert_eq!(duplicate["changes"][0]["id"], "new2");
+        assert_eq!(duplicate["changes"][0]["parent"], "new1");
     }
 
     #[test]
