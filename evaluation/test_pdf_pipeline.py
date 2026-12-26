@@ -1851,7 +1851,8 @@ class PdfPipelineTest(unittest.TestCase):
 
     def test_scoped_export_preserves_only_the_separate_course_request(self):
         from desktop.intent import Intent
-        for number, task in enumerate(("Create a Physics folder.", "Add a note called Workshop about circuits.")):
+        for number, task in enumerate(("Create a Physics folder.", "Add a note called Workshop about circuits.",
+                                       "Update my Physics note with the new measurement.")):
             with self.subTest(task=task):
                 calls, activity, outcome, written = self._run_fileguard(
                     "Create a PDF exam using pages 1 and 2. " + task, f"export-and-record-{number}.db",
