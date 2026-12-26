@@ -109,22 +109,18 @@ def memory_read_only(question):
                   lambda m: ". " if m.group()[:-1].rstrip().endswith((".", "!", "?")) else " ",
                   _typed_question(question)).casefold().replace("’", "'")
     # A later instruction can withdraw an earlier request or ask for a new save.
-    clauses = re.split(r"[.!?;]+|\n\s*\n", text)
-    for clause in reversed(clauses):
-        if re.search(r"\b(?:do not|don't|dont|never|stop)\s+(?:save|remember|record|store)\b", clause):
-            return True
-        lookup = re.search(
-            r"\b(?:do you (?:still )?remember|did you (?:save|record|store)|have you (?:saved|recorded|stored)"
-            r"|(?:can|could) you remember (?:if|whether|what|which|when|how))\b", clause)
-        if lookup:
-            return not directive.search(clause, lookup.end())
-        if directive.search(clause):
+    for clause in reversed(re.split(r"[.!?;]+|\n\s*\n", text)):
+        # Only a new instruction after the last lookup or withdrawal counts.
+        start = 0
+        for stop in re.finditer(
+                r"\b(?:(?:do not|don't|dont|never|stop)\s+(?:save|remember|record|store)"
+                r"|do you (?:still )?remember|did you (?:save|record|store)|have you (?:saved|recorded|stored)"
+                r"|(?:can|could) you remember (?:if|whether|what|which|when|how))\b", clause):
+            start = stop.end()
+        if directive.search(clause, start):
             return False
-    # A verification rule can describe future saves. Infer a write from it
-    # only after explicit instructions and withdrawals have been resolved.
-    for clause in reversed(clauses):
-        # "Verify X before saving" requests a write. A question about what
-        # the learner must verify before a save is only asking for information.
+        # Resolve "verify X before saving it" in the same order as a direct
+        # save. A standing rule for future saves leaves earlier intent intact.
         before_write = re.search(
             r"\bbefore\s+(?:you\s+(?:save|store|record|update)|saving|storing|recording|updating)\b", clause)
         if before_write:
@@ -136,9 +132,12 @@ def memory_read_only(question):
                          r"|\b(?:what|which|how) (?:i|we) (?:need to|have to|must|should)\b", prerequisite):
                 return True
             if re.search(verification, clause):
-                # Asking someone to explain verification is a question, even
-                # when it mentions the preference that would be saved.
-                return not verify_directive.search(prerequisite)
+                standing_rule = re.search(r"\b(?:in (?:the )?future|from now on|going forward|next time|always|"
+                                          r"every time|each time|whenever)\b", clause)
+                if not standing_rule and not re.search(r"\bfuture\b", clause[before_write.end():]):
+                    return not verify_directive.search(prerequisite, start)
+        if start:
+            return True
     if re.search(r"\b(?:add|edit|change|move|correct|capture|pin|unpin|link|unlink)\b"
                  r"|\b(?:create|make|write)\b.*\b(?:note|folder|skill|memory)\b", text):
         return False
