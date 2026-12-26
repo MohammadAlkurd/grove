@@ -460,18 +460,28 @@ class LoopTest(unittest.TestCase):
     def test_declined_search_keeps_the_query_out_of_the_typed_preference_fallback(self):
         from unittest.mock import patch
         written = []
-        server = make_loop_server(written, steps=[call_step(), READY])
+        preference = "remember that I prefer concise answers in all chats"
+        cases = [
+            ("Search online for amber readings. Separately, " + preference + ".", preference + "."),
+            ("Search online for amber and " + preference + ".", preference + "."),
+            (preference + " and search online for amber.", preference),
+            ("Reset my preferences and " + preference + " and search online for amber.",
+             "Reset my preferences and " + preference),
+            (preference + " and metric units, then find examples online that use them.",
+             preference + " and metric units"),
+        ]
+        server = make_loop_server(written, steps=[call_step(), READY] * len(cases))
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
-        preference = "remember that I prefer concise answers in all chats."
-        with patch.object(self.bridge, "requestMemory") as handoff:
-            self.send(server, question="Search online for amber readings. Separately, " + preference,
-                      consent=True)
-            self.wait_for(self.bridge.mcpReview, "web search approval")
-            self.bridge.decideMcp("skip")
-            self.assertEqual(self.wait_terminal(), "finished")
-            handoff.assert_called_once()
-            self.assertEqual(handoff.call_args.args[3], preference)
+        for question, expected in cases:
+            with self.subTest(question=question), patch.object(self.bridge, "requestMemory") as handoff:
+                self.send(server, question=question, consent=True)
+                self.wait_for(self.bridge.mcpReview, "web search approval")
+                self.bridge.decideMcp("skip")
+                self.assertEqual(self.wait_terminal(), "finished")
+                handoff.assert_called_once()
+                self.assertEqual(handoff.call_args.args[3], expected)
+                self.assertIn("declined", self.bridge.answer)
         self.assertFalse(self.log_calls())
         self.assertFalse(self.tutor_posts(written))
 

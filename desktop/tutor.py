@@ -89,9 +89,12 @@ WEB_UNAVAILABLE = "Web search is unavailable in this chat. I couldn't verify the
 
 def web_lookup_requested(question):
     """Require live evidence for a lookup directive, not a discussion of search."""
-    text = _typed_question(question).strip()
+    return _web_lookup_match(_typed_question(question).strip()) is not None
+
+
+def _web_lookup_match(text):
     if re.fullmatch(r"can you (?:search|browse|use) (?:the )?(?:web|internet|online)\??", text, re.I):
-        return False
+        return None
     # "Online" can modify the exercise ("for my online class"). Require
     # a search medium or an explicit reference to web sources instead.
     # Relative clauses can qualify the requested results after the medium
@@ -99,8 +102,8 @@ def web_lookup_requested(question):
     end = (r"\b(?=\s*(?:$|[.,;:!?\n]|(?:that|which|who|whose|where|when|"
            r"for|about|from|in|on|to|and|then|with|using|via|again|now|please)\b))")
     sources = r"(?:web|internet|online)\s+(?:sources?|references?|results?|search|lookup)\b"
-    return bool(re.search(
-        r"(?:^|[.!?;:,\n]|\b(?:then|and|please)\b)\s*"
+    return re.search(
+        r"(?:^|[.!?;:,\n]|\b(?:then|and(?:\s+then)?|please)\b)\s*"
         r"(?:(?:(?:can|could|will|would) you|i (?:need|want) you to)\s+)?(?:please\s+)?(?:also\s+)?(?:only\s+)?"
         r"(?:(?:search|browse|look up)\s+(?:online|the web|the internet)\b"
         r"|(?:search|check|browse|use|consult|look up|verify|find)\s+(?:only\s+)?(?:(?:the|a|an)\s+)?(?:live\s+)?"
@@ -108,7 +111,7 @@ def web_lookup_requested(question):
         r"|(?:search|look up|verify|check|find)\b(?:(?!\b(?:not|don['’]t|never|without)\b)[^.!?;\n])*"
         rf"\b(?:(?:online|on the web|on the internet){end}|{sources})"
         r"|(?:(?:do|run)\s+an?\s+)?(?:web|internet|online)\s+(?:search|lookup)\s*(?:for\b|:))",
-        text, re.I))
+        text, re.I)
 
 
 def _context_dependent_memory_request(text):
@@ -226,6 +229,27 @@ def _response_preference_request(question):
         if positive and (not refused or positive.start() < refused.start()):
             return True
     return False
+
+
+def _independent_preference(text):
+    """Keep the learner's preference on either side of an unanswered lookup."""
+    save = re.compile(r"(?:,\s*|\s+(?:and|then)\s+)(?=(?:please\s+)?(?:remember|save|store|record)\b)", re.I)
+    preferences = []
+    for part in re.split(r"(?<=[.!?;])\s+", text):
+        part = re.sub(r"^separately,?\s+", "", part, flags=re.I)
+        lookup = _web_lookup_match(part)
+        while lookup:
+            before = part[:lookup.start()].rstrip(" ,")
+            if before and _response_preference_request(before):
+                preferences.append(before)
+            # Only split at a save directive after a lookup. Conjunctions
+            # inside the preference can join details or an explicit reset.
+            resume = save.search(part, lookup.end())
+            part = part[resume.end():] if resume else ""
+            lookup = _web_lookup_match(part)
+        if part and _response_preference_request(part):
+            preferences.append(part)
+    return " ".join(preferences)
 
 
 from desktop.memory import SCOPE_NODES
@@ -3061,11 +3085,7 @@ class CourseMemory(QObject):
                     if separate_preference:
                         # Keep only the independent preference. Even a nonempty
                         # model handoff can repeat the unanswered lookup.
-                        parts = re.split(r"(?<=[.!?;])\s+|\s+and\s+(?=(?:please\s+)?(?:remember|save|store|record)\b)",
-                                         typed_request, flags=re.I)
-                        typed_request = " ".join(
-                            re.sub(r"^separately,?\s+", "", part, flags=re.I)
-                            for part in parts if not web_lookup_requested(part) and _response_preference_request(part))
+                        typed_request = _independent_preference(typed_request)
                     typed_fallback = (course and can_handoff() and not state.get("stage")
                                       and preference_request
                                       and not _context_dependent_memory_request(typed_request)
