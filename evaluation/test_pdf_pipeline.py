@@ -885,6 +885,74 @@ class PdfPipelineTest(unittest.TestCase):
         self.assertEqual(memory.children(folder["id"])[0]["title"], "Exam deadline")
 
 
+    def test_native_memory_planner_can_stage_pin_preference(self):
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        written = []
+
+        def native_chunks(name, arguments):
+            call = {"choices": [{"delta": {"tool_calls": [
+                {"index": 0, "function": {"name": name, "arguments": arguments}}]}, "finish_reason": None}]}
+            finish = {"choices": [{"delta": {}, "finish_reason": "tool_calls"}]}
+            return "".join("data: " + json.dumps(part) + "\n\n" for part in (call, finish))
+
+        class Mock(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+            def do_GET(self):
+                self.send_response(200); self.end_headers()
+                self.wfile.write(json.dumps({"data": [{"id": "demo"}]}).encode())
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                written.append(body)
+                count = sum(1 for item in written if item.get("stream"))
+                if count == 1:
+                    name, args = "plan", {"tasks": [{"id": "T1", "title": "Update the teach preference", "depends": []}]}
+                elif count == 2:
+                    name, args = "open", {"ids": ["pinned"]}
+                elif count == 3:
+                    name, args = "open", {"ids": ["pin:teach"]}
+                else:
+                    name, args = "propose", {"message": "Update the teaching preference.", "changes": [
+                        {"op": "pin", "scope": "teach", "text": "Explain intuition before formal steps."}]}
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                self.wfile.write(native_chunks(name, json.dumps(args)).encode())
+                self.wfile.flush()
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Mock)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+
+        from desktop.grove import ChatBridge, WORKER
+        from desktop.memory import PinnedMemory
+        from desktop.tutor import RuleCapture
+        memory = PinnedMemory(self.root / "memory-native-pin.db")
+        bridge = ChatBridge(memory=memory)
+        self.addCleanup(bridge.close)
+        capture = RuleCapture(bridge, memory, WORKER, 0, full=True)
+        capture.send({"api": "openai", "port": server.server_port}, "demo",
+                     "the tutor's request", "When teaching, explain intuition before formal steps.",
+                     native_tools=True)
+        deadline = time.time() + 12
+        while time.time() < deadline and capture.state()["status"] != "pending_approval":
+            QTest.qWait(30)
+        state = capture.state()
+        self.assertEqual(state["status"], "pending_approval", state)
+        self.assertEqual(len(state["proposal"]), 1, state)
+        self.assertEqual(capture.approve(), "")
+        self.assertEqual(memory.note("teach"), "Explain intuition before formal steps.")
+        posts = [body for body in written if body.get("stream")]
+        self.assertEqual(len(posts), 4)
+        execute_post = posts[-1]
+        propose = next(tool["function"] for tool in execute_post["tools"]
+                       if tool["function"]["name"] == "propose")
+        variants = propose["parameters"]["properties"]["changes"]["items"]["oneOf"]
+        self.assertTrue(any(variant.get("properties", {}).get("op", {}).get("const") == "pin"
+                            for variant in variants))
+
+
     def test_empty_native_memory_plan_falls_back_to_json(self):
         import threading
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
