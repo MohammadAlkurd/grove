@@ -273,11 +273,25 @@ fn provider_error_detail(body: &str) -> String {
             }
         }
     }
+    let without_urls = compact
+        .split_whitespace()
+        .filter(|part| !part.starts_with("http://") && !part.starts_with("https://"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    if !without_urls.is_empty() {
+        compact = without_urls.trim_end_matches(':').to_string();
+    }
     if compact.is_empty() {
         return String::new();
     }
-    let clipped: String = compact.chars().take(180).collect();
-    format!(": {clipped}")
+    if compact.chars().count() > 180 {
+        let mut clipped: String = compact.chars().take(176).collect();
+        if let Some(space) = clipped.rfind(' ') {
+            clipped.truncate(space);
+        }
+        compact = clipped.trim_end().to_string() + "…";
+    }
+    format!(": {compact}")
 }
 
 fn cloud_result<T>(result: std::result::Result<T, ureq::Error>, cloud: bool) -> Result<T> {
@@ -871,6 +885,11 @@ pub(crate) mod tests {
         assert_eq!(
             provider_error_detail(wrapped),
             ": gemma free is temporarily rate-limited upstream"
+        );
+        let with_url = r#"{"error":{"message":"rate limited. Add your own provider key: https://example.com/very/long/path"}}"#;
+        assert_eq!(
+            provider_error_detail(with_url),
+            ": rate limited. Add your own provider key"
         );
         assert_eq!(provider_error_detail("not json"), "");
     }
