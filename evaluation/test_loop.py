@@ -435,7 +435,8 @@ class LoopTest(unittest.TestCase):
         path.write_text(json.dumps(config))
         written = []
         save = "Remember that I prefer concise answers."
-        ready = json.dumps({"action": "ready", "memoryRequest": save})
+        ready = json.dumps({"action": "ready", "memoryRequest":
+                            "Search online for amber readings. The learner prefers concise answers."})
         server = make_loop_server(written, steps=[call_step(), ready],
                                   answer="A web result from https://invented.example/")
         self.addCleanup(server.server_close)

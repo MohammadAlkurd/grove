@@ -3052,9 +3052,10 @@ class CourseMemory(QObject):
                     request_text = memory_request.strip() if isinstance(memory_request, str) else ""
                     typed_request = _typed_question(question).strip()
                     preference_request = _response_preference_request(question)
-                    if web_requested and preference_request and not state["ext_records"]:
-                        # An empty ready can fall back to the learner's words.
-                        # Don't give the organizer the unanswered lookup as a task.
+                    separate_preference = web_requested and preference_request and not state["ext_records"]
+                    if separate_preference:
+                        # Keep only the independent preference. Even a nonempty
+                        # model handoff can repeat the unanswered lookup.
                         parts = re.split(r"(?<=[.!?;])\s+|\s+and\s+(?=(?:please\s+)?(?:remember|save|store|record)\b)",
                                          typed_request, flags=re.I)
                         typed_request = " ".join(
@@ -3064,6 +3065,8 @@ class CourseMemory(QObject):
                                       and preference_request
                                       and not _context_dependent_memory_request(typed_request)
                                       and 0 < len(typed_request) <= MEMORY_REQUEST_LIMIT)
+                    if separate_preference and typed_fallback:
+                        request_text = typed_request
                     oversized_request = (course and can_handoff() and not typed_fallback
                                          and not state.get("stage")
                                          and len(request_text) > MEMORY_REQUEST_LIMIT)
