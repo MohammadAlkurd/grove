@@ -787,7 +787,8 @@ def _page_ranges(question):
         separator = re.compile(r"\s*(?:,\s*(?:and\s+)?|and\s+|&\s*)(pages?\s+)?")
         # A bare number followed by a quantity noun can start the output
         # specification, e.g. "pages 1–2, 10 multiple-choice questions".
-        quantity = re.compile(r"\d+\s+(?:(?!(?:and|of|with|for|to)\b)[a-z-]+\s+){0,4}"
+        quantity = re.compile(r"\d+\s+(?:(?:short(?:[ -]answer)?|long|multiple[ -]choice|"
+                              r"true[ -]or[ -]false|open[ -]ended|practice|exam|quiz|bullet)\s+)*"
                               r"(?:questions?|answers?|copies|exercises?|examples?|pdfs?|items?|marks?|points?)\b")
         ranges = []
         pos = match.end()
