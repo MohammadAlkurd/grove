@@ -1838,7 +1838,7 @@ class PdfPipelineTest(unittest.TestCase):
         question = "Create a PDF exam using pages 1 and 2 of the handout. Give two questions and a separate answer key."
         calls, activity, outcome, written = self._run_fileguard(
             question, "exam-write.db", shelf=[dict(self.doc, id="fixture", kind="pdf")],
-            intent=Intent(records="write", read=True, ranges=((1, 2),)))
+            intent=Intent(delivery="file", records="write", read=True, ranges=((1, 2),)))
         self.assertEqual(len(calls), 1, activity)
         export, = [body for body in written if body.get("stream")]
         self.assertIn("latex_create_pdf", export["messages"][0]["content"])
@@ -1986,7 +1986,8 @@ class PdfPipelineTest(unittest.TestCase):
             with self.subTest(files=count):
                 calls, activity, outcome, _ = self._run_fileguard(
                     question, f"quiz-chat-{count}.db", shelf=[dict(self.doc, id="fixture", kind="pdf")],
-                    titles=("Quiz",) if count else (), intent=Intent(read=True, delivery="file_and_chat"))
+                    titles=("Quiz",) if count else (),
+                    intent=Intent(read=True, ranges=((1, 2),), delivery="file_and_chat"))
                 self.assertEqual(len(calls), count, activity)
                 session = outcome["session"]
                 self.assertFalse(session.get("externalToolsAvailable"))

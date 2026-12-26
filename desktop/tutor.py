@@ -2135,28 +2135,10 @@ class CourseMemory(QObject):
         if injected.get("cloud") and not injected.get("token"):
             done({}, "Connect the cloud provider before using course memory.")
             return
-        # An attached diagram can introduce a new subject even for "solve this".
         lookup = {"targets": [], "foreign": set(), "matched": []}
-        if course:
-            standalone = not (images or shelf) and question == _typed_question(question)
-            lookup = self._topic_lookup(question, None if images else messages, standalone=standalone)
-        foreign = lookup["foreign"]
         opened = {}
-        if course and self._memory:
-            root = self._memory.inspect_node("root")
-            if root:
-                opened["root"] = _filter_node(_visible_node(root), foreign)
-        # reuse active records verbatim when they were captured at the current
-        # revision — but only when the model is NOT choosing sources itself:
-        # with MCP on, cached records are listed as candidates and their text
-        # enters the context only once actually opened this turn
-        head = self._memory.head() if course and self._memory else ""
-        cached_reused = set()
-        if course and not mcp and chat.head and chat.head == head and chat.records:
-            for node_id, node in chat.records.items():
-                if node_id != "root" and node_id not in foreign and node.get("kind") != "skill":
-                    opened[node_id] = _filter_node(node, foreign)
-                    cached_reused.add(node_id)
+        foreign = set()
+        head = ""
         # course shelf: per-chat temporary material, listed like book records
         # but labeled Shelf. Ids are shelf-local; paths never reach the model.
         shelf_items = []
@@ -2173,7 +2155,7 @@ class CourseMemory(QObject):
                                 "kind": "text" if entry.get("kind") == "text" else "pdf",
                                 "outline": entry.get("outline") or []})
 
-        state = {"shelf": shelf_items, 
+        state = {"shelf": shelf_items,
             "viewing": viewing if isinstance(viewing, dict) else None,
             "process": None, "timer": None, "opened": opened, "rounds": 0,
             "skills": lookup.get("skills", {}), "head": head, "foreign": foreign,
@@ -2201,11 +2183,6 @@ class CourseMemory(QObject):
             chat.invocations = []
             activity = chat.invocations
         state["activity"] = activity
-        reused = sorted(n["title"] for i, n in opened.items() if i != "root")
-        if reused:
-            activity.append({"label": "Reused notes", "running": False, "thinking": "",
-                             "summary": "Reused unchanged records: " + ", ".join(reused[:6]),
-                             "error": ""})
         self._routes[index] = state
         timer = QTimer(self)
         timer.setSingleShot(True)
@@ -2345,6 +2322,7 @@ class CourseMemory(QObject):
             # where the bridge places it as a DirectChange for review
             if intent_resolver:
                 session["intent"] = intent
+                session["courseContext"] = course
                 session["canWrite"] = course and not read_only and not error
                 session["withdrawn"] = bool(intent and read_only and
                                             (intent.records == "cancel" or memory_read_only(original)))
@@ -2448,11 +2426,23 @@ class CourseMemory(QObject):
         web_requested = False
         notes_requested = False
         pdf_creator = False
+        services = {}
+        web_tools = mcp_config.PRESETS["web"]["server"]["tools"]
         if intent_resolver and mcp:
-            # Classification precedes discovery. Only the capability flag may reach the model.
+            # Classify from the configured capabilities before discovery. Keep
+            # credentials, endpoints, tool descriptions and schemas out of step 1.
             config, _ = mcp_config.read_config()
-            pdf_creator = any("create_pdf" in (config["mcpServers"][name].get("tools") or [])
-                              for name in mcp_config.local_servers(config))
+            local = mcp_config.local_servers(config)
+            for name, spec in (config or {}).get("mcpServers", {}).items():
+                if mcp_config.validate_server(name, spec):
+                    continue
+                operations = spec["tools"]
+                if name in local and "create_pdf" in operations:
+                    pdf_creator = True
+                other = [op for op in operations if op not in web_tools
+                         and not (name in local and op == "create_pdf")]
+                if other:
+                    services[name] = other
         original = _typed_question(question).strip()
         preference_request = False
         # An active image carried in history goes only to the final tutor.
@@ -2494,12 +2484,17 @@ class CourseMemory(QObject):
             if not mcp or flow is None or not flow.discovered or state["calls_used"] >= 5:
                 return []
             described = flow.tools_context()
-            # The web preset is a known operation. Other MCP servers can
-            # provide unrelated tools and still have their own approval gate.
-            if intent and not web_requested:
-                web_tools = mcp_config.PRESETS["web"]["server"]["tools"]
-                described = [t for t in described if t["name"].rpartition(".")[-1] not in web_tools]
+            if intent:
+                described = [tool for tool in described if selected_tool(tool)]
             return [t for t in described if t.get("name") not in state["declined_tools"]]
+
+        def selected_tool(tool):
+            server, _, operation = tool["name"].partition(".")
+            if tool.get("local") and operation == "create_pdf":
+                return intent.delivery != "none"
+            if operation in web_tools:
+                return intent.web
+            return server in intent.services
 
         def dispatch():
             if self._routes.get(index) is not state:
@@ -2523,10 +2518,14 @@ class CourseMemory(QObject):
                         and not state.get("skill_only") and not export_only)
             context = {
                 "course": bool(course and not export_only),
-                "opened": list(opened_now.values()),
+                "opened": [node for node in opened_now.values() if not export_only or node["kind"] == "skill"],
                 "question": question,
                 "tutorMode": state["mode"],
             }
+            if intent and not export_only:
+                # A completed extraction is evidence for the next specialist.
+                context["roles"] = [role for role in intent.roles
+                                    if role != "document reader" or not state.get("pipe")]
             if state.get("files"):
                 context["files"] = [{"name": f["name"], "pages": f.get("pages")}
                                     for f in state["files"]]
@@ -2537,6 +2536,7 @@ class CourseMemory(QObject):
             if state.get("pipeline_notes"):
                 context["pipelineEvidence"] = "\n\n".join(state["pipeline_notes"])[:PIPELINE_FINAL_CHARS]
             books = []
+            navigate = not state.get("pipe") and (not intent or intent.read)
             if course and not export_only:
                 available_skills = _available_skills(state)
                 if available_skills:
@@ -2584,7 +2584,7 @@ class CourseMemory(QObject):
                     context["topicMatches"] = candidates
                 # linked textbooks are reference material local to this machine:
                 # only ids/titles/start pages — never file paths — reach the model
-                if self._memory and not state.get("pipe"):
+                if self._memory and navigate:
                     for node_id, node in opened_now.items():
                         if node_id == "root":
                             continue
@@ -2593,7 +2593,7 @@ class CourseMemory(QObject):
                             books.append({"id": node_id, "title": node["title"], "start": ref["start"]})
             # A completed pipeline already supplied the requested evidence.
             # Offering page navigation again can divert a pending tool call.
-            shelf_now = [] if state.get("pipe") else list(state.get("shelf") or [])
+            shelf_now = list(state.get("shelf") or []) if navigate else []
             if shelf_now:
                 # the catalog lists EVERY item on every dispatch of the turn —
                 # viewing marks the page the learner is looking at right now
@@ -3051,7 +3051,7 @@ class CourseMemory(QObject):
                     book_id = parsed.get("id")
                     page = parsed.get("page")
                     mapped = {}
-                    if self._memory:
+                    if self._memory and navigate:
                         for node_id, node in opened_now.items():
                             if node_id == "root":
                                 continue
@@ -3637,7 +3637,6 @@ class CourseMemory(QObject):
             flow.guard_haystack = guard_haystack
 
         timer.timeout.connect(on_timeout)
-        state["registry"] = self._registry(state)
         self.changed.emit()  # strip shows the loop is busy
 
 
@@ -3681,8 +3680,8 @@ class CourseMemory(QObject):
                                  if t.get("name", "").rpartition(".")[-1] == "create_pdf"
                                  and flow.is_local_tool(t["name"])), None)
                 exporting = pdf_tool and state["pipe"]["creating"] and (
-                    intent.delivery != "none" if pdf_creator else _pdf_output_requested(question))
-                if not exporting and not notes_requested and not (web_requested and tools):
+                    intent.delivery != "none" if intent else _pdf_output_requested(question))
+                if not exporting and not notes_requested and not (tools and (web_requested or intent and intent.services)):
                     pipe_finish(session)
                     return
                 # A file and a course record are distinct outputs. Isolate the
@@ -3940,8 +3939,9 @@ class CourseMemory(QObject):
             turn = {"provider": injected, "model": model, "mode": mode,
                     "context": "{}", "messages": messages, "think": think,
                     "vision": state.get("vision", "unknown")}
-            if mode == "intent" and pdf_creator:
-                turn["context"] = json.dumps({"pdfCreator": True})
+            if mode == "intent":
+                turn["context"] = json.dumps({"pdfCreator": pdf_creator, "services": services,
+                                              "course": course, "shelf": bool(shelf_items)})
             if schema is not None:
                 turn["intent_schema"] = schema
 
@@ -4010,7 +4010,7 @@ class CourseMemory(QObject):
 
         def start_document_pipeline(doc):
             scope = resolve_document_scope(doc, question, intent.ranges if intent else None)
-            creating = bool(intent and intent.delivery != "none") or _document_creation_request(question)
+            creating = intent.delivery != "none" if intent else _document_creation_request(question)
             requested = (scope or {}).get("ranges", [])
             if intent and any(not 1 <= start <= end <= int(doc["count"]) for start, end in requested):
                 finish({"lookupNotice": f"Please choose physical pages between 1 and {doc['count']}."})
@@ -4052,9 +4052,32 @@ class CourseMemory(QObject):
             pipe_fire()
             return True
 
+        def prepare_course():
+            nonlocal head
+            head = self._memory.head()
+            state["head"] = head
+            foreign.update(lookup["foreign"])
+            state["skills"] = lookup.get("skills", {})
+            root = self._memory.inspect_node("root")
+            if root:
+                opened["root"] = _filter_node(_visible_node(root), foreign)
+            # On external tool turns, records must be explicitly reopened.
+            if not mcp and chat.head and chat.head == head:
+                for node_id, node in chat.records.items():
+                    if node_id != "root" and node_id not in foreign and node.get("kind") != "skill":
+                        opened[node_id] = _filter_node(node, foreign)
+                reused = sorted(n["title"] for i, n in opened.items() if i != "root")
+                if reused:
+                    activity.append({"label": "Reused notes", "running": False, "thinking": "",
+                                     "summary": "Reused unchanged records: " + ", ".join(reused[:6]),
+                                     "error": ""})
+
         def begin():
             if self._routes.get(index) is not state:
                 return
+            if course and self._memory:
+                prepare_course()
+            state["registry"] = self._registry(state)
             pipe_doc = pipe_candidate()
             if course and (pipe_doc is None or notes_requested):
                 # deterministic named-course lookup first — but ONLY when the model
@@ -4088,7 +4111,7 @@ class CourseMemory(QObject):
             dispatch()
 
         def discover():
-            if not mcp or flow is None:
+            if not mcp or flow is None or (intent and not intent.needs_tools):
                 begin()
                 return
             flow_turn = {"provider": injected, "model": model, "think": think,
@@ -4106,19 +4129,22 @@ class CourseMemory(QObject):
 
         def ask_intent(prompt, complete, schema):
             invocation = {"label": "Intent", "running": True, "thinking": "", "t0": time.monotonic(),
-                          "summary": "Interpreting the request…", "error": ""}
+                          "summary": "Choosing the scope of this turn…", "error": ""}
             activity.append(invocation)
             self.changed.emit()
             helper_model_call([{"role": "user", "content": prompt}], invocation, complete, "intent", schema)
 
         def interpreted(result, error=""):
-            nonlocal intent, read_only, preference_request, web_requested, notes_requested
+            nonlocal intent, read_only, preference_request, web_requested, notes_requested, course
             if self._routes.get(index) is not state:
                 return
             if error:
                 finish({}, error)
                 return
             intent = result
+            if course and (not intent or intent.read or intent.writable or intent.records == "read"):
+                standalone = not (images or shelf) and question == _typed_question(question)
+                lookup.update(self._topic_lookup(question, None if images else messages, standalone=standalone))
             if intent:
                 read_only = not intent.writable or memory_read_only(original)
                 preference_request = course and not read_only and bool(intent.scopes)
@@ -4128,6 +4154,13 @@ class CourseMemory(QObject):
                 # alongside the PDF, even when the document is missing.
                 notes_requested = course and (intent.records == "read"
                                               or (intent.read and bool(lookup.get("knowledge"))))
+                linked_book = intent.read and not shelf_items and course and self._memory.book_ref_entries()
+                ongoing_lesson = (not intent.needs_tools and not intent.read and
+                                  (chat.misses or chat.lesson or chat.supplied_rules or chat.observations or chat.questions))
+                course = course and bool(notes_requested or linked_book or intent.writable or ongoing_lesson)
+                state["course"] = course
+                if activity and activity[-1].get("label") == "Intent" and not intent.clarification:
+                    activity[-1]["summary"] = "Selected " + ", ".join(intent.roles)
                 if intent.clarification and not (intent.web or intent.read):
                     finish({"lookupNotice": intent.clarification})
                     return
@@ -4149,21 +4182,15 @@ class CourseMemory(QObject):
                 read_only = memory_read_only(question)
                 web_requested = web_lookup_requested(question)
                 preference_request = course and _response_preference_request(question)
-            # On a standalone exercise there may be nothing for a second model
-            # call to select. Keep browsing for explicit lookups, local matches,
-            # reusable skills and lessons that have accumulated session state.
-            study_only = (intent and not intent.writable and intent.records == "none"
-                          and not intent.read and not intent.web)
-            has_context = (lookup["targets"] or _available_skills(state) or cached_reused
-                           or chat.lesson or chat.misses or chat.observations or chat.questions
-                           or chat.supplied_rules or state["interrupted_thinking"])
-            if intent_resolver and not (mcp or shelf_items) and (not course or (study_only and not has_context)):
+            # The answer agent needs no action-selection round for plain tutoring.
+            if intent and not (course or intent.read or intent.needs_tools or state["interrupted_thinking"]):
                 finish({"records": {}})
                 return
             discover()
 
         if intent_resolver:
-            intent_resolver.resolve(original, mode, ask_intent, interpreted, pdf_creator=pdf_creator)
+            intent_resolver.resolve(original, mode, ask_intent, interpreted,
+                                    pdf_creator=pdf_creator, services=services)
         else:
             interpreted(None)
 

@@ -14,9 +14,9 @@ def serve_intent(handler, body):
         handler.send_error(server.intent_error)
         return True
     reply = dict.fromkeys(response_format["schema"]["properties"], "none")
-    reply["preferences"] = []
-    if "recordRequests" in reply:
-        reply["recordRequests"] = []
+    for name, field in response_format["schema"]["properties"].items():
+        if field["type"] == "array":
+            reply[name] = []
     reply.update(getattr(server, "intent", {}))
     handler.send_response(200)
     handler.send_header("Content-Type", "text/event-stream")

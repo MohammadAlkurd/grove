@@ -150,6 +150,11 @@ class LoopTest(unittest.TestCase):
         return self.memory.children(parent)[-1]
 
     def send(self, server, question="what are the amber readings?", mcp=True, consent=False, mode="normal"):
+        # The test server's search is a custom MCP operation. Script its
+        # selection independently of the built-in web lookup requirement.
+        if (mcp and (self.xdg / "grove" / "mcp.json").exists()
+                and getattr(server, "intent", {}).get("web") == "search"):
+            server.intent = {**getattr(server, "intent", {}), "services": ["web"]}
         # course memory defaults ON: tests that don't opt in must opt OUT
         # explicitly — exactly what the learner's toggle does
         self.bridge.setCourseEnabled(0, bool(consent), self.provider(server), "demo")
@@ -235,7 +240,7 @@ class LoopTest(unittest.TestCase):
         self.assertFalse(self.bridge.turnRecords())
         self.assertFalse(self.log_calls())
 
-    def test_pdf_instructions_follow_the_enabled_creator(self):
+    def test_creator_is_a_scope_option_and_stays_out_of_unrelated_answers(self):
         written = []
         server = make_loop_server(written, steps=[READY] * 3)
         self.addCleanup(server.server_close)
@@ -252,9 +257,49 @@ class LoopTest(unittest.TestCase):
                 answer = self.tutor_posts(written)[0]["messages"]
                 active = configured and enabled
                 self.assertEqual("PDF creator is enabled" in classifier[0]["content"], active)
-                self.assertEqual("PDF creator is available" in answer[0]["content"], active)
+                self.assertIn("Grove's planner", classifier[0]["content"])
+                self.assertNotIn("Grove's planner", json.dumps(answer))
+                self.assertNotIn("PDF creator is available", answer[0]["content"])
+                self.assertNotIn("latex.create_pdf", json.dumps(answer))
+                self.assertFalse(self.step_posts(written))
                 self.assertEqual(classifier[-1]["content"], question)
                 self.assertFalse(self.log_calls())
+
+    def test_specialist_sees_only_the_planned_service(self):
+        self.seed_note(text="unrelated private reading")
+        self.assertEqual(self.bridge.mcpAddPreset("latex"), "")
+        written = []
+        server = make_loop_server(written, steps=[call_step(tool="latex.create_pdf"), READY])
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        server.intent = {"services": ["web"]}
+        provider = self.provider(server)
+        self.bridge.setCourseEnabled(0, True, provider, "demo")
+        self.bridge._course.chat(0).supplied_rules.append("Unrelated lesson rule")
+        self.bridge.send({"provider": provider, "model": "demo", "mode": "guide", "chatIndex": 0,
+                          "context": "{}", "files": [], "mcp": True,
+                          "shelf": [{"id": "book", "title": "Unrelated handout", "kind": "pdf",
+                                     "path": str(self.xdg / "handout.pdf"), "count": 20}],
+                          "messages": [{"role": "user", "content": "Find the latest amber readings."}]})
+        self.assertEqual(self.wait_terminal(), "finished")
+        planner, = server.intent_posts
+        self.assertIn("Grove's planner", planner["messages"][0]["content"])
+        self.assertNotIn("tools", planner)
+        self.assertNotIn(str(self.server_script), json.dumps(planner))
+        first, retry = self.step_posts(written)
+        context = self.context_of(first)
+        self.assertEqual(context["roles"], ["service operator"])
+        self.assertEqual(context["tutorMode"], "guide")
+        self.assertEqual([t["name"] for t in context["externalTools"]], ["web.search"])
+        self.assertFalse(context["course"])
+        self.assertNotIn("shelf", context)
+        self.assertIn("unknown tool", json.dumps(self.context_of(retry)["steps"]))
+        for body in written:
+            self.assertNotIn("Grove's planner", json.dumps(body))
+            self.assertNotIn("latex.create_pdf", json.dumps(body))
+            self.assertNotIn("unrelated private reading", json.dumps(body))
+            self.assertNotIn("Unrelated lesson rule", json.dumps(body))
+        self.assertFalse(self.log_calls())
 
     def test_quoted_file_instruction_does_not_require_a_pdf(self):
         written = []
@@ -457,6 +502,7 @@ class LoopTest(unittest.TestCase):
     def test_always_allow_auto_first_notes_open_still_reviews(self):
         written = []
         server = make_loop_server(written, steps=[call_step(), READY])
+        server.intent = {"services": ["web"]}
         self.addCleanup(server.shutdown)
         self.send(server, consent=True)
         self.wait_for(lambda: self.bridge.mcpReview() or None, "first review")
@@ -474,6 +520,7 @@ class LoopTest(unittest.TestCase):
         note = self.seed_note()
         written = []
         server = make_loop_server(written, steps=[call_step(), READY])
+        server.intent = {"services": ["web"]}
         self.addCleanup(server.shutdown)
         self.send(server, consent=True)
         self.wait_for(lambda: self.bridge.mcpReview() or None, "first review")
@@ -487,6 +534,7 @@ class LoopTest(unittest.TestCase):
             READY])
         self.addCleanup(server2.shutdown)
         # same port impossible — update consent to the new server
+        server2.intent = {"records": "read", "services": ["web"]}
         self.bridge.setCourseEnabled(0, True, self.provider(server2), "demo")
         self.terminal.clear()
         self.bridge.send({"provider": self.provider(server2), "model": "demo", "mode": "normal",
@@ -505,6 +553,7 @@ class LoopTest(unittest.TestCase):
                  call_step(query="q4"), call_step(query="q5"), call_step(query="q6"), READY]
         written = []
         server = make_loop_server(written, steps=steps)
+        server.intent = {"services": ["web"]}
         self.addCleanup(server.shutdown)
         self.send(server, consent=True)
         for _ in range(5):
@@ -523,6 +572,7 @@ class LoopTest(unittest.TestCase):
         written = []
         server = make_loop_server(written, steps=steps)
         self.addCleanup(server.shutdown)
+        server.intent = {"services": ["web"]}
         self.send(server, consent=True)
         for _ in range(2):
             self.wait_for(lambda: self.bridge.mcpReview() or None, "review")
@@ -539,6 +589,7 @@ class LoopTest(unittest.TestCase):
         written = []
         server = make_loop_server(written, steps=steps)
         self.addCleanup(server.shutdown)
+        server.intent = {"services": ["web"]}
         self.send(server, consent=True)
         self.wait_for(lambda: self.bridge.mcpReview() or None, "review")
         self.bridge.decideMcp("once")
@@ -552,6 +603,7 @@ class LoopTest(unittest.TestCase):
         written = []
         server = make_loop_server(written, steps=steps)
         self.addCleanup(server.shutdown)
+        server.intent = {"services": ["web"]}
         self.send(server, consent=True)
         self.wait_for(lambda: self.bridge.mcpReview() or None, "review")
         self.bridge.decideMcp("skip")
@@ -665,7 +717,8 @@ class LoopTest(unittest.TestCase):
         body = self.tutor_posts(written)[0]
         self.assertIs(self.context_of(body)["memoryAgent"]["available"], False)
         self.assertIn("Memory is read-only", body["messages"][-1]["content"])
-        self.assertEqual(self.step_posts(written)[0]["messages"][-1]["content"], question)
+        self.assertEqual(server.intent_posts[0]["messages"][-1]["content"], question)
+        self.assertFalse(self.step_posts(written))
 
     def test_read_only_answer_keeps_all_tutoring_requests(self):
         written = []
@@ -909,6 +962,7 @@ class LoopTest(unittest.TestCase):
         server = make_loop_server(written, steps=[READY], answer=["A prior answer.", wrapper])
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
+        server.intent = {"services": ["web"]}
         self.send(server, question="How is amber formed?")
         self.assertEqual(self.wait_terminal(), "finished")
         server.intent = {"web": "search"}
@@ -1026,6 +1080,7 @@ class LoopTest(unittest.TestCase):
         written = []
         server = make_loop_server(written, steps=steps)
         self.addCleanup(server.shutdown)
+        server.intent = {"services": ["web"]}
         self.send(server, consent=True)
         # the bad attempt never reaches a review; the corrected one does
         self.wait_for(lambda: self.bridge.mcpReview() or None, "review for corrected call", timeout=15)
@@ -1041,6 +1096,7 @@ class LoopTest(unittest.TestCase):
         written = []
         server = make_loop_server(written, steps=[READY])
         self.addCleanup(server.shutdown)
+        server.intent = {"services": ["web"]}
         self.send(server, mcp=True, consent=False)
         self.assertEqual(self.wait_terminal(), "finished")
         for body in self.step_posts(written):

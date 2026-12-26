@@ -138,6 +138,7 @@ class ShelfFullPathTest(ShelfTest):
 
     def send_and_wait(self, server, shelf, question="explain the multiplexer truth table",
                       mcp=False, mode="normal", timeout=40):
+        server.intent = {"document": "read"}
         provider = {"api": "openai", "port": server.server_port}
         self.bridge.setCourseEnabled(0, True, provider, "demo")
         self.terminal.clear()

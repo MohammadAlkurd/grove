@@ -11,7 +11,7 @@ def result(**values):
 
 
 class IntentTest(unittest.TestCase):
-    def resolve(self, text, *responses, mode="normal", resolver=None, pdf_creator=False):
+    def resolve(self, text, *responses, mode="normal", resolver=None, pdf_creator=False, services=()):
         self.calls = []
         outcome = []
 
@@ -24,10 +24,22 @@ class IntentTest(unittest.TestCase):
                 complete(reply, "")
 
         (resolver or IntentResolver()).resolve(text, mode, ask, lambda *args: outcome.append(args),
-                                               pdf_creator=pdf_creator)
+                                               pdf_creator=pdf_creator, services=services)
         self.assertEqual(len(outcome), 1)
         intent, self.error = outcome[0]
         return intent
+
+    def test_only_configured_services_can_be_assigned(self):
+        services = {"gallery": ["find_images"], "weather": ["forecast"]}
+        invalid = result(services=["unlisted"])
+        reply = result(services=["gallery"], document="read")
+        intent = self.resolve("Use a diagram for this chapter.", invalid, reply, services=services)
+        self.assertEqual(len(self.calls), 2)
+        self.assertEqual(intent.services, ("gallery",))
+        self.assertEqual(intent.roles, ("document reader", "service operator"))
+        self.assertTrue(intent.needs_tools)
+        self.assertTrue(self.resolve("Check this", invalid, invalid).clarification)
+        self.assertNotIn("services", self.calls[0][1]["properties"])
 
     def test_preference_target_does_not_set_the_active_mode(self):
         for mode in ("normal", "teach", "guide"):
@@ -75,6 +87,16 @@ class IntentTest(unittest.TestCase):
                 actual = self.resolve(question, reply, pdf_creator=True)
                 self.assertEqual(actual, expected)
                 self.assertIn("delivery", self.calls[0][1]["required"])
+
+    def test_unused_export_excerpts_cannot_block_reading_or_request_a_write(self):
+        question = "Where do my lab notes say the spare thermometer goes?"
+        for records in ("read", "none", "cancel"):
+            with self.subTest(records=records):
+                reply = result(delivery="none", records=records, recordRequests=[question])
+                intent = self.resolve(question, reply, pdf_creator=True)
+                self.assertEqual(intent, Intent(records=records))
+                self.assertFalse(intent.writable)
+                self.assertEqual(len(self.calls), 1)
 
     def test_record_selection_restores_quoted_data_and_rejects_invented_instructions(self):
         text = 'Make a quiz from mechanics.pdf and ammend “Orbital speed” to “7 km/s”.'

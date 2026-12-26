@@ -192,6 +192,7 @@ class TutorImagesTest(EnvCase):
         (self.xdg / "grove" / "mcp.json").write_text(json.dumps(config))
         written = []
         server = make_loop_server(written, steps=steps)
+        server.intent = {"services": ["img"]}
         self.addCleanup(server.shutdown)
         from desktop.grove import ChatBridge
         memory = PinnedMemory(Path(self.tmp.name) / "memory.db")
@@ -559,6 +560,7 @@ class FetchImageLoopTest(EnvCase):
         (self.xdg / "grove" / "mcp.json").write_text(json.dumps(config))
         written = []
         server = make_loop_server(written, steps=steps, summary=summary)
+        server.intent = {"services": ["combo"]}
         self.addCleanup(server.shutdown)
         from desktop.grove import ChatBridge
         memory = PinnedMemory(Path(self.tmp.name) / "memory.db")

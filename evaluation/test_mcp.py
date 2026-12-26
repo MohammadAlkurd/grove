@@ -203,6 +203,7 @@ class McpTest(unittest.TestCase):
         raise AssertionError("timed out: " + label)
 
     def send_question(self, bridge, server, question="what are the amber readings?", model="demo"):
+        server.intent = {"services": ["web"]}
         # course memory defaults ON now: tests opt out unless they opted in
         # explicitly (enable_course) before calling this
         if not bridge._course.chat(0).consent_key:

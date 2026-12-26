@@ -437,6 +437,7 @@ class TutorRouteTest(unittest.TestCase):
             json.dumps({"action": "ready", "keep": ["s1"]}),
             json.dumps({"action": "ready"}),
         ], written)
+        server.intent = {"records": "read"}
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
         with tempfile.TemporaryDirectory() as directory:
@@ -522,6 +523,7 @@ class TutorRouteTest(unittest.TestCase):
         # deterministic lookup must already have supplied the course records
         written = []
         server = make_server([json.dumps({"action": "ready"})], written)
+        server.intent = {"records": "read"}
         self.addCleanup(server.shutdown)
         with tempfile.TemporaryDirectory() as directory:
             bridge, memory = self.make_env(directory)
@@ -565,6 +567,7 @@ class TutorRouteTest(unittest.TestCase):
     def test_lookup_unicode_hyphen_and_case(self):
         written = []
         server = make_server([json.dumps({"action": "ready"})], written)
+        server.intent = {"records": "read"}
         self.addCleanup(server.shutdown)
         with tempfile.TemporaryDirectory() as directory:
             bridge, memory = self.make_env(directory)
@@ -602,6 +605,7 @@ class TutorRouteTest(unittest.TestCase):
             # (a) router pointlessly re-opens an already-open record
             written = []
             repeat = make_server([json.dumps({"action": "open", "ids": [notes["Convention"]]})], written)
+            repeat.intent = {"records": "read"}
             self.addCleanup(repeat.shutdown)
             provider = self.provider(repeat)
             self.enable_course(bridge, 0, provider, "demo")
@@ -614,6 +618,7 @@ class TutorRouteTest(unittest.TestCase):
             # tutor and the active set, and the error stays visible
             written2 = []
             bad = make_server(["zzz not json at all"], written2)
+            bad.intent = {"records": "read"}
             self.addCleanup(bad.shutdown)
             provider2 = self.provider(bad)
             self.enable_course(bridge, 1, provider2, "demo")
@@ -627,6 +632,7 @@ class TutorRouteTest(unittest.TestCase):
     def test_retry_followup_inherits_prior_user_code(self):
         written = []
         server = make_server([json.dumps({"action": "ready"})], written)
+        server.intent = {"records": "read"}
         self.addCleanup(server.shutdown)
         with tempfile.TemporaryDirectory() as directory:
             bridge, memory = self.make_env(directory)
@@ -680,6 +686,7 @@ class TutorRouteTest(unittest.TestCase):
     def test_turn_invocations_lookup_then_answer_order(self):
         written = []
         server = make_server([json.dumps({"action": "ready"})], written)
+        server.intent = {"records": "read"}
         self.addCleanup(server.shutdown)
         with tempfile.TemporaryDirectory() as directory:
             bridge, memory = self.make_env(directory)
@@ -762,6 +769,7 @@ class TutorRouteTest(unittest.TestCase):
             # best matched content record and SAY so, not 'Selected nothing'
             written = []
             server = make_server([json.dumps({"action": "ready", "keep": [folder]})], written)
+            server.intent = {"records": "read"}
             self.addCleanup(server.shutdown)
             provider = self.provider(server)
             self.enable_course(bridge, 0, provider, "demo")
@@ -785,6 +793,7 @@ class TutorRouteTest(unittest.TestCase):
             folder, notes, similar, skill = self.seed_mica(memory)
             written = []
             server = make_server([json.dumps({"action": "ready", "keep": 5})], written)
+            server.intent = {"records": "read"}
             self.addCleanup(server.shutdown)
             provider = self.provider(server)
             self.enable_course(bridge, 0, provider, "demo")

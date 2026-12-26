@@ -27,6 +27,29 @@ class Intent:
     whole_document: bool = False
     pin_actions: tuple[tuple[str, str], ...] = ()
     record_request: str = ""
+    services: tuple[str, ...] = ()
+
+    @property
+    def needs_tools(self):
+        return self.web or self.delivery != "none" or bool(self.services)
+
+    @property
+    def roles(self):
+        """Each field assigns its own job. A second role prediction could disagree."""
+        jobs = []
+        if self.read:
+            jobs.append("document reader")
+        if self.records == "read":
+            jobs.append("memory reader")
+        if self.web:
+            jobs.append("web researcher")
+        if self.services:
+            jobs.append("service operator")
+        if self.delivery != "none":
+            jobs.append("PDF writer")
+        if self.writable:
+            jobs.append("memory editor")
+        return tuple(jobs) or ("tutor",)
 
     @property
     def writable(self):
@@ -70,13 +93,11 @@ def _record_excerpt(question, start, end):
 
 def _record_instructions(question, excerpts):
     """Restore separate source spans in learner order, excluding the file request."""
-    if not isinstance(excerpts, list):
-        raise ValueError("Use an array for recordRequests.")
     masked = classification_text(question)
     instructions = []
     previous_end = 0
     for excerpt in excerpts:
-        if not isinstance(excerpt, str) or not excerpt.strip():
+        if not excerpt.strip():
             raise ValueError("Copy each separate record instruction as a nonempty string.")
         excerpt = excerpt.strip()
         start = masked.find(excerpt)
@@ -94,8 +115,10 @@ _NUMBER_SPAN = re.compile(
     re.I)
 
 
-def _schema(choices):
+def _schema(choices, services):
     fields = {key: {"type": "string", "enum": list(values)} for key, values in choices.items()}
+    if services:
+        fields["services"] = {"type": "array", "items": {"type": "string", "enum": list(services)}}
     if "delivery" in choices:
         fields["recordRequests"] = {"type": "array", "items": {"type": "string"}}
     fields["preferences"] = {
@@ -151,14 +174,14 @@ def _pin_actions(items, mode):
     return actions
 
 
-def _parse(reply, choices, mode, ranges, spans, question):
+def _parse(reply, choices, mode, ranges, spans, question, schema):
     text = reply.strip()
     fenced = re.fullmatch(r"\x60{3}(?:json)?\s*(.*?)\s*\x60{3}", text, re.I | re.S)
     try:
         data = json.loads(fenced[1] if fenced else text, object_pairs_hook=_unique_fields)
     except (ValueError, RecursionError):
         raise ValueError("Return one JSON object, with no explanation.") from None
-    fields = _schema(choices)["required"]
+    fields = schema["required"]
     if not isinstance(data, dict) or data.keys() != set(fields):
         raise ValueError("Include exactly these fields: " + ", ".join(fields))
     for key, values in choices.items():
@@ -166,6 +189,10 @@ def _parse(reply, choices, mode, ranges, spans, question):
             raise ValueError(f"Use one of these choices for {key}: {json.dumps(values)}.")
 
     actions = _pin_actions(data["preferences"], mode)
+    services = data.get("services", [])
+    if not isinstance(services, list) or any(
+            name not in schema["properties"]["services"]["items"]["enum"] for name in services):
+        raise ValueError("Choose only listed services, or return an empty array.")
     clarification = ""
     if "uncertain" in actions.values():
         clarification = "Which preference would you like to change, and for which mode?"
@@ -177,12 +204,15 @@ def _parse(reply, choices, mode, ranges, spans, question):
         ranges = (spans[document],)
     record_request = ""
     if "delivery" in choices:
+        # Excerpts only disambiguate a separate write during an export. A
+        # copied question in this field cannot authorize or block a lookup.
+        excerpts = data["recordRequests"]
+        if not isinstance(excerpts, list) or not all(isinstance(s, str) for s in excerpts):
+            raise ValueError("Use an array of strings for recordRequests.")
         if data["records"] == "write" and data["delivery"] != "none":
-            record_request = _record_instructions(question, data["recordRequests"])
-        elif data["recordRequests"] != []:
-            raise ValueError("Use [] for recordRequests outside a combined file and record change.")
+            record_request = _record_instructions(question, excerpts)
     return Intent(scopes=tuple(actions), pin_actions=tuple(actions.items()),
-                  record_request=record_request,
+                  record_request=record_request, services=tuple(dict.fromkeys(services)),
                   records=data["records"], web=data["web"] == "search",
                   read=read, ranges=tuple(ranges) if read else (), clarification=clarification,
                   delivery=data.get("delivery", "none"), whole_document=document == "whole")
@@ -194,7 +224,7 @@ class IntentResolver:
     def __init__(self):
         self.result = None
 
-    def resolve(self, question, mode, ask, done, *, pdf_creator=False):
+    def resolve(self, question, mode, ask, done, *, pdf_creator=False, services=()):
         from desktop.tutor import _page_ranges
 
         if self.result is not None:
@@ -216,6 +246,8 @@ class IntentResolver:
             prompt += ('\n\n[Grove: Physical page references detected. Choose document "read" '
                        'if the learner wants to use those pages.]')
 
+        schema = _schema(choices, services)
+
         def finish(intent):
             self.result = intent
             done(intent, "")
@@ -233,7 +265,7 @@ class IntentResolver:
                         done(None, error)
                     return
                 try:
-                    result = _parse(reply, choices, mode, ranges, spans, question)
+                    result = _parse(reply, choices, mode, ranges, spans, question, schema)
                 except ValueError as exc:
                     if not correction:
                         classify(str(exc))
@@ -246,7 +278,7 @@ class IntentResolver:
             message = prompt
             if correction:
                 message += "\n\n[Grove: " + correction + "]"
-            ask(message, complete, _schema(choices) if structured else None)
+            ask(message, complete, schema if structured else None)
 
         if not prompt.strip():
             finish(Intent())

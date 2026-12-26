@@ -211,15 +211,16 @@ class MidChatToolsTest(EnvCase):
         server = make_loop_server(written)
         self.addCleanup(server.shutdown)
         # turn 1: no servers configured at all
-        self.send(server, "search the web for amber")
+        self.send(server, "Make a PDF of my notes.")
         self.assertEqual(self.wait_terminal(), "finished")
         # with zero tools and course memory off, turn 1 goes straight to the
         # answer (no step loop at all) — that is correct behaviour
         written.clear()
         # the user connects a server mid-chat; no restart, same chat index
         self.write_latex_config()
-        history = [{"role": "user", "content": "search the web for amber"},
-                   {"role": "assistant", "content": "I cannot search the web, no tools are connected."}]
+        server.intent = {"delivery": "file"}
+        history = [{"role": "user", "content": "Make a PDF of my notes."},
+                   {"role": "assistant", "content": "I cannot create a PDF, no tools are connected."}]
         self.send(server, "are you sure? please try", messages=history)
         self.assertEqual(self.wait_terminal(40), "finished")
         turn2_steps = self.step_posts(written)
@@ -241,6 +242,7 @@ class MidChatToolsTest(EnvCase):
         unavailable_ready = json.dumps({"action": "ready", "unavailable": "cannot create pdf files"})
         written = []
         server = make_loop_server(written, steps=[unavailable_ready, unavailable_ready])
+        server.intent = {"delivery": "file"}
         self.addCleanup(server.shutdown)
         self.send(server, "make a pdf please")
         self.assertEqual(self.wait_terminal(40), "finished")
@@ -265,6 +267,7 @@ class MidChatToolsTest(EnvCase):
         written = []
         # a turn where a call already ran (calls_used > 0): no nudge
         server = make_loop_server(written, steps=[call_then_ready, unavailable_ready])
+        server.intent = {"delivery": "file"}
         self.addCleanup(server.shutdown)
         self.send(server, "make a pdf please")
         self.wait_for(lambda: self.bridge.mcpReview() or None, "review", timeout=30)
@@ -285,6 +288,7 @@ class MidChatToolsTest(EnvCase):
             "\n<raw name=\"source\">\n\\documentclass{article}\n\\begin{document}\n\\undefinedmacro\n\\end{document}\n</raw>"
         written = []
         server = make_loop_server(written, steps=[bad])
+        server.intent = {"delivery": "file"}
         self.addCleanup(server.shutdown)
         self.send(server, "make a pdf of the fraction notes")
         self.wait_for(lambda: self.bridge.mcpReview() or None, "review", timeout=30)

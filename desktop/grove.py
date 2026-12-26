@@ -2395,7 +2395,7 @@ class ChatBridge(QObject):
             return  # superseded or cancelled while routing
         self._course_turn = None
         index = getattr(self, "_course_index", -1)
-        loop_course = bool(getattr(self, "_loop_course", False))
+        loop_course = bool(getattr(self, "_loop_course", False) and session.get("courseContext", True))
         chat = self._course.chat(index) if (self._course and index >= 0 and loop_course) else None
         if self._turn_memory and "canWrite" in session:
             self._turn_memory["readOnly"] = bool(session.get("withdrawn"))
