@@ -1718,7 +1718,8 @@ class PdfPipelineTest(unittest.TestCase):
 
 
     def _run_fileguard(self, question, database, shelf=None, titles=("Hello", "Hello"), skills=False,
-                       skill_error=False, export_error=False, intent=None, document=None):
+                       skill_error=False, export_error=False, intent=None, document=None,
+                       history=None, memory_request=None):
         import threading
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
         written = []
@@ -1756,7 +1757,10 @@ class PdfPipelineTest(unittest.TestCase):
                     title = titles[count - 1]
                     payload = native_chunks("latex_create_pdf", json.dumps({"source": "hello" + str(count), "title": title}))
                 else:
-                    payload = native_chunks("grove_ready", json.dumps({"reason": "The document exists."}))
+                    ready = {"reason": "The document exists."}
+                    if memory_request:
+                        ready["memoryRequest"] = memory_request
+                    payload = native_chunks("grove_ready", json.dumps(ready))
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
                 self.end_headers()
@@ -1798,7 +1802,7 @@ class PdfPipelineTest(unittest.TestCase):
         bridge._course.route(0, {"api": "openai", "port": server.server_port}, "demo", question,
                              lambda session, error: outcome.update(session=session, error=error),
                              course=skills or bool(intent), mcp=True, flow=FakeFlow(), invocations=activity,
-                             intent_resolver=resolver,
+                             intent_resolver=resolver, messages=history,
                              native_tools=document is None, shelf=shelf)
         deadline = time.time() + 8
         while time.time() < deadline and "session" not in outcome and "error" not in outcome:
@@ -1848,6 +1852,27 @@ class PdfPipelineTest(unittest.TestCase):
         self.assertFalse(outcome["session"]["canWrite"])
         self.assertNotIn("memoryRequest", outcome["session"])
         self.assertEqual([page["page"] for page in outcome["session"]["bookPages"]], [1, 2])
+
+    def test_export_with_confirmed_and_new_preferences_keeps_the_memory_handoff(self):
+        from desktop.intent import Intent
+        history = [{"role": "user", "content": "I like diagrams."},
+                   {"role": "assistant", "content": "Should I start Guide replies with diagrams?"}]
+        current = "Remember that I prefer concise answers in Teach mode."
+        request = "Start Guide replies with diagrams. " + current
+        intent = Intent(scopes=("guide", "teach"), pin_actions=(("guide", "add"), ("teach", "add")),
+                        preference_from_history=True, read=True, ranges=((1, 2),), delivery="file")
+        calls, activity, outcome, written = self._run_fileguard(
+            "Yes, please. " + current + " Make a PDF quiz from pages 1 and 2.", "mixed-preferences.db",
+            shelf=[dict(self.doc, id="fixture", kind="pdf")], titles=("Quiz",),
+            intent=intent, history=history, memory_request=request)
+        self.assertEqual(len(calls), 1, activity)
+        session = outcome["session"]
+        self.assertEqual(session["files"][0]["name"], "quiz.pdf")
+        self.assertEqual(session.get("memoryRequest"), request)
+        self.assertEqual(session["intent"].scopes, ("guide", "teach"))
+        self.assertTrue(session["canWrite"])
+        self.assertNotIn("directChange", session)
+        self.assertIn("canMemoryRequest", written[-1]["messages"][0]["content"])
 
     def test_scoped_export_preserves_only_the_separate_course_request(self):
         from desktop.intent import Intent

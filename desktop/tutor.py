@@ -3687,10 +3687,11 @@ class CourseMemory(QObject):
                 if not exporting and not notes_requested and not (tools and (web_requested or intent and intent.services)):
                     pipe_finish(session)
                     return
-                # A file and a course record are distinct outputs. Isolate the
-                # export even if the model classified it as a memory write.
-                # The final tutor can still hand off an independent request.
-                if exporting and not web_requested and not notes_requested and len(tools) == 1:
+                # An isolated export finishes at the file receipt. A confirmed
+                # preference needs the regular loop to resolve the earlier offer
+                # and hand off all requested changes together.
+                needs_handoff = preference_request and intent and intent.preference_from_history and can_handoff()
+                if exporting and not (web_requested or notes_requested or needs_handoff) and len(tools) == 1:
                     state["pdf_count"] = _scoped_pdf_count(question)
             pages = [dict(page) for page in session.get("bookPages") or [] if isinstance(page, dict)]
             notes = [str(note) for note in session.get("stepNotes") or [] if str(note).strip()]
