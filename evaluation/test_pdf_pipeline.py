@@ -1346,6 +1346,7 @@ class PdfPipelineTest(unittest.TestCase):
                 ("Don't save, store or record this instead of asking me.", False),
                 ("Don't save, store or record this and instead just summarize it.", False),
                 ("Don't save, store or record this and summarize it instead.", False),
+                ("Don't save, store this with my notes and summarize it instead.", False),
                 ("Don't save, store or record this and explain it instead.", False),
                 ("Don't save, record this and solve it instead.", False),
                 ("Don’t save today’s result. In the future, verify sources before you save anything.", False),

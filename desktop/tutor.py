@@ -128,14 +128,15 @@ def memory_read_only(question):
     action = r"\b(?:remember|save|store|record|forget|update|remove|delete|reorganize)\b"
     # A conjunction between bare verbs shares the prohibition ("don't save,
     # store, or record"). A replacement ("update the note instead") starts
-    # a new directive, even when separated by just a comma. An edit may
-    # join details ("date and time") before "instead". Stop at a new
-    # instruction so "and summarize instead" can't lift a prohibition.
+    # a new directive, even when separated by just a comma. Only an update
+    # can supply coordinated fields ("with the date and time"). In "store
+    # this with my notes and summarize it instead", the save is withdrawn.
     detail = r"(?:(?!\b(?:and|or|nor|but|then)\b)[^,;])*"
-    replacement = rf"{detail}(?:\bwith\s+{detail}\band\s+{detail})?\binstead\b(?!\s+of\b)"
+    update_fields = rf"\bupdate\b{detail}\bwith\s+{detail}\band\s+{detail}"
+    replacement = rf"(?:{action}{detail}|{update_fields})\binstead\b(?!\s+of\b)"
     withdrawal = (r"\b(?:do not|don't|dont|never|stop)\s+(?:save|remember|record|store)\b"
                   r"(?:(?:\s*,\s*(?:(?:and|or|nor)\s+)?|\s+(?:and|or|nor)\s+)"
-                  + action + r"(?!" + replacement + r"))*")
+                  rf"(?!{replacement}){action})*")
     verification = r"\b(?:verify|cross[ -]check|fact[ -]check)\b"
     time_scope = r"\b(?:in (?:the )?future|from now on|going forward|next time|always|every time|each time|whenever)\b"
     # Only a fresh directive can supersede a lookup or withdrawal. A later
