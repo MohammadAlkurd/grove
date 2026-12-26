@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from desktop.memory import SCOPE_NODES
 
 
-_PIN_ACTIONS = ("add", "replace", "clear", "uncertain")
+_PIN_ACTIONS = ("add", "replace", "reset", "clear", "uncertain")
 _PIN_TARGETS = (*SCOPE_NODES, "current")
 _CHOICES = {
     "records": ("none", "write", "read", "cancel"),

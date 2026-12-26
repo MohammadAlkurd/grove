@@ -314,6 +314,21 @@ class StagedTest(unittest.TestCase):
         organizer.approve()
         self.assertEqual(memory.note("guide"), "Use metric units.\nalso use hints")
 
+    def test_single_rule_replacement_shows_the_planner_the_other_rules(self):
+        from desktop.intent import Intent
+        before = "Use metric units. Give the answer."
+        after = "Use metric units. Give hints."
+        proposal = json.dumps({"action": "propose", "message": "Change one rule", "changes": [
+            {"op": "pin", "scope": "guide", "text": after}]})
+        organizer, memory, written = self.drive(
+            [proposal], ["Replace my Guide rule about answers with hints. Keep my other rules."],
+            intent=Intent(scopes=("guide",), pin_actions=(("guide", "replace"),)),
+            memory_setup=lambda db: db.save("guide", "", before))
+        self.assertEqual(self.context_of(written[0])["opened"][0]["text"], before)
+        self.assertEqual(memory.note("guide"), before)
+        organizer.approve()
+        self.assertEqual(memory.note("guide"), after)
+
     def test_mode_qualified_edit_replaces_the_existing_preference(self):
         for prefix, rule in (("Update the Guide mode preference to say ", "I prefer hints, not full answers"),
                              ("Please change my guided mode preference to ", "I want hints instead of answers")):

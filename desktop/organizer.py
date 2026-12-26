@@ -330,8 +330,9 @@ class Organizer(QObject):
 
     def _preference_resets(self, scopes):
         if self._intent and self._intent.pin_actions and not self._corrections:
-            return {scope: action.title() for scope, action in self._intent.pin_actions
-                    if scope in scopes and action in ("clear", "replace")}
+            resets = {"clear": "Clear", "reset": "Replace"}
+            return {scope: resets[action] for scope, action in self._intent.pin_actions
+                    if scope in scopes and action in resets}
         return preference_reset_tasks(self._original, scopes)
 
     def _prepare_preferences(self):
@@ -353,7 +354,7 @@ class Organizer(QObject):
         if parsed and self._intent and self._intent.pin_actions:
             # Only use the direct path if the extracted text agrees with
             # every requested operation. Otherwise let the planner propose it.
-            if any(bool(parsed[0][scope]) == (action == "clear")
+            if any(action == "replace" or bool(parsed[0][scope]) == (action == "clear")
                    for scope, action in self._intent.pin_actions):
                 parsed = None
         if parsed is None:
@@ -464,7 +465,8 @@ class Organizer(QObject):
                     'the requested folder ID for a nested record. Pins cannot be parents.')
         remaining = {SCOPE_NODES[scope]: resets.get(scope, "Update") for scope in scopes if scope not in staged}
         return ("Remaining preference targets: " + json.dumps(remaining)
-                + ". Write only the new rule for a replacement. Use empty text for Clear. Keep independent records separate.")
+                + ". For Update, return the full text including unrelated rules on the same pin. "
+                "For Replace, write only the new rules. Use empty text for Clear. Keep independent records separate.")
 
     def _dispatch(self, provider, model, repeated=None, format_error=None):
         # the previous call ended when its reply was handled; close it before
