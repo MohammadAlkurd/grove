@@ -790,36 +790,19 @@ pub(crate) mod tests {
         assert_eq!(models[0].vision, Some(true));
         assert_eq!(models[1].vision, Some(false));
         assert_eq!(models[2].vision, Some(false));
-        assert_eq!(
-            models[0].options,
-            vec![
-                json!(false),
-                json!(true),
-                json!("low"),
-                json!("medium"),
-                json!("high")
-            ]
-        );
+        assert_eq!(models[0].options, vec![json!(false), json!(true)]);
         assert!(models[1..].iter().all(|m| m.options.is_empty()));
         let empty = json!({"result":[{"name":"@cf/meta/paid-only"}]});
         assert!(cf.parse_models(&empty, "result", "name").is_err());
 
         let details = cf.details("@cf/google/gemma-4-26b-a4b-it").unwrap();
         assert_eq!(details.vision, Some(true));
-        assert_eq!(
-            details.options,
-            vec![
-                json!(false),
-                json!(true),
-                json!("low"),
-                json!("medium"),
-                json!("high")
-            ]
-        );
+        assert_eq!(details.options, vec![json!(false), json!(true)]);
         details.validate(&json!(null), false).unwrap();
         details.validate(&json!(null), true).unwrap();
         details.validate(&json!(false), false).unwrap();
-        details.validate(&json!("low"), false).unwrap();
+        details.validate(&json!(true), false).unwrap();
+        assert!(details.validate(&json!("low"), false).is_err());
         assert!(details.validate(&json!("none"), false).is_err());
         let other = cf.details("@cf/zai-org/glm-4.7-flash").unwrap();
         assert_eq!(other.vision, Some(false));
