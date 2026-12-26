@@ -3098,8 +3098,6 @@ class CourseMemory(QObject):
                                       and preference_request
                                       and not _context_dependent_memory_request(typed_request)
                                       and 0 < len(typed_request) <= MEMORY_REQUEST_LIMIT)
-                    if separate_preference and typed_fallback:
-                        request_text = typed_request
                     oversized_request = (course and can_handoff() and not typed_fallback
                                          and not state.get("stage")
                                          and len(request_text) > MEMORY_REQUEST_LIMIT)
@@ -3188,7 +3186,12 @@ class CourseMemory(QObject):
                             session["suggestion"] = candidate_text
                     if parsed.get("assume") is True:
                         session["assume"] = True
-                    if (course and can_handoff() and request_text
+                    if typed_fallback and (separate_preference or preference_reset_requested(typed_request)):
+                        # A paraphrase by either model call can drop the reset
+                        # or put an unanswered web query back into the edit.
+                        session["memoryRequest"] = typed_request
+                        session["typedPreference"] = True
+                    elif (course and can_handoff() and request_text
                             and len(request_text) <= MEMORY_REQUEST_LIMIT
                             and not state.get("stage")):
                         session["memoryRequest"] = request_text

@@ -485,6 +485,23 @@ class LoopTest(unittest.TestCase):
         self.assertFalse(self.log_calls())
         self.assertFalse(self.tutor_posts(written))
 
+    def test_reset_survives_both_model_handoffs(self):
+        from unittest.mock import patch
+        written = []
+        question = "Reset my preferences and remember that I prefer concise answers in all chats."
+        ready = json.dumps({"action": "ready", "memoryRequest": "Remember that the user prefers concise answers."})
+        answer = ("Preparing that for review. "
+                  "<memory_request>Subject: General preferences. User prefers concise answers.</memory_request>")
+        server = make_loop_server(written, steps=[ready], answer=answer)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        with patch.object(self.bridge, "requestMemory") as handoff:
+            self.send(server, question=question, mcp=False, consent=True)
+            self.assertEqual(self.wait_terminal(), "finished")
+            handoff.assert_called_once()
+            self.assertEqual(handoff.call_args.args[3], question)
+        self.assertNotIn("memory_request", self.bridge.answer)
+
     def test_declined_live_search_cannot_invent_a_source_or_retry(self):
         written = []
         server = make_loop_server(written, steps=[call_step(), call_step(), call_step(), READY],

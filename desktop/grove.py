@@ -2560,6 +2560,8 @@ class ChatBridge(QObject):
             request = session.get("memoryRequest")
             if isinstance(request, str) and request.strip():
                 self._turn_route_mem_request = request.strip()
+                if self._turn_memory:
+                    self._turn_memory["typedPreference"] = session.get("typedPreference", False)
         # Normal answers can survive lookup failures. A context limit that
         # persists after the no-thinking retry also prevents the answer.
         if error and "Context limit reached" in error:
@@ -3165,8 +3167,11 @@ class ChatBridge(QObject):
         if tail:
             self.answer += tail
             self.delta.emit(tail)
-        if (getattr(self, "_turn_memory", None) or {}).get("readOnly"):
+        consent = getattr(self, "_turn_memory", None) or {}
+        if consent.get("readOnly"):
             return
+        if route_request and consent.get("typedPreference"):
+            request = route_request
         if request or route_request:
             self._turn_mem_request = request or route_request
             if not self.answer.strip():
