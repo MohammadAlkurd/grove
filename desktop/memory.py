@@ -678,6 +678,8 @@ class PinnedMemory:
                     edge_id = batch_edges.get(pair)
                     if edge_id is None:
                         raise MemoryError("That link does not exist.")
+                    if any(c["id"] == target and c["_edge"] == edge_id for c in pending_creates):
+                        raise MemoryError("A new node's initial parent link cannot be removed in the same proposal. Create it directly in the final destination instead.")
                     edge_deltas.append({"id": edge_id, "parent": parent, "child": target, "added": False})
                     edge_pairs.discard(pair)
                     batch_unlinked.add(pair)

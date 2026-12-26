@@ -716,6 +716,23 @@ class PdfPipelineTest(unittest.TestCase):
         self.assertIn(note["id"], [item["id"] for item in memory.children(folder["id"])])
         self.assertNotIn(note["id"], [item["id"] for item in memory.children("root")])
 
+    def test_create_then_unlink_initial_parent_is_rejected_before_approval(self):
+        from desktop.memory import PinnedMemory
+        memory = PinnedMemory(self.root / "memory-create-move.db")
+        ops = [
+            {"op": "create", "id": "new1", "parent": "root", "kind": "folder",
+             "title": "Physics", "text": ""},
+            {"op": "create", "id": "new2", "parent": "root", "kind": "note",
+             "title": "Exam deadline", "text": "The exam is next Monday."},
+            {"op": "unlink", "parent": "root", "target": "new2"},
+            {"op": "link", "parent": "new1", "target": "new2"},
+        ]
+        prepared = memory.prepare(ops, ["root"], memory.head())
+        self.assertIn("Create it directly in the final destination", prepared.get("error", ""))
+        err = memory.apply(ops, ["root"], memory.head(), author="test")
+        self.assertIn("Create it directly in the final destination", err)
+        self.assertNotIn("Physics", [item["title"] for item in memory.children("root")])
+
 
     def test_failed_memory_planner_retry_preserves_staged_work(self):
         import threading
