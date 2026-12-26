@@ -1725,6 +1725,13 @@ class PdfPipelineTest(unittest.TestCase):
         self.assertEqual(calls, [], activity)
         self.assertEqual([p["page"] for p in outcome["session"]["bookPages"]], list(range(1, 11)))
 
+    def test_page_for_the_answer_is_a_worksheet_layout(self):
+        question = "Create a PDF worksheet from pages 1-2. Use a separate page for the answer."
+        calls, activity, outcome, _ = self._run_fileguard(
+            question, "worksheet-layout.db", shelf=[dict(self.doc, id="fixture", kind="pdf")])
+        self.assertEqual(len(calls), 1, activity)
+        self._check_pdf_receipt(question, outcome["session"], "Created hello.pdf (1 page).")
+
     def test_exam_with_a_separate_question_keeps_the_answer_step(self):
         for number, request in enumerate((
                 "Create a PDF exam from pages 1-2 and explain the key points here.",

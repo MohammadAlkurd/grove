@@ -881,9 +881,9 @@ def _file_only_pdf_request(question):
                        r"(?:an?|one|single|two|2)\s+(?:(?:exam|quiz|worksheet|separate)\s+)?pdfs?\b", text)
     if not request or "?" in text:
         return False
-    # "In the answer, include the source page" asks for a chat reply even
-    # though every individual word can occur in a PDF specification.
-    if re.search(r"\b(?:in|for|as)\s+(?:(?:the|your|a|an)\s+)?answer\b(?![ -]key\b)", text):
+    # "In the answer" specifies where to reply. "A page for the answer"
+    # specifies how to lay out the PDF.
+    if re.search(r"\b(?:in|as)\s+(?:the|your)\s+answer\b(?![ -]key\b)", text):
         return False
     # Unknown words could describe another task. Leave those to the tutor.
     return _PDF_SPEC_WORDS.issuperset(re.findall(r"[^\W\d_]+", text[request.end():]))
