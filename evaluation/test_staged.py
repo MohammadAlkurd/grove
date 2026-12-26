@@ -233,6 +233,8 @@ class StagedTest(unittest.TestCase):
         reset = "Reset my preferences and remember that I prefer concise answers in all chats."
         copied_pin = "Use metric units. Prefer concise answers in all chats."
         for request, copied in ((reset, None), (reset, copied_pin), (reset, reset),
+                                (reset.replace(" and remember", " but remember"), copied_pin),
+                                (reset.replace(" and remember", ", but please remember"), copied_pin),
                                 (reset.replace(" and remember", ", then remember"), ""),
                                 (reset.replace(" and remember", ", then remember"), copied_pin),
                                 (reset.replace(" and remember", " and then remember"), copied_pin)):

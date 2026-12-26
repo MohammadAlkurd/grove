@@ -210,6 +210,7 @@ _PREFERENCE_TARGET = (rf"(?:(?:my|the|your|saved|existing|user|response|{_PREFER
                       rf"(?:\s+(?:for|in)\s+(?:the\s+)?{_PREFERENCE_MODE}[ -](?:modes?|chats?)\b)?")
 _PREFERENCE_RESET = rf"reset\s+{_PREFERENCE_TARGET}"
 _PREFERENCE_LEAD = r"(?:(?:can|could|will|would) you\s+)?(?:please\s+)?"
+_PREFERENCE_CONNECTOR = r"(?:and|but|then|however)"
 # "All preferences in Guide mode" quantifies the preferences within Guide.
 # A shared scope quantifies the chats or modes instead, as in "every mode".
 _PREFERENCE_SCOPE = (rf"\b(?:({_PREFERENCE_MODE})[ -](?:chats?|modes?)"
@@ -259,7 +260,7 @@ def preference_scopes(text):
 def preference_reset_requested(text, *, scope=None, full=False):
     text = preference_directives(text)
     resets = re.finditer(
-        r"(?:^|[.!?;:,\n]|\b(?:then|and|but|however|please)\b)\s*" + _PREFERENCE_LEAD + _PREFERENCE_RESET,
+        rf"(?:^|[.!?;:,\n]|\b(?:{_PREFERENCE_CONNECTOR}|please)\b)\s*" + _PREFERENCE_LEAD + _PREFERENCE_RESET,
         text, re.I)
     for reset in resets:
         # Only the reset phrase sets its target. A later addition can name another pin.
@@ -268,7 +269,7 @@ def preference_reset_requested(text, *, scope=None, full=False):
             continue
         # A reset of one preference can legitimately retain the rest of a pin.
         if not full or (reset[1].lower().endswith("s") and re.match(
-                r"\s*[,.;]?\s*(?:and\s+)?(?:then\s+)?(?:please\s+)?(?:remember|save|store|record)\b",
+                rf"\s*[,.;:]?\s*(?:{_PREFERENCE_CONNECTOR},?\s+)*{_PREFERENCE_LEAD}(?:remember|save|store|record)\b",
                 text[reset.end():], re.I)):
             return True
     return False
