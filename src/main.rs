@@ -283,7 +283,7 @@ fn native_tool_definitions(turn: &Turn) -> Vec<NativeTool> {
         out.push(NativeTool {
             wire_name: "grove_memory".into(),
             original_name: "grove_memory".into(),
-            description: "Prepare 1-3 small memory operations for learner review. Open affected records first. Each create operation is one complete node: never split a note into separate title/text operations. Parents, edit targets and link endpoints must be opened records or earlier temporary creates. Save exact learner statements, not guesses. Do not use this for response preferences or larger reorganizing; finish with grove_ready and set memoryRequest so Grove's memory planner handles them.".into(),
+            description: "Prepare 1-3 small memory operations for learner review. Open affected records first. Each create operation is one complete node: never split a note into separate title/text operations. edit changes text only. To move a node, use unlink from its old parent and link under its new parent in the same batch; do not edit unless the text changes. Parents, edit targets and link endpoints must be opened records or earlier temporary creates. Save exact learner statements, not guesses. Do not use this for response preferences or larger reorganizing; finish with grove_ready and set memoryRequest so Grove's memory planner handles them.".into(),
             schema: json!({
                 "type":"object",
                 "properties":{

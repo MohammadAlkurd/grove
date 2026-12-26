@@ -564,6 +564,34 @@ class PdfPipelineTest(unittest.TestCase):
         self.assertEqual([page["page"] for page in outcome["session"].get("bookPages") or []], [1])
 
 
+    def test_memory_move_batch_allows_unlink_before_link(self):
+        from desktop.memory import PinnedMemory
+        memory = PinnedMemory(self.root / "memory-move.db")
+        err = memory.apply([
+            {"op": "create", "id": "new1", "parent": "root", "kind": "note",
+             "title": "Exam deadline", "text": "The exam is next Monday."},
+            {"op": "create", "id": "new2", "parent": "root", "kind": "folder",
+             "title": "Physics", "text": ""},
+        ], opened=["root"], head=memory.head(), author="setup")
+        self.assertEqual(err, "")
+        children = memory.children("root")
+        note = next(item for item in children if item["title"] == "Exam deadline")
+        folder = next(item for item in children if item["title"] == "Physics")
+        opened = ["root", note["id"], folder["id"]]
+        move = [
+            {"op": "edit", "id": note["id"], "text": "The exam is next Monday."},
+            {"op": "unlink", "parent": "root", "target": note["id"]},
+            {"op": "link", "parent": folder["id"], "target": note["id"]},
+        ]
+        prepared = memory.prepare(move, opened, memory.head())
+        self.assertNotIn("error", prepared, prepared)
+        self.assertEqual([item["action"] for item in prepared["review"]], ["unlink", "link"])
+        err = memory.apply(move, opened, memory.head(), author="test")
+        self.assertEqual(err, "")
+        self.assertIn(note["id"], [item["id"] for item in memory.children(folder["id"])])
+        self.assertNotIn(note["id"], [item["id"] for item in memory.children("root")])
+
+
     def test_native_ready_memory_request_is_returned_for_handoff(self):
         import threading
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -610,7 +638,7 @@ class PdfPipelineTest(unittest.TestCase):
             QTest.qWait(30)
         self.assertIn("session", outcome, outcome)
         self.assertEqual(outcome["session"].get("memoryRequest"),
-                         "remember that I prefer metric units")
+                         "Remember that the learner prefers metric units. (Response preferences)")
         request = next(body for body in written if body.get("stream"))
         ready = next(tool["function"] for tool in request["tools"]
                      if tool["function"]["name"] == "grove_ready")

@@ -525,6 +525,10 @@ class PinnedMemory:
                         stack.append(p)
             return result
 
+        future_links = {}
+        for future in ops:
+            if isinstance(future, dict) and future.get("op") == "link" and isinstance(future.get("target"), str):
+                future_links[future["target"]] = future_links.get(future["target"], 0) + 1
         pending_creates = []
         batch_edges = {}  # (parent, child) -> edge_id, including pre-existing and batch-created
         for edge_id, pair in edges.items():
@@ -608,12 +612,17 @@ class PinnedMemory:
                     raise MemoryError("The proposal writes the same node twice.")
                 before = updates.get(node, nodes[node]["content"])
                 if before == text:
+                    if len(ops) > 1:
+                        continue  # a redundant edit inside a structural move changes nothing
                     raise MemoryError("The proposal does not change anything.")
                 updates[node] = text
                 written_nodes.add(node)
                 review.append({"action": "edit", "label": f'Edit "{nodes[node]["title"]}"',
                                "title": nodes[node]["title"], "before": before, "after": text})
             elif kind in ("link", "unlink"):
+                raw_target = op.get("target")
+                if kind == "link" and isinstance(raw_target, str):
+                    future_links[raw_target] = max(0, future_links.get(raw_target, 0) - 1)
                 parent = resolve(op.get("parent"))
                 target = resolve(op.get("target"))
                 if not isinstance(parent, str) or not isinstance(target, str) or parent == target:
@@ -653,7 +662,8 @@ class PinnedMemory:
                         raise MemoryError("That link does not exist.")
                     if target in BUILTIN:
                         raise MemoryError("Built-in memory structure cannot be changed.")
-                    remaining = sum(1 for p, c in edge_pairs if c == target) - 1
+                    remaining = (sum(1 for p, c in edge_pairs if c == target) - 1
+                                 + (future_links.get(raw_target, 0) if isinstance(raw_target, str) else 0))
                     if remaining == 0:
                         raise MemoryError("A node cannot lose its only parent.")
                     edge_id = batch_edges.get(pair)

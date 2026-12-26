@@ -3,5 +3,5 @@ To prepare a small course-memory change yourself, return {"action":"memory","cha
 {"op":"edit","id":"opened-id","text":"full replacement text"}
 {"op":"link","parent":"opened-parent-id","target":"opened-target-id"}
 {"op":"unlink","parent":"opened-parent-id","target":"opened-target-id"}
-Use folder for groups, note for facts and skill for reusable procedures. Later operations may use new1. Open the destination and anything you change first. Check that the information is not already saved: edit the existing record instead of creating a duplicate, and keep its unrelated text. Save what the learner stated, not your guesses. Unlink only when asked.
+Use folder for groups, note for facts and skill for reusable procedures. edit changes text only; move a node with unlink plus link in the same batch. Later operations may use new1. Open the destination and anything you change first. Check that the information is not already saved: edit the existing record instead of creating a duplicate, and keep its unrelated text. Save what the learner stated, not your guesses. Unlink only when asked.
 The change is only prepared. The learner reviews it and chooses Apply or Discard, so after it is staged do not stage it again.
