@@ -417,10 +417,15 @@ impl Provider {
         Ok(model)
     }
 
-    pub fn details_for_generation(&self, id: &str, images: bool) -> Result<Model> {
+    pub fn details_for_generation(
+        &self,
+        id: &str,
+        images: bool,
+        known_vision: Option<bool>,
+    ) -> Result<Model> {
         let mut model = self.details(id)?;
         if images && self.cloud.is_none() && self.api == Api::OpenAi && model.vision.is_none() {
-            model.vision = self.probe_vision(&model.id);
+            model.vision = known_vision.or_else(|| self.probe_vision(&model.id));
         }
         Ok(model)
     }

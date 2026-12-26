@@ -66,6 +66,8 @@ struct Turn {
     session: bool,
     #[serde(default)]
     native_tools: bool,
+    #[serde(default)]
+    vision: String,
 }
 
 fn compatible_message(message: &Message) -> Value {
@@ -1146,9 +1148,14 @@ fn chat(mut turn: Turn) -> Result<()> {
         },
     );
     let has_images = turn.messages.iter().any(|m| !m.images.is_empty());
+    let known_vision = match turn.vision.as_str() {
+        "yes" => Some(true),
+        "no" => Some(false),
+        _ => None,
+    };
     let model = turn
         .provider
-        .details_for_generation(&turn.model, has_images)?;
+        .details_for_generation(&turn.model, has_images, known_vision)?;
     model.validate(&turn.think, has_images)?;
     turn.model = model.id().to_string();
     let cloud = turn.provider.is_cloud();

@@ -3076,7 +3076,8 @@ class CourseMemory(QObject):
             # re-entered external tool call can execute.
             completed = {"done": False}
             turn = {"provider": injected, "model": model, "mode": mode,
-                    "context": "{}", "messages": messages, "think": think}
+                    "context": "{}", "messages": messages, "think": think,
+                    "vision": state.get("vision", "unknown")}
 
             def drain():
                 while process.canReadLine():
