@@ -3046,13 +3046,19 @@ class ChatBridge(QObject):
             self.finished.emit(self.result, [])
             self._handoff_memory_request()
             return
-        # rendered textbook pages join only the final answer's user message —
-        # popped here, after retrieval planning, so MCP never receives them
+        # Attach page images and the current memory state only to the wire
+        # copy of the final question. Neither belongs in history or MCP.
         book_images = turn.pop("bookImages", None) or []
-        if book_images and turn.get("messages"):
+        read_only = agent_available and consent.get("readOnly")
+        if (book_images or read_only) and turn.get("messages"):
             final = dict(turn["messages"][-1])
-            final["images"] = list(final.get("images") or []) + list(book_images)
-            turn["messages"] = list(turn["messages"][:-1]) + [final]
+            if book_images:
+                final["images"] = list(final.get("images") or []) + list(book_images)
+            if read_only:
+                final["content"] += ("\n\n[Grove: Memory is read-only this turn. Ignore any withdrawn edits. "
+                                     "Answer directly using the supplied facts. If asked to summarize them, "
+                                     "give only the summary. No note was changed. Omit memory requests.]")
+            turn = dict(turn, messages=[*turn["messages"][:-1], final])
         self._turn_invocations.append({"label": "Answer", "running": True, "kind": "answer",
                                        "thinking": "", "summary": "Answering…", "error": ""})
         self.worker.start(str(WORKER), [])

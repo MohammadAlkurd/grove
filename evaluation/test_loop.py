@@ -487,6 +487,25 @@ class LoopTest(unittest.TestCase):
         self.assertFalse(self.log_calls())
         self.assertFalse(self.tutor_posts(written))
 
+    def test_withdrawn_edit_is_read_only_in_the_final_answer(self):
+        from unittest.mock import patch
+        written = []
+        question = "Don't save, update the note with the result and just summarize it instead."
+        ready = json.dumps({"action": "ready", "memoryRequest": "Update the note."})
+        answer = "The train took 30 minutes. <memory_request>Update the note.</memory_request>"
+        server = make_loop_server(written, steps=[ready], answer=answer)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        with patch.object(self.bridge, "requestMemory") as handoff:
+            self.send(server, question=question, mcp=False, consent=True)
+            self.assertEqual(self.wait_terminal(), "finished")
+            handoff.assert_not_called()
+        self.assertEqual(self.bridge.answer.strip(), "The train took 30 minutes.")
+        body = self.tutor_posts(written)[0]
+        self.assertIs(self.context_of(body)["memoryAgent"]["available"], False)
+        self.assertIn("Memory is read-only", body["messages"][-1]["content"])
+        self.assertEqual(self.step_posts(written)[0]["messages"][-1]["content"], question)
+
     def test_reset_survives_both_model_handoffs(self):
         from unittest.mock import patch
         written = []
