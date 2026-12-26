@@ -669,23 +669,29 @@ class Organizer(QObject):
             "reason": {"type": "string", "minLength": 1, "maxLength": 400}}}
         schema_say = {"type": "object", "required": ["message"], "properties": {
             "message": {"type": "string", "minLength": 1, "maxLength": 4000}}}
+        open_description = ("Read 1-4 missing records from availableToOpen. "
+                            "For missing preferences open pinned if needed, then the relevant pin IDs. "
+                            "Read skills only for reusable procedures.")
+        propose_description = (f"Stage one change each for {', '.join(self._current)} only. "
+                               "Leave later tasks for the next call. For preferences use op pin "
+                               "with scope all, normal, teach or guide and full replacement text.")
+        scopes = ", ".join(_PIN_SCOPES[node] for node in self._opened if node in _PIN_SCOPES)
+        if scopes:
+            open_description = f"Read missing records only from availableToOpen. These pin scopes are already open: {scopes}."
+            propose_description += f" Already open for op pin: {scopes}."
         always = lambda context=None: True
         current_ready = lambda context=None: bool(self._current)
         return ToolRegistry([
-            Tool(name="open", description=("Read 1-4 missing records from availableToOpen. Use opened pins directly. "
-                                           "For missing preferences open pinned if needed, then the relevant pin IDs. "
-                                           "Read skills only for reusable procedures."),
+            Tool(name="open", description=open_description,
                  input_schema=schema_open, roles=frozenset({"organizer.plan", "organizer.execute"}),
                  effect="read", approval=False, retryable=False, result_type="json",
                  available=open_available, execute=do_open),
-            Tool(name="plan", description=("Submit or revise the ordered task plan. Combine response preferences "
-                                           "for the same scope in one update to its existing pin."),
+            Tool(name="plan", description=("Plan one task per write. Combine all preferences for a pin scope "
+                                           "into one task. Only the learner can save by choosing Apply."),
                  input_schema=schema_plan, roles=frozenset({"organizer.plan"}),
                  effect="read", approval=False, retryable=False, result_type="json",
                  available=always, execute=do_plan),
-            Tool(name="propose", description=f"Stage one change each for {', '.join(self._current)} only. "
-                                             "Leave later tasks for the next call. For preferences use op pin "
-                                             "with scope all, normal, teach or guide and full replacement text.",
+            Tool(name="propose", description=propose_description,
                  input_schema=schema_propose, roles=frozenset({"organizer.execute"}),
                  effect="stage", approval=False, retryable=False, result_type="json",
                  available=current_ready, execute=do_propose),
@@ -754,6 +760,16 @@ class Organizer(QObject):
             rejection = self._ops_filter(changes)
             if rejection:
                 return {"error": rejection}
+        # A model may plan the preference and the pin update as two writes.
+        # Let the planner remove a redundant task while retaining validated work.
+        for tid, change in zip(self._current, changes):
+            if not isinstance(change, dict) or change.get("op") != "pin":
+                continue
+            prior = next((t["id"] for t in self._tasks if t["status"] == "done" and t["changes"] == [change]), None)
+            if prior:
+                return {"replanRequired": True,
+                        "error": f"{tid} repeats the pin update staged by {prior}. Keep {prior} unchanged. "
+                                 f"Remove {tid} if it only repeats {prior}. Keep any other requested writes."}
         cumulative = self._staged_ops + changes
         prepared = self._memory.prepare(cumulative, list(self._opened.keys()), self._send_head)
         if "error" in prepared:
@@ -781,10 +797,10 @@ class Organizer(QObject):
         self._error = reason + " Correct or adjust your request to continue; nothing is saved without approval."
         self._phase = ""
 
-    def _staged_soft_fail(self, provider, model, reason):
-        """One targeted retry with feedback, then one bounded replan, then pause."""
+    def _staged_soft_fail(self, provider, model, reason, *, replan=False):
+        """Retry a bad action once, replan a bad task list once, then pause."""
         self._close_invocation("Rejected", reason)
-        if not self._task_retried:
+        if not replan and not self._task_retried:
             self._task_retried = True
             self._last_result = {"error": reason}
             self._dispatch(provider, model)
@@ -822,7 +838,8 @@ class Organizer(QObject):
                 result = self._proposal_size_error(args.get("changes")) or result
             return self._staged_soft_fail(provider, model, result)
         if isinstance(result, dict) and result.get("error"):
-            return self._staged_soft_fail(provider, model, result["error"])
+            return self._staged_soft_fail(provider, model, result["error"],
+                                          replan=result.get("replanRequired", False))
         # every successful step leaves a truthful compact result for the next call
         if isinstance(result, dict):
             self._last_result = {k: v for k, v in result.items() if k != "error"}

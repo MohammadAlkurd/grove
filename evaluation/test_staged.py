@@ -175,6 +175,25 @@ class StagedTest(unittest.TestCase):
         assistant_text = "\n".join(m["text"] for m in organizer.state["messages"] if m["role"] == "assistant")
         self.assertNotIn("Note added to memory.", assistant_text)
 
+    def test_repeated_pin_proposal_replans_without_losing_the_staged_preference(self):
+        first = {"id": "T1", "title": "Set response preference", "depends": []}
+        duplicate = {"id": "T2", "title": "Update all-mode pin", "depends": ["T1"]}
+        plan = json.dumps({"action": "plan", "tasks": [first, duplicate]})
+        proposal = json.dumps({"action": "propose", "message": "Update preference", "changes": [
+            {"op": "pin", "scope": "all", "text": "Use concise answers and metric units."}]})
+        corrected = json.dumps({"action": "plan", "tasks": [first]})
+        organizer, memory, written = self.drive([plan, proposal, proposal, corrected],
+            ["Remember that I prefer concise answers and metric units in all chats."])
+        context = self.context_of(written[3])
+        self.assertTrue(context["lastResult"]["replanRequired"])
+        self.assertIn("T2", context["lastResult"]["error"])
+        self.assertIn("T1", context["lastResult"]["error"])
+        self.assertEqual(len(written), 4)
+        self.assertEqual(len(organizer.state["proposal"]), 1)
+        self.assertEqual(memory.note("all"), "")
+        organizer.approve()
+        self.assertEqual(memory.note("all"), "Use concise answers and metric units.")
+
     def test_future_task_feedback_reaches_the_next_proposal(self):
         combined = json.loads(PROP1)
         combined["changes"].extend(json.loads(PROP2)["changes"])
