@@ -578,7 +578,8 @@ class PinnedMemory:
                         or nkind not in CREATE_KINDS or not isinstance(parent, str)):
                     raise MemoryError("The proposal contains an invalid new node.")
                 if not is_open(parent):
-                    raise MemoryError("A new node's destination was not opened first.")
+                    shown = str(parent)[:60]
+                    raise MemoryError("A new node's destination %r was not opened first. Use the exact opened parent id (root is the Memory root), not its title." % shown)
                 if parent not in nodes and parent not in [c["id"] for c in pending_creates]:
                     raise MemoryError("A new node's destination does not exist.")
                 title = title.strip()
@@ -629,8 +630,12 @@ class PinnedMemory:
                 target = resolve(op.get("target"))
                 if not isinstance(parent, str) or not isinstance(target, str) or parent == target:
                     raise MemoryError("The proposal contains an invalid link change.")
-                if not is_open(parent) or not is_open(target):
-                    raise MemoryError("A link endpoint was not opened first.")
+                if not is_open(parent):
+                    shown = str(parent)[:60]
+                    raise MemoryError("The link parent %r was not opened first. Use the exact opened parent id, not its title." % shown)
+                if not is_open(target):
+                    shown = str(target)[:60]
+                    raise MemoryError("The link target %r was not opened first. Use the exact opened target id, not its title." % shown)
                 if target in BUILTIN:
                     raise MemoryError("Built-in memory nodes cannot be linked elsewhere.")
                 if parent not in nodes and parent not in [c["id"] for c in pending_creates]:

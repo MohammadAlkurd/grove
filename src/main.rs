@@ -229,7 +229,7 @@ fn memory_create_schema(
         "properties":{
             "op":{"const":"create"},
             "id":{"type":"string","pattern":format!("^new[1-{max_temporary}]$"),"description":id_description},
-            "parent":{"type":"string","description":"Opened parent/folder id, or an earlier temporary create id."},
+            "parent":{"type":"string","description":"Exact opened parent/folder id (root is the Memory root), or an earlier temporary create id; never a title."},
             "kind":{"type":"string","enum":["folder","note","skill"]},
             "title":{"type":"string","maxLength":80,"description":"Short node label; never the fact itself."},
             "text":{"type":"string","maxLength":3000,"description":text_description}
@@ -255,8 +255,8 @@ fn memory_edge_schema(op: &str) -> Value {
         "type":"object","additionalProperties":false,
         "properties":{
             "op":{"const":op},
-            "parent":{"type":"string","description":"Opened parent record id, or an earlier temporary create id."},
-            "target":{"type":"string","description":"Opened target record id, or an earlier temporary create id."}
+            "parent":{"type":"string","description":"Exact opened parent record id, or an earlier temporary create id; never a title."},
+            "target":{"type":"string","description":"Exact opened target record id, or an earlier temporary create id; never a title."}
         },
         "required":["op","parent","target"]
     })
