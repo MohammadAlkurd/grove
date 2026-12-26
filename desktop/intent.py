@@ -49,18 +49,7 @@ def classification_text(question):
     return _LITERAL.sub(mask, question)
 
 
-def _record_excerpt(question, excerpt):
-    """Map one distinct, model-selected instruction back to the original text."""
-    if not isinstance(excerpt, str):
-        raise ValueError("Use a string for recordRequest.")
-    excerpt = excerpt.strip()
-    if not excerpt:
-        return ""
-    masked = classification_text(question)
-    if masked.count(excerpt) != 1 or excerpt == masked.strip():
-        raise ValueError("Copy only the separate record instruction verbatim, or use an empty string.")
-    start = masked.index(excerpt)
-    end = start + len(excerpt)
+def _record_excerpt(question, start, end):
     # Restore literal data only for complete placeholders inside the selection.
     offset = 0
     original_start, original_end = start, end
@@ -70,13 +59,32 @@ def _record_excerpt(question, excerpt):
             break
         right = left + len(classification_text(match[0]))
         if left < start < right or left < end < right:
-            raise ValueError("Include complete placeholders in recordRequest.")
+            raise ValueError("Include complete placeholders in recordRequests.")
         delta = len(match[0]) - (right - left)
         offset += delta
         if right <= start:
             original_start += delta
         original_end += delta
     return question[original_start:original_end]
+
+
+def _record_instructions(question, excerpts):
+    """Restore separate source spans in learner order, excluding the file request."""
+    if not isinstance(excerpts, list):
+        raise ValueError("Use an array for recordRequests.")
+    masked = classification_text(question)
+    instructions = []
+    previous_end = 0
+    for excerpt in excerpts:
+        if not isinstance(excerpt, str) or not excerpt.strip():
+            raise ValueError("Copy each separate record instruction as a nonempty string.")
+        excerpt = excerpt.strip()
+        start = masked.find(excerpt)
+        if start < previous_end or masked.count(excerpt) != 1 or excerpt == masked.strip():
+            raise ValueError("Copy only distinct record instructions verbatim in the original order.")
+        previous_end = start + len(excerpt)
+        instructions.append(_record_excerpt(question, start, previous_end))
+    return "\n".join(instructions)
 
 
 # Standard physical references are parsed mechanically. For unfamiliar labels
@@ -89,7 +97,7 @@ _NUMBER_SPAN = re.compile(
 def _schema(choices):
     fields = {key: {"type": "string", "enum": list(values)} for key, values in choices.items()}
     if "delivery" in choices:
-        fields["recordRequest"] = {"type": "string"}
+        fields["recordRequests"] = {"type": "array", "items": {"type": "string"}}
     fields["preferences"] = {
         "type": "array",
         "items": {
@@ -170,9 +178,9 @@ def _parse(reply, choices, mode, ranges, spans, question):
     record_request = ""
     if "delivery" in choices:
         if data["records"] == "write" and data["delivery"] != "none":
-            record_request = _record_excerpt(question, data["recordRequest"])
-        elif data["recordRequest"] != "":
-            raise ValueError("Use an empty recordRequest outside a combined file and record change.")
+            record_request = _record_instructions(question, data["recordRequests"])
+        elif data["recordRequests"] != []:
+            raise ValueError("Use [] for recordRequests outside a combined file and record change.")
     return Intent(scopes=tuple(actions), pin_actions=tuple(actions.items()),
                   record_request=record_request,
                   records=data["records"], web=data["web"] == "search",

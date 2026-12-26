@@ -70,18 +70,29 @@ class IntentTest(unittest.TestCase):
         ]
         for question, expected in cases:
             with self.subTest(question=question):
-                reply = result(delivery=expected.delivery, records=expected.records, recordRequest=expected.record_request)
+                reply = result(delivery=expected.delivery, records=expected.records,
+                               recordRequests=expected.record_request.splitlines())
                 actual = self.resolve(question, reply, pdf_creator=True)
                 self.assertEqual(actual, expected)
                 self.assertIn("delivery", self.calls[0][1]["required"])
 
     def test_record_selection_restores_quoted_data_and_rejects_invented_instructions(self):
         text = 'Make a quiz from mechanics.pdf and ammend “Orbital speed” to “7 km/s”.'
-        reply = result(delivery="file", records="write", recordRequest="ammend [quoted data] to [quoted data].")
+        reply = result(delivery="file", records="write", recordRequests=["ammend [quoted data] to [quoted data]."])
         intent = self.resolve(text, reply, pdf_creator=True)
         self.assertEqual(intent.record_request, 'ammend “Orbital speed” to “7 km/s”.')
-        invalid = result(delivery="file", records="write", recordRequest="Delete my notes")
+        invalid = result(delivery="file", records="write", recordRequests=["Delete my notes"])
         self.assertFalse(self.resolve(text, invalid, invalid, pdf_creator=True).writable)
+
+    def test_record_instructions_on_both_sides_of_a_file_request(self):
+        text = 'Make a folder called “Lab”. Export a PDF. Save “14 °C” there.'
+        first, last = "Make a folder called [quoted data].", "Save [quoted data] there."
+        reply = result(delivery="file", records="write", recordRequests=[first, last])
+        intent = self.resolve(text, reply, pdf_creator=True)
+        self.assertEqual(intent.record_request, 'Make a folder called “Lab”.\nSave “14 °C” there.')
+        for selections in ([last, first], [first, first], [first, "folder called [quoted data]."]):
+            invalid = result(delivery="file", records="write", recordRequests=selections)
+            self.assertFalse(self.resolve(text, invalid, invalid, pdf_creator=True).writable)
 
     def test_cancellation_does_not_suppress_other_actions(self):
         intent = self.resolve("Dnot svae it. Sumarise pgs. 5 through 7 and chek online.",

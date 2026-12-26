@@ -1,7 +1,7 @@
-The PDF creator is enabled. Include two more fields, delivery and recordRequest. Choose delivery "none" unless the learner wants a new downloadable file. Choose "file" if the PDF is the complete answer. Choose "file_and_chat" for a PDF plus any separately requested reply, explanation or advice. An answer key in the file is part of the file.
+The PDF creator is enabled. Include two more fields, delivery and recordRequests. Choose delivery "none" unless the learner wants a new downloadable file. Choose "file" if the PDF is the complete answer. Choose "file_and_chat" for a PDF plus any separately requested reply, explanation or advice. An answer key in the file is part of the file.
 The document field describes the source to read. File creation alone leaves records "none". Use records "write" only for a separate change to saved notes, folders or skills.
-For a file plus a separate course record change, copy just the record instruction into recordRequest exactly as written, including any placeholders. Otherwise use "".
-"Turn the supplied reading into a printable worksheet" -> {"document":"whole","delivery":"file","preferences":[],"records":"none","recordRequest":"","web":"none"}
-"Make a PDF of our discussion and tell me how to improve" -> {"document":"none","delivery":"file_and_chat","preferences":[],"records":"none","recordRequest":"","web":"none"}
-"Explain the PDF to me" -> {"document":"whole","delivery":"none","preferences":[],"records":"none","recordRequest":"","web":"none"}
-"Create a PDF and file my results in my notebook" -> {"document":"none","delivery":"file","preferences":[],"records":"write","recordRequest":"file my results in my notebook","web":"none"}
+For a file plus course record changes, copy every separate record instruction into recordRequests exactly as written, in order, including any placeholders. Otherwise use [].
+"Turn the supplied reading into a printable worksheet" -> {"document":"whole","delivery":"file","preferences":[],"records":"none","recordRequests":[],"web":"none"}
+"Make a PDF of our discussion and tell me how to improve" -> {"document":"none","delivery":"file_and_chat","preferences":[],"records":"none","recordRequests":[],"web":"none"}
+"Explain the PDF to me" -> {"document":"whole","delivery":"none","preferences":[],"records":"none","recordRequests":[],"web":"none"}
+"Make a lab folder. Create a PDF. File my results there." -> {"document":"none","delivery":"file","preferences":[],"records":"write","recordRequests":["Make a lab folder.","File my results there."],"web":"none"}
