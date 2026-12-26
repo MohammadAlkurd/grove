@@ -795,6 +795,140 @@ class PdfPipelineTest(unittest.TestCase):
         self.assertEqual(memory.children(folder["id"])[0]["title"], "Exam deadline")
 
 
+    def test_native_memory_planner_executes_proposal(self):
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        written = []
+
+        def native_chunks(name, arguments):
+            call = {"choices": [{"delta": {"tool_calls": [
+                {"index": 0, "function": {"name": name, "arguments": arguments}}]}, "finish_reason": None}]}
+            finish = {"choices": [{"delta": {}, "finish_reason": "tool_calls"}]}
+            return "".join("data: " + json.dumps(part) + "\n\n" for part in (call, finish))
+
+        plan = {"tasks": [
+            {"id": "T1", "title": "Create the physics folder", "depends": []},
+            {"id": "T2", "title": "Save the exam deadline", "depends": ["T1"]},
+        ]}
+        first = {"message": "Staged the folder.", "changes": [
+            {"op": "create", "id": "folder", "parent": "root", "kind": "folder",
+             "title": "Physics", "text": ""},
+        ]}
+        second = {"message": "Staged the note.", "changes": [
+            {"op": "create", "id": "note", "parent": "new1", "kind": "note",
+             "title": "Exam deadline", "text": "The exam is next Monday."},
+        ]}
+
+        class Mock(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+            def do_GET(self):
+                self.send_response(200); self.end_headers()
+                self.wfile.write(json.dumps({"data": [{"id": "demo"}]}).encode())
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                written.append(body)
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                count = sum(1 for item in written if item.get("stream"))
+                if not body.get("stream"):
+                    chunk = {"choices": [{"delta": {"content": "yes"}, "finish_reason": "stop"}]}
+                    self.wfile.write(("data: " + json.dumps(chunk) + "\n\n").encode())
+                    return
+                if count == 1:
+                    payload = native_chunks("plan", json.dumps(plan))
+                elif count == 2:
+                    payload = native_chunks("propose", json.dumps(first))
+                else:
+                    payload = native_chunks("propose", json.dumps(second))
+                self.wfile.write(payload.encode())
+                self.wfile.flush()
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Mock)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+
+        from desktop.grove import ChatBridge, WORKER
+        from desktop.memory import PinnedMemory
+        from desktop.tutor import RuleCapture
+        memory = PinnedMemory(self.root / "memory-native-planner.db")
+        bridge = ChatBridge(memory=memory)
+        self.addCleanup(bridge.close)
+        capture = RuleCapture(bridge, memory, WORKER, 0, full=True)
+        provider = {"api": "openai", "port": server.server_port}
+        capture.send(provider, "demo", "the tutor's request",
+                     "Remember that the physics exam is next Monday.", think=False, native_tools=True)
+        deadline = time.time() + 12
+        while time.time() < deadline and capture.organizer.state["busy"]:
+            QTest.qWait(30)
+        deadline = time.time() + 12
+        while time.time() < deadline and capture.state()["status"] != "pending_approval":
+            QTest.qWait(30)
+        state = capture.state()
+        self.assertEqual(state["status"], "pending_approval", (state, written))
+        self.assertEqual(len(state["proposal"]), 2, state)
+        posts = [body for body in written if body.get("stream")]
+        self.assertGreaterEqual(len(posts), 3)
+        first_post = posts[0]
+        self.assertIn("tools", first_post)
+        self.assertEqual(first_post["tool_choice"], "required")
+        self.assertIn("ALWAYS invoke exactly one function", first_post["messages"][0]["content"])
+        self.assertNotIn("Return one raw JSON object", first_post["messages"][0]["content"])
+        names = [entry["function"]["name"] for entry in first_post["tools"]]
+        self.assertIn("plan", names)
+        err = capture.approve()
+        self.assertEqual(err, "")
+        folder = next(item for item in memory.children("root") if item["title"] == "Physics")
+        self.assertEqual(memory.children(folder["id"])[0]["title"], "Exam deadline")
+
+
+    def test_empty_native_memory_plan_falls_back_to_json(self):
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        written = []
+
+        class Mock(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+            def do_GET(self):
+                self.send_response(200); self.end_headers()
+                self.wfile.write(json.dumps({"data": [{"id": "demo"}]}).encode())
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                written.append(body)
+                count = sum(1 for item in written if item.get("stream"))
+                reply = "" if count == 1 else json.dumps({"action": "say", "message": "No memory change is needed."})
+                chunk = {"choices": [{"delta": {"content": reply}, "finish_reason": "stop"}]}
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                self.wfile.write(("data: " + json.dumps(chunk) + "\n\n").encode())
+                self.wfile.flush()
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Mock)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+
+        from desktop.grove import ChatBridge, WORKER
+        from desktop.memory import PinnedMemory
+        from desktop.tutor import RuleCapture
+        bridge = ChatBridge(memory=PinnedMemory(self.root / "memory-native-organizer-fallback.db"))
+        self.addCleanup(bridge.close)
+        capture = RuleCapture(bridge, bridge.memory, WORKER, 0, full=True)
+        provider = {"api": "openai", "port": server.server_port}
+        capture.send(provider, "demo", "the tutor's request", "Remember nothing.", native_tools=True)
+        deadline = time.time() + 8
+        while time.time() < deadline and capture.organizer.state["busy"]:
+            QTest.qWait(30)
+        posts = [body for body in written if body.get("stream")]
+        self.assertEqual(len(posts), 2, posts)
+        self.assertIn("tools", posts[0])
+        self.assertNotIn("tools", posts[1])
+        summaries = [item.get("summary", "") for item in capture.organizer._invocations]
+        self.assertTrue(any("using JSON actions" in summary for summary in summaries), summaries)
+
+
     def test_native_ready_memory_request_is_returned_for_handoff(self):
         import threading
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -1033,7 +1167,7 @@ class PdfPipelineTest(unittest.TestCase):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 written.append(body)
                 step_posts = [entry for entry in written if entry.get("stream")]
-                if len(step_posts) <= 2:
+                if len(step_posts) == 1:
                     reply = ""
                 else:
                     reply = json.dumps({"action": "ready", "reason": "Nothing else is needed."})
@@ -1074,10 +1208,9 @@ class PdfPipelineTest(unittest.TestCase):
             QTest.qWait(30)
         self.assertIn("session", outcome, (outcome, activity))
         steps = [entry for entry in written if entry.get("stream")]
-        self.assertGreaterEqual(len(steps), 3)
+        self.assertEqual(len(steps), 2)
         self.assertIn("tools", steps[0])
-        self.assertIn("tools", steps[1])
-        self.assertNotIn("tools", steps[2])
+        self.assertNotIn("tools", steps[1])
         self.assertTrue(any("using JSON actions" in str(item.get("summary")) for item in activity), activity)
 
 

@@ -89,6 +89,8 @@ class Organizer(QObject):
         self._invocations = []
         self._phase = ""
         self._send_think = None
+        self._send_native_tools = False
+        self._native_fallback = False
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.timeout.connect(self._on_timeout)
@@ -155,7 +157,8 @@ class Organizer(QObject):
 
     @Slot("QVariantMap", str, str)
     @Slot("QVariantMap", str, str, "QVariant")
-    def send(self, provider, model, request, think=None):
+    @Slot("QVariantMap", str, str, "QVariant", bool)
+    def send(self, provider, model, request, think=None, native_tools=False):
         provider = dict(provider)
         request = str(request).strip()
         if self._busy or not request:
@@ -232,6 +235,7 @@ class Organizer(QObject):
         self._invocations = []
         self._phase = ""
         self._send_think = think if isinstance(think, (bool, str)) else None
+        self._send_native_tools = bool(native_tools)
         self._send_head = self._memory.head() if self._memory else ""
         self._progress()
         self._dispatch(provider, model)
@@ -331,6 +335,8 @@ class Organizer(QObject):
         }
         if self._staged_mode and read_available:
             turn["read"] = True
+        if self._send_native_tools and not self._native_fallback:
+            turn["native_tools"] = True
         if self._send_think is not None:
             turn["think"] = self._send_think
         self._generation += 1
@@ -470,6 +476,16 @@ class Organizer(QObject):
         if cloud:
             return "The cloud provider request failed. Check the connection and session key, then try again."
         return "The provider request failed. Check that the server is running and the model is available."
+
+    def _fallback_native(self, provider, model):
+        """Switch this organizer session to prompt-JSON after a native transport
+        or empty-call failure, preserving the Python-owned tasks and reads."""
+        if not self._send_native_tools or self._native_fallback:
+            return False
+        self._native_fallback = True
+        self._close_invocation("Native calling failed; using JSON actions")
+        self._dispatch(provider, model)
+        return True
 
     def _fail(self, message):
         self._close_invocation("Failed", message)
@@ -775,6 +791,9 @@ class Organizer(QObject):
             return
         if process.exitCode() != 0:
             stderr = bytes(process.readAllStandardError()).decode(errors="replace")
+            from desktop.provider_errors import native_transport_unsupported
+            if native_transport_unsupported(stderr) and self._fallback_native(provider, model):
+                return
             self._fail(self._sanitize_stderr(stderr, cloud))
             return
         if any(event.get("invalid") for event in events) or not events or not events[-1].get("done"):
@@ -785,9 +804,13 @@ class Organizer(QObject):
             return
         reply = "".join(event.get("text", "") for event in events if isinstance(event.get("text"), str)).strip()
         if not reply:
+            if self._fallback_native(provider, model):
+                return
             self._fail("The model returned an empty reply. Try again.")
             return
         def malformed(reason):
+            if self._fallback_native(provider, model):
+                return
             if self._staged_mode:
                 # malformed output is a failed step: same bounded ladder as
                 # validation failures (retry, replan, pause), never unbounded

@@ -30,9 +30,12 @@ QtObject {
     readonly property var memory: prefs.shared || !prefs.memory ? tutor : JSON.parse(prefs.memory)
     readonly property var provider: overrideSelection ? overrideSelection.provider : providers[tutor.index]
     readonly property string model: overrideSelection ? overrideSelection.model : tutor.model
-    readonly property string key: provider.cloud
-        ? JSON.stringify([provider.api, "cloud", provider.cloud, model])
-        : JSON.stringify([provider.api, provider.port, model])
+    function keyFor(providerValue, modelId) {
+        return providerValue.cloud
+            ? JSON.stringify([providerValue.api, "cloud", providerValue.cloud, modelId])
+            : JSON.stringify([providerValue.api, providerValue.port, modelId])
+    }
+    readonly property string key: keyFor(provider, model)
     property int requestId: -1
     property bool ready: false
     property string error: ""
@@ -56,11 +59,14 @@ QtObject {
         if (options.includes(true)) return true
         return options.includes(false) ? false : null
     }
+    function nativeToolsFor(providerValue, modelId) {
+        const saved = JSON.parse(prefs.nativeCalls)[keyFor(providerValue, modelId)]
+        return typeof saved === "boolean" ? saved : true
+    }
     readonly property bool nativeTools: {
         if (!toolSupport) return false
         if (overrideSelection && typeof overrideSelection.nativeTools === "boolean") return overrideSelection.nativeTools
-        const saved = JSON.parse(prefs.nativeCalls)[key]
-        return typeof saved === "boolean" ? saved : true
+        return nativeToolsFor(provider, model)
     }
     function label(value) {
         if (value == null) return "Default"

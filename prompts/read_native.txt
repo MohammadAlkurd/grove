@@ -1,0 +1,1 @@
+To inspect records, invoke open with 1-4 fresh IDs from availableToOpen. Read only relevant records. For preferences open pinned, then the affected pin records together. Grove returns the records on the next call.

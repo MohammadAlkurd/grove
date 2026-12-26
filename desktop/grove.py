@@ -1184,7 +1184,7 @@ class ChatBridge(QObject):
         except OSError:
             pass
 
-    def _start_capture(self, index, provider, model, missing, rule, full=False, think=None):
+    def _start_capture(self, index, provider, model, missing, rule, full=False, think=None, native_tools=False):
         """Shared lifecycle for rule captures and memory-agent handoffs: same
         provider/model only, never cross-provider, and an existing in-flight or
         pending-review capture is never overwritten."""
@@ -1202,7 +1202,7 @@ class ChatBridge(QObject):
         self._captures[index] = capture
         capture.send(self._provider(dict(provider)), model,
                      missing.strip()[:200] or "the missing rule", rule.strip()[:4000 if full else 1200],
-                     think=think)
+                     think=think, native_tools=native_tools)
         self.courseCaptureChanged.emit()
         return capture
 
@@ -1213,11 +1213,11 @@ class ChatBridge(QObject):
         existing pending capture is never overwritten."""
         self._start_capture(index, provider, model, missing, rule, full=False)
 
-    def requestMemory(self, index, provider, model, request, think=None):
+    def requestMemory(self, index, provider, model, request, think=None, native_tools=False):
         """The tutor's memory-agent handoff: a full (but still Apply-gated and
         head-guarded) staged organizer session receiving only the request."""
         return self._start_capture(index, provider, model, "the tutor's request", request,
-                                   full=True, think=think)
+                                   full=True, think=think, native_tools=native_tools)
 
     @Slot(int, "QVariantMap", str, bool)
     def decideSuggestion(self, index, provider, model, accept):
@@ -2257,7 +2257,8 @@ class ChatBridge(QObject):
             self._course.set_enabled(index, course_wanted, key)
             if self._course.enabled(index, key):
                 self._turn_memory = {"index": index, "provider": dict(turn["provider"]),
-                                     "model": turn.get("model", ""), "key": key}
+                                     "model": turn.get("model", ""), "key": key,
+                                     "nativeTools": bool(turn.get("nativeTools"))}
                 course_index = index
                 # a new turn must not show the previous turn's selection as if
                 # it were live; the internal record cache survives for reuse
@@ -3108,7 +3109,8 @@ class ChatBridge(QObject):
             if current is not None:
                 current["summary"] = "Memory agent is busy with an earlier request"
             return
-        started = self.requestMemory(index, consent["provider"], consent["model"], request)
+        started = self.requestMemory(index, consent["provider"], consent["model"], request,
+                                     native_tools=bool(consent.get("nativeTools")))
         if started is not None:
             chat = self._course.chat(index)
             if chat.suggestion:

@@ -55,7 +55,7 @@ Item {
         const text = editor.text.trim()
         if (!text.length) return
         const before = chat.sessionState.messages.length
-        chat.organizer.send(chat.sessionProvider, chat.sessionModel, text, chat.useShared ? store.effort : null)
+        chat.organizer.send(chat.sessionProvider, chat.sessionModel, text, chat.useShared ? store.effort : null, store.nativeToolsFor(chat.sessionProvider, chat.sessionModel))
         if (chat.sessionState.messages.length > before) {
             editor.clear()
         }

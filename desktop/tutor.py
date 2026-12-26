@@ -13,6 +13,7 @@ import time
 import re
 from pathlib import Path
 
+from desktop.provider_errors import native_transport_unsupported
 from PySide6.QtCore import QObject, QProcess, QTimer, Signal
 
 ROUTE_TIMEOUT_MS = 120_000
@@ -1105,17 +1106,6 @@ class MemoryRequestFilter:
         if request is None:
             self.malformed = True  # a block existed but was not a valid handoff
         return "", request
-
-
-def _native_transport_unsupported(stderr):
-    """True when the provider rejected native tool-calling itself, not merely
-    one malformed action. Falling back to Grove's JSON transport preserves the
-    same permissions and step loop for OpenAI-shaped servers with partial tool
-    support."""
-    text = (stderr or "").lower()
-    if "http" not in text or not any(code in text for code in ("400", "404", "422", "501")):
-        return False
-    return any(word in text for word in ("tool", "function", "parallel_tool_calls", "tool_choice"))
 
 
 def _sanitize(error, cloud):
@@ -2745,7 +2735,7 @@ class CourseMemory(QObject):
                 if failed_start or exit_code != 0:
                     failure = _sanitize(stderr, bool(injected.get("cloud")))
                     if (state.get("native_tools") and not state.get("native_fallback")
-                            and _native_transport_unsupported(stderr)):
+                            and native_transport_unsupported(stderr)):
                         # A server can accept chat completions while rejecting
                         # tools/tool_choice/parallel_tool_calls. That transport
                         # failure produced no model action, so continue the same
@@ -3305,7 +3295,7 @@ class RuleCapture(QObject):
         self.status = self._status()
         self.changed.emit()
 
-    def send(self, provider, model, missing, rule, think=None):
+    def send(self, provider, model, missing, rule, think=None, native_tools=False):
         if self.full:
             # the tutor's handoff goes to the agent verbatim — self-contained
             # by protocol, never chat text
@@ -3316,6 +3306,7 @@ class RuleCapture(QObject):
         self.request_text = request
         self._think = think if isinstance(think, (bool, str)) else None
         kwargs = {"think": think} if think is not None else {}
+        kwargs["native_tools"] = bool(native_tools)
         self.organizer.send(dict(provider), model, request, **kwargs)
 
     def state(self):

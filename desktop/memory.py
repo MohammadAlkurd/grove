@@ -537,8 +537,10 @@ class PinnedMemory:
         batch_linked = set()
         batch_unlinked = set()
         for index, op in enumerate(ops):
-            if not isinstance(op, dict) or not isinstance(op.get("op"), str):
-                raise MemoryError("The proposal contains an invalid change.")
+            if not isinstance(op, dict):
+                raise MemoryError("Every proposed change must be an object.")
+            if not isinstance(op.get("op"), str):
+                raise MemoryError("Every proposed change needs an op field.")
             key = json.dumps(op, sort_keys=True)
             if key in seen_ops:
                 raise MemoryError("The proposal contains a duplicate change.")
