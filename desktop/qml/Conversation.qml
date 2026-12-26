@@ -1203,13 +1203,24 @@ Item {
                         width: parent.width
                         entries: parent.capture ? (parent.capture.invocations || []) : []
                     }
-                    Btn {
-                        objectName: "captureDismiss"
+                    Row {
+                        spacing: 8
                         visible: !!(parent.capture && !(parent.capture.proposal || []).length
                                     && ["failed", "timeout"].indexOf(parent.capture.status || "") !== -1)
-                        text: "Dismiss"; size: 12; ink: app.sine
-                        implicitHeight: 26
-                        onClicked: { localChat.dismissCapture(app.current); pane.refreshCourse() }
+                        Btn {
+                            objectName: "captureRetry"
+                            visible: !!(parent.capture && parent.capture.retryable)
+                            text: "Retry"; size: 12; ink: app.accentText; fill: app.green; over: app.pressedGreen
+                            implicitHeight: 26
+                            tip: "Continue the same memory request without discarding validated work"
+                            onClicked: { localChat.retryCapture(app.current, app.modelSettings.provider, app.modelSettings.model); pane.refreshCourse() }
+                        }
+                        Btn {
+                            objectName: "captureDismiss"
+                            text: "Dismiss"; size: 12; ink: app.sine
+                            implicitHeight: 26
+                            onClicked: { localChat.dismissCapture(app.current); pane.refreshCourse() }
+                        }
                     }
                 }
         }

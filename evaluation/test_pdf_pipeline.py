@@ -592,6 +592,84 @@ class PdfPipelineTest(unittest.TestCase):
         self.assertNotIn(note["id"], [item["id"] for item in memory.children("root")])
 
 
+    def test_failed_memory_planner_retry_preserves_staged_work(self):
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        written = []
+        plan = json.dumps({"action": "plan", "tasks": [
+            {"id": "T1", "title": "Create the physics folder", "depends": []},
+            {"id": "T2", "title": "Save the exam deadline", "depends": ["T1"]},
+        ]})
+        first = json.dumps({"action": "propose", "message": "Staged the folder.", "changes": [
+            {"op": "create", "id": "new1", "parent": "root", "kind": "folder",
+             "title": "Physics", "text": ""},
+        ]})
+        second = json.dumps({"action": "propose", "message": "Staged the note.", "changes": [
+            {"op": "create", "id": "new2", "parent": "new1", "kind": "note",
+             "title": "Exam deadline", "text": "The exam is next Monday."},
+        ]})
+
+        class Mock(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+            def do_GET(self):
+                self.send_response(200); self.end_headers()
+                self.wfile.write(json.dumps({"data": [{"id": "demo"}]}).encode())
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                written.append(body)
+                count = sum(1 for item in written if item.get("stream"))
+                if count == 3:
+                    self.send_response(500)
+                    self.end_headers()
+                    self.wfile.write(b"provider outage")
+                    return
+                reply = plan if count == 1 else first if count == 2 else second
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                chunk = {"choices": [{"delta": {"content": reply}, "finish_reason": "stop"}]}
+                self.wfile.write(("data: " + json.dumps(chunk) + "\n\n").encode())
+                self.wfile.flush()
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Mock)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+
+        from desktop.grove import ChatBridge, WORKER
+        from desktop.memory import PinnedMemory
+        from desktop.tutor import RuleCapture
+        memory = PinnedMemory(self.root / "memory-retry.db")
+        bridge = ChatBridge(memory=memory)
+        self.addCleanup(bridge.close)
+        capture = RuleCapture(bridge, memory, WORKER, 0, full=True)
+        provider = {"api": "openai", "port": server.server_port}
+        capture.send(provider, "demo", "the tutor's request", "Remember that the physics exam is next Monday.", think=False)
+        deadline = time.time() + 12
+        while time.time() < deadline and len([item for item in written if item.get("stream")]) < 3:
+            QTest.qWait(30)
+        while time.time() < deadline and capture.organizer.state["busy"]:
+            QTest.qWait(30)
+        self.assertEqual(capture.state()["status"], "failed", capture.state())
+        self.assertTrue(capture.state()["retryable"], capture.state())
+
+        capture.retry(provider, "demo")
+        deadline = time.time() + 12
+        while time.time() < deadline and capture.organizer.state["busy"]:
+            QTest.qWait(30)
+        state = capture.state()
+        self.assertEqual(state["status"], "pending_approval", state)
+        self.assertEqual(len(state["proposal"]), 2, state)
+        retry_wire = json.dumps(written[-1])
+        self.assertIn('\\"status\\": \\"done\\"', retry_wire)
+        self.assertIn("new1", retry_wire)
+        self.assertNotIn("Physics", [item["title"] for item in memory.children("root")])
+        err = capture.approve()
+        self.assertEqual(err, "")
+        root_children = memory.children("root")
+        folder = next(item for item in root_children if item["title"] == "Physics")
+        self.assertEqual(memory.children(folder["id"])[0]["title"], "Exam deadline")
+
+
     def test_native_ready_memory_request_is_returned_for_handoff(self):
         import threading
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer

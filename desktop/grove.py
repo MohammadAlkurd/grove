@@ -1266,6 +1266,19 @@ class ChatBridge(QObject):
             capture.close()
         self.courseCaptureChanged.emit()
 
+    @Slot(int, "QVariantMap", str)
+    def retryCapture(self, index, provider, model):
+        """Manually continue a failed staged memory request without discarding
+        the validated work Python already owns; never an automatic provider retry."""
+        capture = self._captures.get(index)
+        if not capture:
+            return
+        capture.retry(self._provider(dict(provider)), str(model))
+        chat = self._course.chat(index) if self._course else None
+        if chat is not None:
+            chat.capture_status = capture.status
+        self.courseCaptureChanged.emit()
+
     @Slot(int)
     def dismissCapture(self, index):
         """Drop a failed, paused or otherwise terminal capture so a fresh rule

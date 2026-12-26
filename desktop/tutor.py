@@ -3231,6 +3231,7 @@ class RuleCapture(QObject):
         self.status = "requested"
         self.full = bool(full)  # full memory-agent session vs create-only rule capture
         self.request_text = ""
+        self._think = None
 
         def filter_ops(changes):
             if course_ops_allowed(changes):
@@ -3274,6 +3275,7 @@ class RuleCapture(QObject):
             request = ("Store this learner-supplied course rule as reference knowledge for "
                        + missing + ": " + rule)
         self.request_text = request
+        self._think = think if isinstance(think, (bool, str)) else None
         kwargs = {"think": think} if think is not None else {}
         self.organizer.send(dict(provider), model, request, **kwargs)
 
@@ -3292,7 +3294,16 @@ class RuleCapture(QObject):
             "invocations": [dict(entry) for entry in self.organizer._invocations],
             "kind": "request" if self.full else "rule",
             "request": self.request_text if self.full else "",
+            "retryable": self.organizer.can_resume(),
         }
+
+    def retry(self, provider, model):
+        if self._status() != "failed" or not self.organizer.can_resume():
+            return "This memory request cannot be continued."
+        if self.organizer.resume(dict(provider), model, think=self._think):
+            self.status = "planning"
+        self._watch()
+        return self.organizer.state["error"]
 
     def approve(self):
         ops = self.organizer._pending_ops

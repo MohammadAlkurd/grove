@@ -476,6 +476,38 @@ class Organizer(QObject):
         self._error = message
         self._phase = ""
 
+    def can_resume(self):
+        """True when failed staged work can be manually continued without
+        reinterpreting memory: same head, no completed proposal and no pause."""
+        return bool(self._staged_mode and self._original and self._error
+                    and not self._busy and not self._paused and self._pending_ops is None
+                    and self._memory is not None and self._memory.head() == self._send_head)
+
+    def resume(self, provider, model, think=None):
+        """Manually continue the same staged session after a transport failure.
+        No model output is invented: the next call receives the truthful tasks,
+        staged operations and opened records already owned by Python."""
+        provider = dict(provider)
+        if not self.can_resume():
+            return False
+        key, injected = self._key_for(provider, model)
+        if key != self._session_key:
+            self._error = "This memory chat belongs to a different model. Start a new session to use another one."
+            self._emit()
+            return False
+        if injected.get("cloud") and not injected.get("token"):
+            self._error = "Connect the cloud provider before continuing the memory chat."
+            self._emit()
+            return False
+        self._error = ""
+        self._live_thinking = ""
+        self._phase = ""
+        self._send_think = think if isinstance(think, (bool, str)) else self._send_think
+        self._progress()
+        self._emit()
+        self._dispatch(provider, model)
+        return True
+
     # ---- staged harness ----
 
     def _staged_phase(self):
