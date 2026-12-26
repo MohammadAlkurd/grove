@@ -627,6 +627,13 @@ fn normalize_native_memory_ids(object: &mut serde_json::Map<String, Value>) {
                 op.insert(field.into(), json!(mapped));
             }
         }
+        if op.get("op").and_then(|value| value.as_str()) != Some("create") {
+            if let Some(raw) = op.get("id").and_then(|value| value.as_str()) {
+                if let Some(mapped) = mapping.get(raw) {
+                    op.insert("id".into(), json!(mapped));
+                }
+            }
+        }
     }
 }
 
@@ -1389,6 +1396,23 @@ mod main_tests {
         assert_eq!(parsed["changes"][0]["id"], "new1");
         assert_eq!(parsed["changes"][1]["id"], "new2");
         assert_eq!(parsed["changes"][1]["parent"], "new1");
+    }
+
+    #[test]
+    fn native_memory_temporary_edit_targets_are_canonicalized() {
+        let ctx = r#"{"course":true,"canStage":true}"#;
+        let mut turn = step_turn(ctx, false);
+        turn.native_tools = true;
+        let tools = native_tool_definitions(&turn);
+        let mut calls = vec![];
+        collect_native_call_chunks(
+            &json!({"tool_calls":[{"index":0,"function":{"name":"grove_memory","arguments":r#"{"changes":[{"op":"create","id":"style","parent":"root","kind":"note","title":"Style","text":"Use metric units."},{"op":"edit","id":"style","text":"Use metric units and concise answers."}]}"#}}]}),
+            &mut calls,
+        );
+        let action = native_action_json(&calls, &tools).expect("converted memory action");
+        let parsed: Value = serde_json::from_str(&action).unwrap();
+        assert_eq!(parsed["changes"][0]["id"], "new1");
+        assert_eq!(parsed["changes"][1]["id"], "new1");
     }
 
     #[test]
