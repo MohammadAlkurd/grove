@@ -15,6 +15,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from desktop import mcp_config
+from desktop.intent import classification_text
 from desktop.provider_errors import native_failure_note, native_failure_summary, native_transport_unsupported
 from PySide6.QtCore import QObject, QProcess, QTimer, Signal
 
@@ -4132,7 +4133,15 @@ class CourseMemory(QObject):
                           "summary": "Choosing the scope of this turn…", "error": ""}
             activity.append(invocation)
             self.changed.emit()
-            helper_model_call([{"role": "user", "content": prompt}], invocation, complete, "intent", schema)
+            # A reply can accept an offer from the last exchange. Keep the
+            # planner's copy text-only and mask literals just as on this turn.
+            exchange = [
+                {"role": message["role"], "content": classification_text(_typed_question(message["content"]))}
+                for message in (messages or [])[-2:]
+                if message.get("role") in ("user", "assistant") and message.get("content")
+            ]
+            exchange.append({"role": "user", "content": prompt})
+            helper_model_call(exchange, invocation, complete, "intent", schema)
 
         def interpreted(result, error=""):
             nonlocal intent, read_only, preference_request, web_requested, notes_requested, course

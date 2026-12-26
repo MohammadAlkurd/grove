@@ -223,6 +223,10 @@ class MidChatToolsTest(EnvCase):
                    {"role": "assistant", "content": "I cannot create a PDF, no tools are connected."}]
         self.send(server, "are you sure? please try", messages=history)
         self.assertEqual(self.wait_terminal(40), "finished")
+        planner = server.intent_posts[-1]["messages"]
+        self.assertIn("preceding exchange", planner[0]["content"])
+        self.assertEqual(planner[1:-1], history)
+        self.assertEqual(planner[-1]["content"], "are you sure? please try")
         turn2_steps = self.step_posts(written)
         self.assertTrue(turn2_steps, "turn 2 must dispatch step posts")
         ctx2 = self.context_of(turn2_steps[0])
