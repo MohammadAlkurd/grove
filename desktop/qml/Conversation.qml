@@ -1,7 +1,6 @@
 import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
-import QtQuick.Dialogs
 
 Item {
     id: pane
@@ -677,9 +676,11 @@ Item {
                                         fill: app.dark ? "#CC1B2430" : "#CCEDF1F8"
                                         tip: "Download"
                                         onClicked: {
-                                            imageDownloader.imageData = modelData.data || ""
-                                            imageDownloader.imageName = modelData.title || "picture"
-                                            imageDownloader.open()
+                                            if (typeof localChat === "undefined") return
+                                            const data = modelData.data || ""
+                                            const target = localChat.downloadDestination(modelData.title || "picture", "png")
+                                            if (target.toString())
+                                                app.toast(localChat.saveImageCopy(data, target) ? "Downloaded" : "Could not download the picture")
                                         }
                                     }
                                 }
@@ -811,21 +812,6 @@ Item {
                     entries: pane.liveInvocations
                     collapseCompleted: true
                     reviewPending: !!pane.mcpReview.tool
-                }
-                FileDialog {
-                    id: imageDownloader
-                    property string imageData: ""
-                    property string imageName: "picture"
-                    title: "Download picture"
-                    fileMode: FileDialog.SaveFile
-                    defaultSuffix: "png"
-                    nameFilters: ["PNG images (*.png)"]
-                    currentFile: imageName.replace(/[^A-Za-z0-9 _.-]/g, "").trim() + ".png"
-                    onAccepted: {
-                        if (typeof localChat !== "undefined" && localChat.saveImageCopy(imageData, selectedFile))
-                            app.toast("Downloaded")
-                        else app.toast("Could not download the picture")
-                    }
                 }
                 Rectangle {
                     objectName: "mcpReviewCard"

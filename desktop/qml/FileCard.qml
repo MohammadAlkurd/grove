@@ -1,7 +1,6 @@
 import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
-import QtQuick.Dialogs
 
 // One created document: name, page count, Open / Show in folder / Save a copy.
 // A file that no longer exists shows "File moved or deleted" and no actions.
@@ -18,20 +17,6 @@ Rectangle {
     color: app.dark ? "#1B2430" : "#EDF1F8"
     border.color: app.dark ? "#2E3E54" : "#CBD9EC"
     height: cardCol.implicitHeight + 18
-
-    FileDialog {
-        id: saver
-        title: "Download"
-        fileMode: FileDialog.SaveFile
-        defaultSuffix: "pdf"
-        nameFilters: ["PDF files (*.pdf)"]
-        currentFile: card.fileName || "document.pdf"
-        onAccepted: {
-            if (typeof localChat !== "undefined" && localChat.saveFileCopy(card.filePath, selectedFile))
-                app.toast("Downloaded")
-            else app.toast("Could not download the file")
-        }
-    }
 
     Column {
         id: cardCol
@@ -98,7 +83,13 @@ Rectangle {
                 objectName: "fileCardDownload"
                 text: "Download"; size: 12; pad: 9; symbol: "download"; iconSize: 13; gap: 5
                 tip: "Save a copy anywhere on this computer"
-                onClicked: saver.open()
+                onClicked: {
+                    if (typeof localChat === "undefined") return
+                    const path = card.filePath
+                    const target = localChat.downloadDestination(card.fileName, "pdf")
+                    if (target.toString())
+                        app.toast(localChat.saveFileCopy(path, target) ? "Downloaded" : "Could not download the file")
+                }
             }
         }
     }

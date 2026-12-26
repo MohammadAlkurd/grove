@@ -8,10 +8,10 @@ import time
 from itertools import count
 from pathlib import Path
 
-from PySide6.QtCore import QByteArray, QBuffer, QIODevice, QObject, Property, QProcess, QRunnable, QSaveFile, Qt, QThreadPool, QTimer, QUrl, Signal, Slot
+from PySide6.QtCore import QByteArray, QBuffer, QIODevice, QObject, Property, QProcess, QRunnable, QSaveFile, QStandardPaths, Qt, QThreadPool, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import QImage, QImageReader
 from PySide6.QtQml import QQmlApplicationEngine
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QFileDialog
 
 from evaluation.check_modes import CASES, make_turn
 
@@ -1064,6 +1064,26 @@ class ChatBridge(QObject):
         folder = str(Path(path).parent)
         from PySide6.QtGui import QDesktopServices
         return bool(QDesktopServices.openUrl(QUrl.fromLocalFile(folder)))
+
+    @Slot(str, str, result=QUrl)
+    def downloadDestination(self, name, suffix):
+        """Qt Quick's fallback dialog only pre-fills names of existing files.
+        The widget save dialog can suggest a new name without creating it."""
+        from desktop.mcp_client import sanitize_filename
+        if suffix not in ("pdf", "png"):
+            return QUrl()
+        stem = name[:-(len(suffix) + 1)] if name.lower().endswith("." + suffix) else name
+        stem = sanitize_filename(stem) or ("document" if suffix == "pdf" else "picture")
+        folder = QStandardPaths.writableLocation(QStandardPaths.DownloadLocation)
+        if not folder or not Path(folder).is_dir():
+            folder = str(Path.home())
+        dialog = QFileDialog(None, "Download", folder, f"{suffix.upper()} files (*.{suffix})")
+        dialog.setAcceptMode(QFileDialog.AcceptSave)
+        dialog.setDefaultSuffix(suffix)
+        dialog.selectFile(f"{stem}.{suffix}")
+        if dialog.exec() != QFileDialog.Accepted:
+            return QUrl()
+        return dialog.selectedUrls()[0]
 
     @Slot(str, "QUrl", result=bool)
     def saveFileCopy(self, path, url):
