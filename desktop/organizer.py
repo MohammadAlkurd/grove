@@ -669,7 +669,15 @@ class Organizer(QObject):
     def _stage(self, message, changes):
         """Validate exactly one change per current task against cumulative staged work."""
         if len(changes) != len(self._current):
-            return {"error": "Submit exactly one change per current task, in order."}
+            expected = len(self._current)
+            actual = len(changes)
+            if actual > expected:
+                return {"error": (
+                    "You submitted %d changes for %d current task(s). Each task is one write. "
+                    "If the request needs both a parent folder and a note inside it, invoke replan "
+                    "and split them into separate dependent tasks." % (actual, expected))}
+            return {"error": "You submitted %d changes for %d current task(s). Submit exactly one change per current task, in order."
+                    % (actual, expected)}
         if not self._memory:
             return {"error": "Pinned memory is not available."}
         changes = [_canonical_change(change) for change in changes]

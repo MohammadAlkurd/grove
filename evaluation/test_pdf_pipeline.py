@@ -885,6 +885,16 @@ class PdfPipelineTest(unittest.TestCase):
         self.assertEqual(memory.children(folder["id"])[0]["title"], "Exam deadline")
 
 
+    def test_memory_batch_count_error_explains_task_split(self):
+        from desktop.memory import PinnedMemory
+        from desktop.organizer import Organizer
+        organizer = Organizer(None, PinnedMemory(self.root / "memory-count-error.db"), "worker")
+        organizer._current = ["T1"]
+        result = organizer._stage("test", [{"op": "create"}, {"op": "create"}])
+        self.assertIn("2 changes for 1 current task", result["error"])
+        self.assertIn("separate dependent tasks", result["error"])
+
+
     def test_native_memory_planner_can_stage_pin_preference(self):
         import threading
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
