@@ -300,7 +300,7 @@ class Organizer(QObject):
         if preference_reset_requested(request, scope=scope):
             return False
         directives = preference_directives(request)
-        if preference_edit_match(directives) or re.search(
+        if preference_edit_match(directives, scope=scope) or re.search(
                 r"\b(?:change|replace|edit|remove|delete|forget|instead|no longer)\b"
                 r"|\bclear\s+(?:my|the|all|preferences?|pins?)\b", directives, re.I):
             return False

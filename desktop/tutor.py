@@ -205,9 +205,10 @@ def memory_read_only(question):
 
 _NAMED_MODE = r"(?:normal|teach(?:ing)?|guided?)"
 _PREFERENCE_MODE = rf"(?:all|every|{_NAMED_MODE})"
-_PREFERENCE_RESET = (rf"reset\s+(?:(?:my|the|saved|existing|user|response|{_PREFERENCE_MODE}"
-                     r"(?:[ -](?:modes?|chats?))?)\s+)*(preferences?|pins?)\b"
-                     rf"(?:\s+(?:for|in)\s+(?:the\s+)?{_PREFERENCE_MODE}[ -](?:modes?|chats?)\b)?")
+_PREFERENCE_TARGET = (rf"(?:(?:my|the|your|saved|existing|user|response|{_PREFERENCE_MODE}"
+                      r"(?:[ -](?:modes?|chats?))?)\s+)*(preferences?|pins?)\b"
+                      rf"(?:\s+(?:for|in)\s+(?:the\s+)?{_PREFERENCE_MODE}[ -](?:modes?|chats?)\b)?")
+_PREFERENCE_RESET = rf"reset\s+{_PREFERENCE_TARGET}"
 _PREFERENCE_LEAD = r"(?:(?:can|could|will|would) you\s+)?(?:please\s+)?"
 # "All preferences in Guide mode" quantifies the preferences within Guide.
 # A shared scope quantifies the chats or modes instead, as in "every mode".
@@ -273,13 +274,18 @@ def preference_reset_requested(text, *, scope=None, full=False):
     return False
 
 
-def preference_edit_match(text):
+def preference_edit_match(text, *, scope=None):
     """Match the object of an edit, since a response rule can itself say 'update the answer'."""
-    return re.search(
+    edits = re.finditer(
         r"\b(?:update|correct|change|remove|delete|forget)\s+"
-        rf"(?:(?:(?:my|the|your|saved|response|{_PREFERENCE_MODE})\s+)*(?:preferences?|pins?)"
+        rf"(?:{_PREFERENCE_TARGET}"
         r"|(?:that\s+)?(?:i|the learner|the user)\s+(?:prefer|like|want|need))\b",
         text, re.I)
+    for edit in edits:
+        targets = preference_scopes(edit.group())
+        if not scope or not targets or scope in targets:
+            return edit
+    return None
 
 
 def _response_preference_request(question):
@@ -3262,6 +3268,7 @@ class CourseMemory(QObject):
                         session["assume"] = True
                     if typed_fallback and (separate_preference or typed_request != original
                                            or preference_reset_requested(typed_request)
+                                           or preference_edit_match(preference_directives(typed_request))
                                            or _PREFERENCE_DECLARATION.search(typed_request)
                                            or len(preference_scopes(typed_request)) > 1):
                         # Either model can drop steps or scopes, or recast a

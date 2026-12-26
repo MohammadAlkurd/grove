@@ -275,6 +275,19 @@ class StagedTest(unittest.TestCase):
                 self.assertEqual(memory.note("normal"), "Use concise answers.")
                 self.assertEqual(memory.note("teach"), "Start with an example.")
 
+    def test_mode_qualified_edit_replaces_the_existing_preference(self):
+        plan = json.dumps({"action": "plan", "tasks": [
+            {"id": "T1", "title": "Update pin:guide", "depends": []}]})
+        proposal = json.dumps({"action": "propose", "message": "Update Guide", "changes": [
+            {"op": "pin", "scope": "guide", "text": "Give hints only."}]})
+        request = "Update the Guide mode preference to say I prefer hints, not full answers."
+        organizer, memory, _ = self.drive(
+            [plan, proposal], [request], memory_setup=lambda memory: memory.save("guide", "", "Give full answers."))
+        self.assertEqual([p["after"] for p in organizer.state["proposal"]], ["Give hints only."])
+        self.assertEqual(memory.note("guide"), "Give full answers.")
+        organizer.approve()
+        self.assertEqual(memory.note("guide"), "Give hints only.")
+
     def test_all_preferences_in_guide_only_targets_guide(self):
         def seed(memory):
             self.assertEqual(memory.save("all", "", "Use metric units."), "")

@@ -573,6 +573,21 @@ class LoopTest(unittest.TestCase):
             handoff.assert_called_once()
             self.assertEqual(handoff.call_args.args[3], question)
 
+    def test_mode_preference_edit_survives_an_additive_handoff(self):
+        from unittest.mock import patch
+        written = []
+        question = "Update the Guide mode preference to say I prefer hints, not full answers."
+        addition = "Remember that I prefer hints in Guide mode."
+        ready = json.dumps({"action": "ready", "memoryRequest": addition})
+        server = make_loop_server(written, steps=[ready], answer=f"Review it. <memory_request>{addition}</memory_request>")
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        with patch.object(self.bridge, "requestMemory") as handoff:
+            self.send(server, question=question, mcp=False, consent=True)
+            self.assertEqual(self.wait_terminal(), "finished")
+            handoff.assert_called_once()
+            self.assertEqual(handoff.call_args.args[3], question)
+
     def test_reset_survives_both_model_handoffs(self):
         from unittest.mock import patch
         written = []
