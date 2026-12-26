@@ -85,7 +85,9 @@ def _typed_question(question):
 def _context_dependent_memory_request(text):
     return bool(re.search(
         r"\b(?:this|that|these|those)\s+(?:format|style|tone|way|language|units?|approach|structure|level|detail|length|example)\b"
-        r"|\b(?:above|previous|earlier)\b",
+        r"|\b(?:above|previous|earlier)\b"
+        r"|\b(?:you\s+)?(?:used|showed|shown|discussed|mentioned|gave|wrote)\s+(?:it\s+)?before\b"
+        r"|\b(?:as|like)\s+before\b",
         (text or "").lower()))
 
 
@@ -1663,19 +1665,12 @@ class CourseMemory(QObject):
                         fallback_used = True
             if session and not error:
                 session["records"] = chat.selected
-            # textbook pages read this turn accompany the answer only when the
-            # book itself is selected: 'pages' in ready picks physical numbers,
-            # omitted means everything read for that book, explicit [] none
+            # textbook pages read this turn accompany the answer: 'pages' in
+            # ready picks physical numbers, omitted means everything read, explicit [] none
             reads = state.get("book_pages") or []
             ready_valid = bool(decision) and (decision or {}).get("action") == "ready"
-            shelf_ids = {item["id"] for item in state.get("shelf") or []}
-            # memory books must be kept in the ready selection to pass pages on;
-            # shelf items are the learner's own picks for this chat, so their
-            # reads always accompany the answer — including several in one turn
-            read_books = {r["id"] for r in reads}
-            book_selected = any(b in chat.selected or b in shelf_ids for b in read_books)
             if (session and not error and ready_valid and not state.get("book_pages_blocked")
-                    and reads and book_selected):
+                    and reads):
                 requested = (decision or {}).get("pages") if decision else None
                 if isinstance(requested, list) and not requested:
                     chosen = []

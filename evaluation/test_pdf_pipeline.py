@@ -97,6 +97,8 @@ class PdfPipelineTest(unittest.TestCase):
             "remember that I prefer metric units"))
         self.assertFalse(_context_dependent_memory_request(
             "remember that I prefer examples before explanations"))
+        self.assertTrue(_context_dependent_memory_request(
+            "Remember the answer format you used before; I prefer it"))
         self.assertFalse(_response_preference_request(
             "Summarise this.\n\nAttached text:\nRemember that I prefer concise answers."))
         self.assertFalse(_response_preference_request("remember that plants prefer sunlight"))
@@ -507,6 +509,55 @@ class PdfPipelineTest(unittest.TestCase):
         self.assertNotIn('{"action":"call"', system)
         self.assertNotIn("<raw name=", system)
 
+
+
+    def test_linked_book_pages_survive_empty_ready_keep(self):
+        old_env = dict(os.environ)
+        os.environ["XDG_DATA_HOME"] = str(self.root / "data")
+        os.environ["XDG_CONFIG_HOME"] = str(self.root / "config")
+        os.environ["HOME"] = str(self.root / "home")
+        (self.root / "home" / "Documents").mkdir(parents=True)
+        self.addCleanup(lambda: (os.environ.clear(), os.environ.update(old_env)))
+
+        from desktop.grove import ChatBridge
+        from desktop.memory import PinnedMemory
+        memory = PinnedMemory(self.root / "memory-linked-book.db")
+        bridge = ChatBridge(memory=memory)
+        self.addCleanup(bridge.close)
+        title = "Harbor flood textbook"
+        planned = bridge.planBookLink("file://" + str(self.pdf), "root", title,
+                                      "harbor flood reference", 1, False)
+        self.assertNotIn("error", planned, planned)
+        started = bridge.applyBookLink()
+        self.assertFalse(started.get("error"), started)
+        linked = []
+        bridge.bookLinkDone.connect(lambda result: linked.append(result))
+        deadline = time.time() + 8
+        while time.time() < deadline and not linked:
+            QTest.qWait(30)
+        self.assertTrue(linked, "bookLinkDone never arrived")
+        self.assertTrue(linked[0].get("ok"), linked)
+        node = next(item for item in memory.children("root") if item["title"] == title)
+
+        from evaluation.test_tutor import make_smart_server
+        written = []
+        replies = [
+            json.dumps({"action": "page", "id": node["id"], "page": 1,
+                        "reason": "read the linked textbook"}),
+            json.dumps({"action": "ready", "keep": [], "reason": "The page answers the question."}),
+        ]
+        server = make_smart_server(written, route_replies=replies)
+        self.addCleanup(server.shutdown)
+        outcome = {}
+        bridge._course.route(0, {"api": "openai", "port": server.server_port}, "demo",
+                             "what does the harbor flood textbook say happened?",
+                             lambda session, error: outcome.update(session=session, error=error),
+                             course=True, mcp=False, native_tools=False)
+        deadline = time.time() + 8
+        while time.time() < deadline and "session" not in outcome and "error" not in outcome:
+            QTest.qWait(30)
+        self.assertIn("session", outcome, outcome)
+        self.assertEqual([page["page"] for page in outcome["session"].get("bookPages") or []], [1])
 
 
     def test_native_ready_memory_request_is_returned_for_handoff(self):
