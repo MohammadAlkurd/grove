@@ -94,7 +94,10 @@ def web_lookup_requested(question):
         return False
     # "Online" can modify the exercise ("for my online class"). Require
     # a search medium or an explicit reference to web sources instead.
-    end = r"\b(?=\s*(?:$|[.,;:!?\n]|(?:for|about|to|and|then|with|using|via|again|now|please)\b))"
+    # Relative clauses can qualify the requested results after the medium
+    # ("find examples online that ...").
+    end = (r"\b(?=\s*(?:$|[.,;:!?\n]|(?:that|which|who|whose|where|when|"
+           r"for|about|from|in|on|to|and|then|with|using|via|again|now|please)\b))")
     sources = r"(?:web|internet|online)\s+(?:sources?|references?|results?|search|lookup)\b"
     return bool(re.search(
         r"(?:^|[.!?;:,\n]|\b(?:then|and|please)\b)\s*"

@@ -624,6 +624,9 @@ class LoopTest(unittest.TestCase):
         self.assertTrue(web_lookup_requested("What is amber? Use only online sources."))
         self.assertTrue(web_lookup_requested("Look up the launch date online and cite it."))
         self.assertTrue(web_lookup_requested("Find web sources for amber."))
+        self.assertTrue(web_lookup_requested("Find examples online that use metric units."))
+        self.assertTrue(web_lookup_requested("Find sources on the web which explain the calculation."))
+        self.assertFalse(web_lookup_requested("Find examples in my online class that use metric units."))
         self.assertTrue(web_lookup_requested("Can you also search online for amber?"))
 
     def test_declined_refinement_keeps_first_search_result(self):
