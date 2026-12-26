@@ -2465,7 +2465,9 @@ class CourseMemory(QObject):
             return state.get("stage_rejections", 0) < 2
 
         def typed_preference():
-            if not preference_request:
+            # Only a self-contained instruction can replace the specialist's
+            # resolved request. A confirmation alone lacks the accepted rule.
+            if not preference_request or (intent and intent.preference_from_history):
                 return ""
             request = _without_preference_help(original)
             if web_requested or intent and (intent.read or intent.delivery != "none"):
@@ -4133,15 +4135,8 @@ class CourseMemory(QObject):
                           "summary": "Choosing the scope of this turn…", "error": ""}
             activity.append(invocation)
             self.changed.emit()
-            # A reply can accept an offer from the last exchange. Keep the
-            # planner's copy text-only and mask literals just as on this turn.
-            exchange = [
-                {"role": message["role"], "content": classification_text(_typed_question(message["content"]))}
-                for message in (messages or [])[-2:]
-                if message.get("role") in ("user", "assistant") and message.get("content")
-            ]
-            exchange.append({"role": "user", "content": prompt})
-            helper_model_call(exchange, invocation, complete, "intent", schema)
+            planner_messages = [*exchange, {"role": "user", "content": prompt}]
+            helper_model_call(planner_messages, invocation, complete, "intent", schema)
 
         def interpreted(result, error=""):
             nonlocal intent, read_only, preference_request, web_requested, notes_requested, course
@@ -4198,8 +4193,15 @@ class CourseMemory(QObject):
             discover()
 
         if intent_resolver:
+            # A reply can accept an offer from the last exchange. Keep the
+            # planner's copy text-only and mask literals just as on this turn.
+            exchange = [
+                {"role": message["role"], "content": classification_text(_typed_question(message["content"]))}
+                for message in (messages or [])[-2:]
+                if message.get("role") in ("user", "assistant") and message.get("content")
+            ]
             intent_resolver.resolve(original, mode, ask_intent, interpreted,
-                                    pdf_creator=pdf_creator, services=services)
+                                    pdf_creator=pdf_creator, services=services, has_history=bool(exchange))
         else:
             interpreted(None)
 

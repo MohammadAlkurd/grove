@@ -28,6 +28,7 @@ class Intent:
     pin_actions: tuple[tuple[str, str], ...] = ()
     record_request: str = ""
     services: tuple[str, ...] = ()
+    preference_from_history: bool = False
 
     @property
     def needs_tools(self):
@@ -115,21 +116,24 @@ _NUMBER_SPAN = re.compile(
     re.I)
 
 
-def _schema(choices, services):
+def _schema(choices, services, has_history):
     fields = {key: {"type": "string", "enum": list(values)} for key, values in choices.items()}
     if services:
         fields["services"] = {"type": "array", "items": {"type": "string", "enum": list(services)}}
     if "delivery" in choices:
         fields["recordRequests"] = {"type": "array", "items": {"type": "string"}}
+    preference = {
+        "scope": {"type": "string", "enum": list(_PIN_TARGETS)},
+        "action": {"type": "string", "enum": list(_PIN_ACTIONS)},
+    }
+    if has_history:
+        preference["source"] = {"type": "string", "enum": ["latest", "exchange"]}
     fields["preferences"] = {
         "type": "array",
         "items": {
             "type": "object",
-            "properties": {
-                "scope": {"type": "string", "enum": list(_PIN_TARGETS)},
-                "action": {"type": "string", "enum": list(_PIN_ACTIONS)},
-            },
-            "required": ["scope", "action"],
+            "properties": preference,
+            "required": list(preference),
             "additionalProperties": False,
         },
     }
@@ -156,16 +160,17 @@ def _unique_fields(pairs):
     return fields
 
 
-def _pin_actions(items, mode):
+def _pin_actions(items, mode, fields):
     if not isinstance(items, list) or len(items) > len(SCOPE_NODES):
         raise ValueError("Return preferences as an array with at most one change per scope.")
     actions = {}
     for item in items:
-        if not isinstance(item, dict) or item.keys() != {"scope", "action"}:
-            raise ValueError("Each preference needs exactly scope and action.")
+        if not isinstance(item, dict) or item.keys() != fields.keys():
+            raise ValueError("Each preference needs exactly these fields: " + ", ".join(fields))
+        for key, field in fields.items():
+            if item[key] not in field["enum"]:
+                raise ValueError(f"Use one of these choices for {key}: {json.dumps(field['enum'])}.")
         scope = item["scope"]
-        if scope not in _PIN_TARGETS or item["action"] not in _PIN_ACTIONS:
-            raise ValueError("Use a listed scope and action for each preference.")
         if scope == "current":
             scope = mode
         if scope not in SCOPE_NODES or scope in actions:
@@ -188,7 +193,8 @@ def _parse(reply, choices, mode, ranges, spans, question, schema):
         if data[key] not in values:
             raise ValueError(f"Use one of these choices for {key}: {json.dumps(values)}.")
 
-    actions = _pin_actions(data["preferences"], mode)
+    preference_fields = schema["properties"]["preferences"]["items"]["properties"]
+    actions = _pin_actions(data["preferences"], mode, preference_fields)
     services = data.get("services", [])
     if not isinstance(services, list) or any(
             name not in schema["properties"]["services"]["items"]["enum"] for name in services):
@@ -212,6 +218,7 @@ def _parse(reply, choices, mode, ranges, spans, question, schema):
         if data["records"] == "write" and data["delivery"] != "none":
             record_request = _record_instructions(question, excerpts)
     return Intent(scopes=tuple(actions), pin_actions=tuple(actions.items()),
+                  preference_from_history=any(item.get("source") == "exchange" for item in data["preferences"]),
                   record_request=record_request, services=tuple(dict.fromkeys(services)),
                   records=data["records"], web=data["web"] == "search",
                   read=read, ranges=tuple(ranges) if read else (), clarification=clarification,
@@ -224,7 +231,7 @@ class IntentResolver:
     def __init__(self):
         self.result = None
 
-    def resolve(self, question, mode, ask, done, *, pdf_creator=False, services=()):
+    def resolve(self, question, mode, ask, done, *, pdf_creator=False, services=(), has_history=False):
         from desktop.tutor import _page_ranges
 
         if self.result is not None:
@@ -246,7 +253,7 @@ class IntentResolver:
             prompt += ('\n\n[Grove: Physical page references detected. Choose document "read" '
                        'if the learner wants to use those pages.]')
 
-        schema = _schema(choices, services)
+        schema = _schema(choices, services, has_history)
 
         def finish(intent):
             self.result = intent

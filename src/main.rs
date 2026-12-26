@@ -1062,6 +1062,7 @@ fn intent_prompt(turn: &Turn) -> String {
     }
     if turn.messages.len() > 1 {
         prompt.push_str("\nUse the preceding exchange only to understand what the learner refers to, accepts or cancels. Do not repeat earlier jobs.");
+        prompt.push_str("\nFor each preference include source: \"latest\" when this message states the full change, or \"exchange\" when it accepts or refers to a rule from the preceding exchange.");
     }
     prompt.push_str("\nPlan only the latest request. Do not answer it or call a tool.");
     prompt
@@ -1287,6 +1288,9 @@ fn tutor_step_prompt(turn: &Turn) -> String {
         } else {
             include_str!("../prompts/tutor_step_memory_request.txt")
         });
+        if turn.messages.len() > 1 {
+            parts.push("When the learner accepts a previous offer, put the complete accepted rule and destination in memoryRequest.");
+        }
     }
     if has_items(&ctx["images"]) {
         parts.push(include_str!("../prompts/tutor_step_images.txt"));

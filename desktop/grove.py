@@ -3222,7 +3222,10 @@ class ChatBridge(QObject):
         consent = getattr(self, "_turn_memory", None) or {}
         if consent.get("readOnly") or consent.get("studyOnly"):
             return
-        if route_request and consent.get("typedRequest"):
+        # Keep the specialist's resolved rule when the learner accepted a
+        # previous offer, even if the final tutor summarizes it as "save that".
+        intent = consent.get("intent")
+        if route_request and (consent.get("typedRequest") or (intent and intent.preference_from_history)):
             request = route_request
         if request or route_request:
             self._turn_mem_request = request or route_request

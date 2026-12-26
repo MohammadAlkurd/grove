@@ -774,6 +774,42 @@ class LoopTest(unittest.TestCase):
                 handoff.assert_called_once()
                 self.assertEqual(handoff.call_args.args[3], question)
 
+    def test_followup_preference_keeps_the_resolved_instruction_for_review(self):
+        from unittest.mock import patch
+        resolved = "Remember that I prefer a diagram first in Guide mode."
+        alternate = "Remmber in Guied mode start with a worked example."
+        history = [{"role": "user", "content": "A diagram would help."},
+                   {"role": "assistant", "content": "Shall I remember to start with a diagram in Guide mode?"}]
+        for question, source, request, expected in (
+                ("Yes, please.", "exchange", resolved, resolved),
+                ("Do that for me", "exchange", "", None),
+                (alternate, "latest", resolved, alternate),
+                ("Actually, don't save it.", "exchange", resolved, None)):
+            with self.subTest(question=question), patch.object(self.bridge, "requestMemory") as handoff:
+                written = []
+                ready = json.dumps({"action": "ready", "memoryRequest": request})
+                answer = "Understood."
+                if request:
+                    answer += " <memory_request>Save that.</memory_request>"
+                server = make_loop_server(written, steps=[ready], answer=answer)
+                self.addCleanup(server.server_close)
+                self.addCleanup(server.shutdown)
+                server.intent = {"preferences": [{"scope": "guide", "action": "add", "source": source}]}
+                provider = self.provider(server)
+                self.bridge.setCourseEnabled(0, True, provider, "demo")
+                self.terminal.clear()
+                self.bridge.send({"provider": provider, "model": "demo", "mode": "normal",
+                                  "context": "{}", "files": [], "mcp": False, "chatIndex": 0,
+                                  "messages": history + [{"role": "user", "content": question}]})
+                self.assertEqual(self.wait_terminal(), "finished")
+                self.assertIn("preceding exchange", server.intent_posts[0]["messages"][0]["content"])
+                if expected is None:
+                    handoff.assert_not_called()
+                else:
+                    handoff.assert_called_once()
+                    self.assertEqual(handoff.call_args.args[3], expected)
+                    self.assertEqual(handoff.call_args.kwargs["intent"].scopes, ("guide",))
+
     def test_multiple_preference_scopes_survive_both_model_handoffs(self):
         from unittest.mock import patch
         written = []
