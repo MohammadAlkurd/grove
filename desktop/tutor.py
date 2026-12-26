@@ -765,23 +765,39 @@ class NativeCallStripper:
 
 
 
-def scope_from_question(question):
-    """Explicit numeric page scope: 'first 10 pages' or 'pages 5-15'."""
+def _page_ranges(question):
+    """Parse the entire page list into inclusive runs, keeping gaps intact."""
     qlow = question.lower()
     match = re.search(r"first\s+(\d+)\s+(?:pages?|slides?)", qlow)
     if match:
-        return (1, int(match.group(1)))
-    match = re.search(r"pages?\s+(\d+)\s*(?:-|–|to)\s*(\d+)", qlow)
+        return [(1, int(match.group(1)))]
+    match = re.search(r"\bpages?\s+(?=\d)", qlow)
     if match:
-        return (int(match.group(1)), int(match.group(2)))
-    # Only adjacent pairs are a single range. Never expand "1 and 7" to 1–7.
-    match = re.search(r"\bpages?\s+(\d+)\s+and\s+(?:page\s+)?(\d+)\b", qlow)
-    if match and int(match.group(2)) == int(match.group(1)) + 1:
-        return (int(match.group(1)), int(match.group(2)))
+        item = re.compile(r"(\d+)(?:\s*(?:-|–|to)\s*(?:page\s+)?(\d+))?\b")
+        separator = re.compile(r"\s*(?:,\s*(?:and\s+)?|and\s+|&\s*)(?:pages?\s+)?"
+                               r"(?!\d+\s+(?:questions?|answers?|copies|exercises?|examples?|pdfs?)\b)")
+        ranges = []
+        pos = match.end()
+        while part := item.match(qlow, pos):
+            start = int(part.group(1))
+            end = int(part.group(2) or part.group(1))
+            if ranges and ranges[-1][0] <= ranges[-1][1] == start - 1 and end >= start:
+                ranges[-1] = (ranges[-1][0], end)
+            else:
+                ranges.append((start, end))
+            join = separator.match(qlow, part.end())
+            if not join:
+                break
+            pos = join.end()
+        return ranges
     match = re.search(r"from\s+(\d+)\s*(?:-|–|to)\s*(\d+)\s+pages?\b(?!\s+(?:long|length)\b)", qlow)
-    if match:
-        return (int(match.group(1)), int(match.group(2)))
-    return None
+    return [(int(match.group(1)), int(match.group(2)))] if match else []
+
+
+def scope_from_question(question):
+    """Return a single continuous range only. Never expand '1 and 7' to 1–7."""
+    ranges = _page_ranges(question)
+    return ranges[0] if len(ranges) == 1 else None
 
 
 def _document_creation_request(question):
@@ -809,7 +825,7 @@ def _file_only_pdf_request(question):
 def coverage_intent(question):
     """Recognize document summaries and creation from a specific source scope."""
     qlow = question.lower()
-    if _document_creation_request(question) and (scope_from_question(question)
+    if _document_creation_request(question) and (_page_ranges(question)
                                                  or named_scope_from_question(question)):
         return True
     verb = re.search(r"(summar|review|overview|walk.?through|cover\b|explain|teach|key (ideas|points|concepts)|main (ideas|points|concepts))", qlow)
@@ -873,11 +889,11 @@ def resolve_document_scope(doc, question):
     back to the whole document rather than silently reading too little.
     """
     total = int(doc.get("count") or 0)
-    explicit = scope_from_question(question)
-    if explicit:
-        start = max(1, explicit[0])
-        end = min(total, max(explicit[0], explicit[1]))
-        return {"start": start, "end": end, "label": "pages {}-{}".format(start, end), "resolved": True}
+    ranges = _page_ranges(question)
+    if ranges:
+        label = ", ".join(str(a) if a == b else f"{a}-{b}" for a, b in ranges)
+        return {"start": max(1, min(a for a, _ in ranges)), "end": min(total, max(b for _, b in ranges)),
+                "ranges": ranges, "label": "pages " + label, "resolved": True}
     if total < 1:
         return None
     named = named_scope_from_question(question)
@@ -3231,8 +3247,8 @@ class CourseMemory(QObject):
         def start_document_pipeline(doc):
             scope = resolve_document_scope(doc, question)
             creating = _document_creation_request(question)
-            requested = scope_from_question(question)
-            if creating and requested and not 1 <= requested[0] <= requested[1] <= int(doc["count"]):
+            requested = (scope or {}).get("ranges", [])
+            if creating and any(not 1 <= start <= end <= int(doc["count"]) for start, end in requested):
                 pipe_manual_fallback("the requested range is outside the document")
                 return True
             if not scope or scope["end"] < scope["start"]:
@@ -3250,18 +3266,20 @@ class CourseMemory(QObject):
             else:
                 size = PIPELINE_TEXT_BATCH_PAGES
             batches = []
-            start = scope["start"]
-            while start <= scope["end"]:
-                stop = min(start + size - 1, scope["end"])
-                batches.append((start, stop))
-                start = stop + 1
+            for first, last in requested or [(scope["start"], scope["end"])]:
+                end = min(last, scope["end"])
+                for start in range(max(first, scope["start"]), end + 1, size):
+                    batches.append((start, min(start + size - 1, end)))
             cached, cache_key = load_transcriptions(doc["path"])
             state["pipe"] = {"doc": doc, "scope": scope, "creating": creating, "batches": batches, "idx": 0,
                              "cache": cached, "cache_key": cache_key, "errors": [],
                              "transcriptions": {}, "exact_pages": [], "used_vision": False}
+            label = scope["label"]
+            if not requested:
+                label += " (pages {}-{})".format(scope["start"], scope["end"])
             activity.append({"label": "Reading pipeline", "running": False, "thinking": "", "kind": "harness", "ms": 0,
-                             "summary": "Coverage request — reading {} (pages {}-{}) mechanically in {} batches".format(
-                                 scope["label"], scope["start"], scope["end"], len(batches)),
+                             "summary": "Coverage request — reading {} mechanically in {} batches".format(
+                                 label, len(batches)),
                              "error": ""})
             self.changed.emit()
             pipe_fire()
