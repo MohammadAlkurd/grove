@@ -96,10 +96,10 @@ class HandoffTest(unittest.TestCase):
     def enable(self, server):
         self.bridge.setCourseEnabled(0, True, self.provider(server), "demo")
 
-    def send(self, server, question="please remember the flux rule", mcp=False):
+    def send(self, server, question="please remember the flux rule", mcp=False, think=None):
         self.turn_done.clear()
         self.bridge.send({"provider": self.provider(server), "model": "demo", "mode": "normal",
-                          "context": "{}", "files": [], "mcp": mcp,
+                          "context": "{}", "files": [], "mcp": mcp, "think": think,
                           "messages": [{"role": "user", "content": question}], "chatIndex": 0})
 
     def wait_idle(self, timeout=15):
@@ -173,9 +173,11 @@ class HandoffTest(unittest.TestCase):
         server = make_server(written, chunks=chunks)
         self.addCleanup(server.shutdown)
         self.enable(server)
-        self.send(server)
+        self.send(server, think=False)
         capture = self.wait_capture()
         posts = self.organizer_posts(written)
+        for post in posts:
+            self.assertIs(post.get("reasoning_effort"), False)
         first_user = next(m["content"] for m in posts[0]["messages"] if m["role"] == "user")
         self.assertEqual(first_user, HANDOFF, "the agent sees exactly the request, nothing else")
         self.assertEqual(capture.state().get("kind"), "request")

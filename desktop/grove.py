@@ -2260,6 +2260,7 @@ class ChatBridge(QObject):
             if self._course.enabled(index, key):
                 self._turn_memory = {"index": index, "provider": dict(turn["provider"]),
                                      "model": turn.get("model", ""), "key": key,
+                                     "think": turn.get("think"),
                                      "nativeTools": bool(turn.get("nativeTools"))}
                 course_index = index
                 # a new turn must not show the previous turn's selection as if
@@ -3112,6 +3113,7 @@ class ChatBridge(QObject):
                 current["summary"] = "Memory agent is busy with an earlier request"
             return
         started = self.requestMemory(index, consent["provider"], consent["model"], request,
+                                     think=consent.get("think"),
                                      native_tools=bool(consent.get("nativeTools")))
         if started is not None:
             chat = self._course.chat(index)
