@@ -9,6 +9,7 @@ Item {
     readonly property bool useShared: store.prefs.shared || !store.prefs.memory
     readonly property var sessionProvider: useShared ? store.provider : (store.providers[store.memory.index] || store.provider)
     readonly property string sessionModel: useShared ? store.model : (store.memory.model || store.model)
+    readonly property bool sessionNativeTools: useShared ? store.nativeTools : store.nativeToolsFor(chat.sessionProvider, chat.sessionModel)
     readonly property int columnWidth: Math.min(800, width - 56)
     property string editRestore: ""
     property real busySince: 0
@@ -55,7 +56,7 @@ Item {
         const text = editor.text.trim()
         if (!text.length) return
         const before = chat.sessionState.messages.length
-        chat.organizer.send(chat.sessionProvider, chat.sessionModel, text, chat.useShared ? store.effort : null, store.nativeToolsFor(chat.sessionProvider, chat.sessionModel))
+        chat.organizer.send(chat.sessionProvider, chat.sessionModel, text, chat.useShared ? store.effort : null, chat.sessionNativeTools)
         if (chat.sessionState.messages.length > before) {
             editor.clear()
         }
