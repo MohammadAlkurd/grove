@@ -506,6 +506,24 @@ class LoopTest(unittest.TestCase):
         self.assertIn("Memory is read-only", body["messages"][-1]["content"])
         self.assertEqual(self.step_posts(written)[0]["messages"][-1]["content"], question)
 
+    def test_preference_help_stays_with_the_tutor_during_an_addition(self):
+        from unittest.mock import patch
+        written = []
+        help_request = "How can I view and reset my preferences?"
+        addition = "Remember that I prefer concise answers in all chats."
+        question = help_request + " " + addition
+        ready = json.dumps({"action": "ready", "memoryRequest": question})
+        answer = "Open Memory and choose Pinned. <memory_request>Reset my preferences.</memory_request>"
+        server = make_loop_server(written, steps=[ready], answer=answer)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        with patch.object(self.bridge, "requestMemory") as handoff:
+            self.send(server, question=question, mcp=False, consent=True)
+            self.assertEqual(self.wait_terminal(), "finished")
+            handoff.assert_called_once()
+            self.assertEqual(handoff.call_args.args[3], addition)
+        self.assertIn(help_request, self.tutor_posts(written)[0]["messages"][-1]["content"])
+
     def test_reset_survives_both_model_handoffs(self):
         from unittest.mock import patch
         written = []

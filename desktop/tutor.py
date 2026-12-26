@@ -207,14 +207,20 @@ _PREFERENCE_RESET = (r"reset\s+(?:(?:my|the|all|saved|existing|user|response|nor
                      r"(preferences?|pins?)\b")
 
 
+def _without_preference_help(text):
+    # Exclude standalone help questions, even if several verbs are joined
+    # ("how can I view, edit, and reset my preferences?"). Keep the complete
+    # wording of separate instructions, including their scope and examples.
+    return re.sub(
+        r"(?:^|(?<=[.!?;\n]))\s*(?:(?:can|could|would) you (?:show|tell) me\s+)?"
+        r"(?:how|what|where|when|why|(?:can|could|should|do) I)\b"
+        r"(?=[^.!?;\n]*\b(?:preferences?|pins?)\b)"
+        r"(?:(?!\b(?:remember|store|save|record|please|but)\b)[^.!?;\n])*(?:[.!?;]|$)",
+        "", text, flags=re.I).strip()
+
+
 def preference_directives(text):
-    # In "how can I change and reset my preferences?", both verbs belong
-    # to the question, even if there is a comma between them. Keep a
-    # separate command in the next sentence or after an explicit transition.
-    question = r"\b(?:(?:how|what|where|when|why|whether)|(?:can|could|should|do) I)\b"
-    transition = r"(?=[.!?;\n]|\b(?:then|please|but)\b|$)"
-    text = re.sub(question + r"[^.!?;\n]*?" + transition, "", text, flags=re.I)
-    return re.sub(r"\b(?:do not|don['’]t|never)\b[^.!?;,\n]*", "", text, flags=re.I)
+    return re.sub(r"\b(?:do not|don['’]t|never)\b[^.!?;,\n]*", "", _without_preference_help(text), flags=re.I)
 
 
 def preference_reset_requested(text, *, full=False):
@@ -3113,8 +3119,9 @@ class CourseMemory(QObject):
                         return
                     memory_request = parsed.get("memoryRequest")
                     request_text = memory_request.strip() if isinstance(memory_request, str) else ""
-                    typed_request = _typed_question(question).strip()
+                    original = _typed_question(question).strip()
                     preference_request = _response_preference_request(question)
+                    typed_request = _without_preference_help(original) if preference_request else original
                     separate_preference = web_requested and preference_request and not state["ext_records"]
                     if separate_preference:
                         # Keep only the independent preference. Even a nonempty
@@ -3212,9 +3219,10 @@ class CourseMemory(QObject):
                             session["suggestion"] = candidate_text
                     if parsed.get("assume") is True:
                         session["assume"] = True
-                    if typed_fallback and (separate_preference or preference_reset_requested(typed_request)):
-                        # A paraphrase by either model call can drop the reset
-                        # or put an unanswered web query back into the edit.
+                    if typed_fallback and (separate_preference or typed_request != original
+                                           or preference_reset_requested(typed_request)):
+                        # A paraphrase by either model call can drop a reset
+                        # or turn an unrelated question into an edit.
                         session["memoryRequest"] = typed_request
                         session["typedPreference"] = True
                     elif (course and can_handoff() and request_text
