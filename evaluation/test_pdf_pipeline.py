@@ -816,7 +816,9 @@ class PdfPipelineTest(unittest.TestCase):
              "title": "Physics", "text": ""},
         ]}
         second = {"message": "Staged the note.", "changes": [
-            {"op": "create", "id": "note", "parent": "new1", "kind": "note",
+            # Models often restart temporary ids at new1 even when a prior task
+            # staged new1; the reference must keep meaning the staged folder.
+            {"op": "create", "id": "new1", "parent": "new1", "kind": "note",
              "title": "Exam deadline", "text": "The exam is next Monday."},
         ]}
 
