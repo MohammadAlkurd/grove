@@ -96,8 +96,11 @@ def memory_read_only(question):
     """Honor a lookup or a withdrawal even if a model proposes a write."""
     # A recalled quote is the subject of a lookup, even if it contains a
     # complete sentence asking to save something. Keep new instructions outside it.
+    def quote_boundary(match):
+        return ". " if match.group()[:-1].rstrip().endswith((".", "!", "?")) else " "
+
     text = re.sub(r"""“[^”]*”|"[^"]*"|‘[^’]*’|(?<!\w)'(?:[^']|'(?=\w))*'(?!\w)""",
-                  " ", _typed_question(question)).casefold().replace("’", "'")
+                  quote_boundary, _typed_question(question)).casefold().replace("’", "'")
     action = r"\b(?:remember|save|store|record|forget|update|remove|delete|reorganize)\b"
     # A later instruction can withdraw an earlier request or ask for a new save.
     for clause in reversed(re.split(r"[.!?;]+|\n\s*\n", text)):
