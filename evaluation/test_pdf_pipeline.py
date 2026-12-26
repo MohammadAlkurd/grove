@@ -1305,6 +1305,10 @@ class PdfPipelineTest(unittest.TestCase):
         for question, allow_save in (
                 ("Verify this source before you save the result to memory.", True),
                 ("Cross-check both sources before saving the result.", True),
+                ("Can you verify the source before you save that I prefer concise answers?", True),
+                ("What must I verify before you save that I prefer concise answers?", False),
+                ("Can you verify what I need to say before you save that I prefer metric units?", False),
+                ("Do I need to verify anything before saving my response preference for short answers?", False),
                 ("Verify this source but don't save the result.", False),
                 ("Verify whether I asked you to save the result.", False),
                 ("Do you remember whether I prefer detailed answers?", False),

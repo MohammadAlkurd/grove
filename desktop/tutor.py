@@ -96,6 +96,7 @@ def _context_dependent_memory_request(text):
 def memory_read_only(question):
     """Honor a lookup or a withdrawal even if a model proposes a write."""
     action = r"\b(?:remember|save|store|record|forget|update|remove|delete|reorganize)\b"
+    verification = r"\b(?:verify|cross[ -]check|fact[ -]check)\b"
     # Only a fresh directive can supersede a lookup or withdrawal. A later
     # mention of an earlier request ("I asked you to save ...") cannot.
     directive = re.compile(
@@ -117,14 +118,21 @@ def memory_read_only(question):
             return not directive.search(clause, lookup.end())
         if directive.search(clause):
             return False
-    # Verification may be a prerequisite for a requested write. Check this
-    # only after lookups and withdrawals so a historical mention stays inert.
+        # "Verify X before saving" requests a write. A question about what
+        # the learner must verify before a save is only asking for information.
+        before_write = re.search(
+            r"\bbefore\s+(?:you\s+(?:save|store|record|update)|saving|storing|recording|updating)\b", clause)
+        if before_write:
+            if re.search(r"\b(?:what|which|why|where|when|how)\b[^,]*\b(?:i|we)\b"
+                         r"|\b(?:do|must|should|can|could|will|would) (?:i|we)\b", clause):
+                return True
+            if re.search(verification, clause):
+                return False
     if re.search(r"\b(?:add|edit|change|move|correct|capture|pin|unpin|link|unlink)\b"
-                 r"|\bbefore\s+(?:you\s+(?:save|store|record|update)|saving|storing|recording|updating)\b"
                  r"|\b(?:create|make|write)\b.*\b(?:note|folder|skill|memory)\b", text):
         return False
     return _file_only_pdf_request(text) or bool(re.search(
-        r"\b(?:verify|cross[ -]check|fact[ -]check)\b"
+        verification +
         r"|\b(?:use|apply|follow|read)\b[^.!?]{0,60}\b(?:skills?|procedures?)\b", text))
 
 
