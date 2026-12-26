@@ -213,7 +213,7 @@ class LoopTest(unittest.TestCase):
         import base64
         from evaluation.test_images import PNG_1PX
         written = []
-        server = make_loop_server(written, steps=[READY], answer="Page 6 describes the flood.")
+        server = make_loop_server(written, steps=[READY, READY], answer="Page 6 describes the flood.")
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
         self.bridge.setCourseEnabled(0, True, self.provider(server), "demo")
@@ -226,6 +226,21 @@ class LoopTest(unittest.TestCase):
         self.assertEqual(self.wait_terminal(), "finished")
         self.assertEqual(self.bridge.answer, "Page 6 describes the flood.")
         self.assertIn(png, json.dumps(self.tutor_posts(written)[0]["messages"]))
+        messages[-1]["content"] += " Also search online for another source."
+        for course in (False, True):
+            with self.subTest(course=course):
+                written.clear()
+                self.terminal.clear()
+                self.bridge.setCourseEnabled(0, course, self.provider(server), "demo")
+                self.bridge.send({"provider": self.provider(server), "model": "demo", "mode": "normal",
+                                  "context": "{}", "files": [], "messages": messages, "chatIndex": 0,
+                                  "vision": "yes", "mcp": False})
+                self.assertEqual(self.wait_terminal(), "finished")
+                self.assertEqual(self.bridge.answer, "Page 6 describes the flood.")
+                answer = self.tutor_posts(written)[0]
+                self.assertIn(png, json.dumps(answer["messages"]))
+                self.assertIn("unavailable", self.context_of(answer)["mcpUnavailable"])
+                self.assertNotIn(png, json.dumps(self.step_posts(written)))
 
     # ---- 1. explicit online request: straight to the tool, no graph reads ----
     def test_explicit_search_first_step_is_call_zero_opens(self):
@@ -608,6 +623,7 @@ class LoopTest(unittest.TestCase):
         self.assertTrue(web_lookup_requested("What is amber? Use only online sources."))
         self.assertTrue(web_lookup_requested("Look up the launch date online and cite it."))
         self.assertTrue(web_lookup_requested("Find web sources for amber."))
+        self.assertTrue(web_lookup_requested("Can you also search online for amber?"))
 
     def test_declined_refinement_keeps_first_search_result(self):
         written = []

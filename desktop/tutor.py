@@ -98,7 +98,7 @@ def web_lookup_requested(question):
     sources = r"(?:web|internet|online)\s+(?:sources?|references?|results?|search|lookup)\b"
     return bool(re.search(
         r"(?:^|[.!?;:,\n]|\b(?:then|and|please)\b)\s*"
-        r"(?:(?:(?:can|could|will|would) you|i (?:need|want) you to)\s+)?(?:please\s+)?(?:only\s+)?"
+        r"(?:(?:(?:can|could|will|would) you|i (?:need|want) you to)\s+)?(?:please\s+)?(?:also\s+)?(?:only\s+)?"
         r"(?:(?:search|browse|look up)\s+(?:online|the web|the internet)\b"
         r"|(?:search|check|browse|use|consult|look up|verify|find)\s+(?:only\s+)?(?:(?:the|a|an)\s+)?(?:live\s+)?"
         rf"(?:(?:web|internet|online){end}|{sources})"
@@ -1831,7 +1831,7 @@ class CourseMemory(QObject):
               vision="unknown",
               course=True, mcp=False, flow=None, invocations=None, mode="normal", shelf=None,
               viewing=None, injected_call=None, keep_thinking=True, interrupted_thinking="",
-              native_tools=False, declined_tools=None):
+              native_tools=False, declined_tools=None, has_page_image=False):
         """One bounded step loop per tutor turn. done(session: dict, error: str) —
         empty session with a nonempty error when the loop itself failed; never
         misrepresents a failed lookup as an empty match.
@@ -2122,7 +2122,8 @@ class CourseMemory(QObject):
 
         read_only = memory_read_only(question)
         web_requested = web_lookup_requested(question)
-        has_attachment = bool(images or question != _typed_question(question))
+        # An active image carried in history goes only to the final tutor.
+        has_attachment = bool(has_page_image or images or question != _typed_question(question))
 
         def can_handoff():
             if not course or not self._memory or read_only or state.get("skill_only"):

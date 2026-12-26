@@ -2355,6 +2355,7 @@ class ChatBridge(QObject):
                                    lambda session, error: self._course_routed(turn, session, error),
                                    messages=recent, think=turn.get("think"),
                                    images=turn["messages"][-1].get("images"),
+                                   has_page_image=has_page_image,
                                    course=course_on, mcp=mcp_on, flow=flow,
                                    invocations=self._turn_invocations,
                                    vision=str(turn.get("vision") or "unknown"),
@@ -2373,7 +2374,7 @@ class ChatBridge(QObject):
             return
         # With neither course memory nor MCP, no route runs to check evidence.
         if tutoring and web_lookup_requested(question):
-            if not (snapshot_files or latest.get("images") or shelf):
+            if not (snapshot_files or has_page_image or shelf):
                 self._start_turn(turn, lookup_notice=WEB_UNAVAILABLE)
                 return
             try:
