@@ -441,6 +441,24 @@ class LoopTest(unittest.TestCase):
         self.assertFalse(self.tutor_posts(written))
         self.assertIn("declined", self.bridge.answer)
 
+    def test_declined_search_keeps_the_query_out_of_the_typed_preference_fallback(self):
+        from unittest.mock import patch
+        written = []
+        server = make_loop_server(written, steps=[call_step(), READY])
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        preference = "remember that I prefer concise answers in all chats."
+        with patch.object(self.bridge, "requestMemory") as handoff:
+            self.send(server, question="Search online for amber readings. Separately, " + preference,
+                      consent=True)
+            self.wait_for(self.bridge.mcpReview, "web search approval")
+            self.bridge.decideMcp("skip")
+            self.assertEqual(self.wait_terminal(), "finished")
+            handoff.assert_called_once()
+            self.assertEqual(handoff.call_args.args[3], preference)
+        self.assertFalse(self.log_calls())
+        self.assertFalse(self.tutor_posts(written))
+
     def test_declined_live_search_cannot_invent_a_source_or_retry(self):
         written = []
         server = make_loop_server(written, steps=[call_step(), call_step(), call_step(), READY],

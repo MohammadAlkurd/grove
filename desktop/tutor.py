@@ -3050,6 +3050,14 @@ class CourseMemory(QObject):
                     request_text = memory_request.strip() if isinstance(memory_request, str) else ""
                     typed_request = _typed_question(question).strip()
                     preference_request = _response_preference_request(question)
+                    if web_requested and preference_request and not state["ext_records"]:
+                        # An empty ready can fall back to the learner's words.
+                        # Don't give the organizer the unanswered lookup as a task.
+                        parts = re.split(r"(?<=[.!?;])\s+|\s+and\s+(?=(?:please\s+)?(?:remember|save|store|record)\b)",
+                                         typed_request, flags=re.I)
+                        typed_request = " ".join(
+                            re.sub(r"^separately,?\s+", "", part, flags=re.I)
+                            for part in parts if not web_lookup_requested(part) and _response_preference_request(part))
                     typed_fallback = (course and can_handoff() and not state.get("stage")
                                       and preference_request
                                       and not _context_dependent_memory_request(typed_request)
