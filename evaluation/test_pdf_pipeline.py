@@ -98,6 +98,10 @@ class PdfPipelineTest(unittest.TestCase):
         self.assertFalse(_response_preference_request("Do not save this: I prefer concise answers."))
         self.assertFalse(_response_preference_request(
             "Remember that I prefer concise answers, but don't save that."))
+        self.assertFalse(_response_preference_request("Do you remember whether I prefer detailed answers?"))
+        self.assertFalse(_response_preference_request("Remember that I prefer concise answers. Do not save that."))
+        self.assertTrue(_response_preference_request("Can you remember that I prefer concise answers?"))
+        self.assertTrue(_response_preference_request("Do you remember my units? Please save that I prefer metric units."))
         self.assertTrue(_context_dependent_memory_request(
             "Remember that I prefer answers in that format"))
         self.assertFalse(_context_dependent_memory_request(
@@ -1229,7 +1233,22 @@ class PdfPipelineTest(unittest.TestCase):
         ready = next(tool["function"] for tool in request["tools"]
                      if tool["function"]["name"] == "grove_ready")
         self.assertIn("memoryRequest", ready["parameters"]["properties"])
-
+        for question in ("Do you remember whether I prefer detailed answers?",
+                         "Remember that I prefer concise answers. Do not save that."):
+            with self.subTest(question=question):
+                written.clear()
+                outcome.clear()
+                bridge._course.route(0, {"api": "openai", "port": server.server_port}, "demo",
+                                     question, lambda session, error: outcome.update(session=session, error=error),
+                                     course=True, mcp=False, native_tools=True)
+                deadline = time.time() + 8
+                while time.time() < deadline and not outcome:
+                    QTest.qWait(30)
+                self.assertFalse(outcome["error"])
+                self.assertNotIn("memoryRequest", outcome["session"])
+                offered = {entry["function"]["name"]: entry["function"] for entry in written[0]["tools"]}
+                self.assertNotIn("grove_memory", offered)
+                self.assertNotIn("memoryRequest", offered["grove_ready"]["parameters"]["properties"])
 
 
     def test_context_dependent_preference_uses_model_handoff(self):

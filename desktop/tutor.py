@@ -92,7 +92,24 @@ def _context_dependent_memory_request(text):
         (text or "").lower()))
 
 
+def memory_read_only(question):
+    """Honor a lookup or a withdrawal even if a model proposes a write."""
+    text = _typed_question(question).casefold().replace("’", "'")
+    # A later instruction can withdraw an earlier request or ask for a new save.
+    for clause in reversed(re.split(r"[.!?]+|\n\s*\n", text)):
+        if re.search(r"\b(?:do not|don't|dont|never|stop)\s+(?:save|remember|record|store)\b", clause):
+            return True
+        if re.search(r"\b(?:do you (?:still )?remember|did you (?:save|record|store)|have you (?:saved|recorded|stored)"
+                     r"|(?:can|could) you remember (?:if|whether|what|which|when|how))\b", clause):
+            return True
+        if re.search(r"\b(?:remember|save|store|record|forget|update|remove|delete|reorganize)\b", clause):
+            return False
+    return False
+
+
 def _response_preference_request(question):
+    if memory_read_only(question):
+        return False
     text = _typed_question(question).lower()
     # Single newlines are often input wrapping rather than sentence boundaries;
     # blank lines separate instructions. Common abbreviations are not sentence ends.
@@ -119,10 +136,7 @@ def _response_preference_request(question):
             clause)
         positive = next((match for match in (save_intent, affirmative_forget, preference_edit)
                          if match is not None), None)
-        withdrawn = re.search(
-            r"\b(?:do not|don't|dont|never)\s+(?:remember|save|store|record)\s+(?:that|this|it)\b",
-            clause)
-        if positive and not withdrawn and (not refused or positive.start() < refused.start()):
+        if positive and (not refused or positive.start() < refused.start()):
             return True
     return False
 
@@ -1780,8 +1794,10 @@ class CourseMemory(QObject):
             return (bool([i for i in state["opened"] if i != "root"]) or bool(state.get("book_pages"))
                     or bool(state.get("pipeline_notes")))
 
+        read_only = memory_read_only(question)
+
         def can_handoff():
-            if not course or not self._memory:
+            if not course or not self._memory or read_only:
                 return False
             capture = self._bridge._captures.get(index)
             if capture is not None and capture.state().get("status") in ("requested", "planning", "pending_approval"):

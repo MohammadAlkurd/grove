@@ -227,6 +227,18 @@ class HandoffTest(unittest.TestCase):
         self.assertFalse(open_gate.state()["blocked"])
 
     # ---- 5. malformed variants never dispatch ----
+    def test_read_only_turn_ignores_a_final_memory_request(self):
+        written = []
+        server = make_server(written, chunks=["The flux rule. <memory_request>" + HANDOFF + "</memory_request>"])
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.enable(server)
+        self.send(server, question="Do you remember the flux rule? Don't save anything.")
+        self.assertEqual(self.wait_idle(), "finished")
+        self.assertEqual(self.bridge.answer.strip(), "The flux rule.")
+        self.assertNotIn(0, self.bridge._captures)
+        self.assertEqual(self.organizer_posts(written), [])
+
     def check_no_dispatch(self, chunks, label, finish="stop"):
         written = []
         server = make_server(written, chunks=chunks, finish=finish)

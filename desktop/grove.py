@@ -18,7 +18,7 @@ from evaluation.check_modes import CASES, make_turn
 from desktop.memory import PinnedMemory
 from desktop.qtutil import delete_later, _safe_emit
 from desktop.tutor import _sanitize as _sanitize_error
-from desktop.tutor import NativeCallStripper, StepJsonFilter, convert_native_call
+from desktop.tutor import NativeCallStripper, StepJsonFilter, convert_native_call, memory_read_only
 from desktop.mcp_flow import McpFlow, mcp_configured
 from desktop import mcp_config
 from desktop.vault import Vault, VaultError
@@ -2294,6 +2294,8 @@ class ChatBridge(QObject):
                 if message.get("role") == "user":
                     question = message.get("content", "")
                     break
+            if self._turn_memory:
+                self._turn_memory["readOnly"] = memory_read_only(question)
             recent = []
             for message in turn["messages"][:-1][-6:]:
                 if message.get("role") in ("user", "assistant") and message.get("content"):
@@ -2920,7 +2922,7 @@ class ChatBridge(QObject):
                 base_ctx = json.loads(turn.get("context") or "{}") or {}
             except ValueError:
                 base_ctx = {}
-            agent = {"available": True}
+            agent = {"available": not consent.get("readOnly")}
             capture = self._captures.get(consent["index"])
             chat = self._course.chat(consent["index"])
             status = capture.state().get("status") if capture else (chat.capture_status or "")
@@ -3084,6 +3086,8 @@ class ChatBridge(QObject):
         if tail:
             self.answer += tail
             self.delta.emit(tail)
+        if (getattr(self, "_turn_memory", None) or {}).get("readOnly"):
+            return
         if request or route_request:
             self._turn_mem_request = request or route_request
             if not self.answer.strip():
