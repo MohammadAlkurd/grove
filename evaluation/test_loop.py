@@ -193,6 +193,22 @@ class LoopTest(unittest.TestCase):
         except OSError:
             return []
 
+    def test_missing_local_pdf_asks_for_course_material_without_open_loop(self):
+        written = []
+        missing = json.dumps({"action": "open", "ids": ["history.pdf"]})
+        server = make_loop_server(written, steps=[missing] * 12, answer="I read the flood timeline.")
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.bridge.organizer.reviewStudySkills()
+        self.bridge.organizer.approve()
+        question = "Summarize pages 5–7 of history.pdf, the Harbor City textbook. Cite each physical page."
+        self.send(server, question=question, consent=True)
+        self.assertEqual(self.wait_terminal(), "finished")
+        self.assertIn("Course material", self.bridge.answer)
+        self.assertFalse(self.bridge.turnRecords())
+        self.assertFalse(written)
+        self.assertFalse(self.log_calls())
+
     # ---- 1. explicit online request: straight to the tool, no graph reads ----
     def test_explicit_search_first_step_is_call_zero_opens(self):
         self.seed_note()

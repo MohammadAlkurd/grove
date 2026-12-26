@@ -18,7 +18,7 @@ from evaluation.check_modes import CASES, make_turn
 from desktop.memory import PinnedMemory
 from desktop.qtutil import delete_later, _safe_emit
 from desktop.tutor import _sanitize as _sanitize_error
-from desktop.tutor import NativeCallStripper, StepJsonFilter, convert_native_call, memory_read_only
+from desktop.tutor import NativeCallStripper, StepJsonFilter, convert_native_call, memory_read_only, missing_pdf_source
 from desktop.mcp_flow import McpFlow, mcp_configured
 from desktop import mcp_config
 from desktop.vault import Vault, VaultError
@@ -2308,13 +2308,17 @@ class ChatBridge(QObject):
                               "count": int(entry.get("count") or 0),
                               "kind": "text" if entry.get("kind") == "text" else "pdf",
                               "outline": entry.get("outline") or []})
-        if (self._course and (course_on or mcp_on or shelf)
-                and turn.get("mode") in ("normal", "teach", "guide") and self.memory):
-            question = ""
-            for message in reversed(turn["messages"]):
-                if message.get("role") == "user":
-                    question = message.get("content", "")
-                    break
+        tutoring = turn.get("mode") in ("normal", "teach", "guide")
+        latest = next((msg for msg in reversed(turn["messages"]) if msg.get("role") == "user"), {})
+        question = latest.get("content", "")
+        if (tutoring and not shelf and not snapshot_files and not latest.get("images")
+                and missing_pdf_source(question, self.memory if course_on else None)):
+            self._turn_images = []
+            self._start_turn(turn, lookup_notice=(
+                "Please add the PDF to Course material for this chat, "
+                "or send the relevant pages as text or images."))
+            return
+        if self._course and (course_on or mcp_on or shelf) and tutoring and self.memory:
             if self._turn_memory:
                 self._turn_memory["readOnly"] = memory_read_only(question)
             recent = []

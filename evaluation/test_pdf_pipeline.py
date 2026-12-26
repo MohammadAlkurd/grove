@@ -733,6 +733,16 @@ class PdfPipelineTest(unittest.TestCase):
 
 
 
+    def test_named_pdf_requests_distinguish_input_from_attachments_urls_and_exports(self):
+        from desktop.tutor import missing_pdf_source
+        for question in ("Summarise History.PDF.", "Read pages 5–7 of Harbor City.pdf as notes.pdf.",
+                         "What happened on page 6 of history.pdf?"):
+            self.assertTrue(missing_pdf_source(question, None), question)
+        for question in ("Create a PDF named review.pdf.", "Summarize our lesson as notes.pdf.",
+                         "Summarize https://example.com/history.pdf.", "Search online for a summary of history.pdf.",
+                         "Summarize history.pdf.\n\nAttached text:\nHere are the pages."):
+            self.assertFalse(missing_pdf_source(question, None), question)
+
     def test_linked_book_pages_survive_empty_ready_keep(self):
         old_env = dict(os.environ)
         os.environ["XDG_DATA_HOME"] = str(self.root / "data")
@@ -760,6 +770,9 @@ class PdfPipelineTest(unittest.TestCase):
         self.assertTrue(linked, "bookLinkDone never arrived")
         self.assertTrue(linked[0].get("ok"), linked)
         node = next(item for item in memory.children("root") if item["title"] == title)
+        from desktop.tutor import missing_pdf_source
+        self.assertFalse(missing_pdf_source("Read page 1 of history.pdf", memory))
+        self.assertTrue(missing_pdf_source("Read page 1 of prehistory.pdf", memory))
 
         from evaluation.test_tutor import make_smart_server
         written = []

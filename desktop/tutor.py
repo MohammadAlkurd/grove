@@ -987,6 +987,27 @@ def coverage_intent(question):
     return bool(re.search(r"(chapter|section|document|book|slides?|pdf|pages?|whole|entire)", qlow))
 
 
+def missing_pdf_source(question, memory):
+    """A local filename alone does not grant access to a Library document."""
+    text = (question or "").casefold()
+    if ".pdf" not in text or question != _typed_question(question) or _web_lookup_requested(question):
+        return False
+    # Exclude URLs and output names before checking for a local input.
+    text = re.sub(r"https?://\S+|\b(?:as|into|named|called|save to)\s+[^,;!?\n]*?\.pdf\b", "", text)
+    if not re.search(r"[\w)]\.pdf\b", text):
+        return False
+    if not (_page_ranges(text) or re.search(r"\b(?:read|summari[sz]e|summary|review|open|chapter|section)\b(?!\.pdf)", text)):
+        return False
+    # Use only names of consented links. Never try a path from the prompt.
+    if memory:
+        for entry in memory.book_ref_entries():
+            name = Path(entry["path"]).name.casefold()
+            title = entry["title"].casefold().removesuffix(".pdf") + ".pdf"
+            if any(re.search(r"(?<![\w.-])" + re.escape(label) + r"\b", text) for label in (name, title)):
+                return False
+    return True
+
+
 def _norm_words(text):
     return re.sub(r"[^a-z0-9]+", " ", (text or "").lower()).strip()
 
