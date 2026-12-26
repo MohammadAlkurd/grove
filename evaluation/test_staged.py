@@ -299,9 +299,14 @@ class StagedTest(unittest.TestCase):
             {"id": "T1", "title": "Replace pin:guide", "depends": []}]})
         proposal = json.dumps({"action": "propose", "message": "Replace Guide", "changes": [
             {"op": "pin", "scope": "guide", "text": "Use short answers."}]})
+        echoed = proposal.replace("Use short answers.", "Reset all preferences. Prefer short answers.")
         request = "Reset all preferences in Guide mode and remember that I prefer short answers."
-        organizer, memory, written = self.drive([plan, proposal], [request], memory_setup=seed)
+        organizer, memory, written = self.drive([plan, echoed, proposal], [request], memory_setup=seed)
+        self.assertIn("reset", self.context_of(written[-1])["lastResult"]["error"])
         self.assertEqual([n["id"] for n in self.context_of(written[0])["opened"]], ["root", "pinned", "pin:guide"])
+        for body in written:
+            self.assertEqual(self.context_of(body)["opened"][-1]["text"], "")
+        self.assertEqual(organizer.state["proposal"][0]["before"], "Show full solutions.")
         self.assertNotIn("pin:all", written[0]["messages"][-1]["content"])
         self.assertEqual(memory.note("guide"), "Show full solutions.")
         organizer.approve()
@@ -328,11 +333,17 @@ class StagedTest(unittest.TestCase):
                     "and remember that I prefer only hints in Guide mode.")
         organizer, memory, written = self.drive([plan, shared, copied, guide], [question], memory_setup=seed)
         self.assertEqual(self.context_of(written[0])["original"], question)
+        for body in written:
+            opened = {n["id"]: n["text"] for n in self.context_of(body)["opened"]}
+            self.assertEqual(opened["pin:guide"], "")
+            self.assertEqual(opened["pin:all"], "Use metric units.")
         hint = written[0]["messages"][-1]["content"]
         self.assertIn("Update pin:all", hint)
         self.assertIn("Replace pin:guide", hint)
         self.assertIn("Current pin targets: pin:all", written[1]["messages"][-1]["content"])
+        self.assertNotIn("Discard its old text", written[1]["messages"][-1]["content"])
         self.assertIn("Current pin targets: pin:guide", written[-1]["messages"][-1]["content"])
+        self.assertIn("Start pin:guide empty", written[-1]["messages"][-1]["content"])
         combined = "Use metric units.\nUse concise answers."
         self.assertEqual([p["after"] for p in organizer.state["proposal"]], [combined, "Give only hints."])
         self.assertIn("reset", self.context_of(written[-1])["lastResult"]["error"])
@@ -356,6 +367,7 @@ class StagedTest(unittest.TestCase):
         self.assertIn("Create a folder called Vela-9.", prompt)
         self.assertNotIn('"id": "T1"', prompt)
         self.assertIn("other requested writes", prompt)
+        self.assertNotIn("pin:guide", written[-1]["messages"][-1]["content"])
         self.assertEqual([p["title"] for p in organizer.state["proposal"]], ["Guide", "Vela-9"])
         self.assertEqual(memory.note("guide"), "Be detailed.")
         self.assertNotIn("Vela-9", [item["title"] for item in memory.children("root")])
@@ -379,6 +391,7 @@ class StagedTest(unittest.TestCase):
         organizer, memory, written = self.drive([plan, clear, add], [request], memory_setup=seed)
         self.assertEqual([n["id"] for n in self.context_of(written[0])["opened"]],
                          ["root", "pinned", "pin:guide", "pin:all"])
+        self.assertIn('clear this one with text ""', written[1]["messages"][-1]["content"])
         combined = "Use metric units.\nUse concise answers."
         self.assertEqual([p["after"] for p in organizer.state["proposal"]], ["(cleared)", combined])
         self.assertEqual(memory.note("guide"), "Show full solutions.")

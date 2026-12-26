@@ -325,14 +325,9 @@ class Organizer(QObject):
             if not ok or "error" in result:
                 break
 
-    def _preference_hint(self):
+    def _preference_hint(self, scopes, resets):
         """Keep the scope of a reset visible beside the request on each model call."""
-        if self._exclude_pins or self._ops_filter or self._corrections:
-            return ""
-        scopes = self._preference_scopes()
-        resets = [scope for scope in scopes if preference_reset_requested(
-            self._original, scope=scope, full=True)]
-        if not resets and not (scopes and preference_edit_match(preference_directives(self._original))):
+        if not scopes or not (resets or preference_edit_match(preference_directives(self._original))):
             return ""
         if self._staged_phase() == "plan":
             if self._tasks:
@@ -341,8 +336,8 @@ class Organizer(QObject):
             # the pin tasks, dropping independent writes such as a new folder.
             changes = [("Replace " if scope in resets else "Update ") + SCOPE_NODES[scope]
                        for scope in scopes]
-            return ("Use exactly one task per pin, including its new text in the same write. "
-                    "Use these exact pin task titles: " + json.dumps(changes) + ". "
+            return ("Use only the following pin tasks, one per listed target: " + json.dumps(changes) + ". "
+                    "A reset and its new text are a single task. "
                     "Include all other requested writes as separate tasks in the same plan.")
         # Never prime a different task with the reset target. Only repeat
         # requested pin IDs explicitly named by the current plan entry.
@@ -350,7 +345,15 @@ class Organizer(QObject):
         targets = [scope for scope in scopes if any(SCOPE_NODES[scope] in title for title in current)]
         if not targets:
             return ""
-        return "Current pin targets: " + ", ".join(SCOPE_NODES[scope] for scope in targets) + "."
+        hint = "Current pin targets: " + ", ".join(SCOPE_NODES[scope] for scope in targets) + "."
+        hint += ' Use op "pin" with scope and text.'
+        for scope in targets:
+            if scope in resets:
+                hint += (f" Start {SCOPE_NODES[scope]} empty. Discard its old text and write only "
+                         "the new instruction for this pin.")
+                if len(scopes) > 1:
+                    hint += ' If the new instruction belongs to a different pin, clear this one with text "".'
+        return hint
 
     def _dispatch(self, provider, model, repeated=None, format_error=None):
         # the previous call ended when its reply was handled; close it before
@@ -384,9 +387,17 @@ class Organizer(QObject):
                           and not (self._staged_mode and self._reads_exhausted))
         if self._staged_mode:
             phase = self._staged_phase()
+            scopes = () if self._exclude_pins or self._ops_filter else self._preference_scopes()
+            resets = {scope for scope in scopes if preference_reset_requested(
+                self._original, scope=scope, full=True)}
+            # A model can paraphrase the old rule even when told to remove it.
+            # Start full replacements blank on the wire only. Review and
+            # validation still use the original record and its revision.
+            opened = [dict(node, text="") if _PIN_SCOPES.get(node["id"]) in resets else node
+                      for node in self._opened.values()]
             context = {
                 "original": self._original,
-                "opened": list(self._opened.values()),
+                "opened": opened,
                 "tools": self._registry().describe("organizer." + phase),
             }
             if self._corrections:
@@ -437,7 +448,7 @@ class Organizer(QObject):
             return
         if self._staged_mode:
             mode = "agentplan" if self._staged_phase() == "plan" else "agentexecute"
-            hint = self._preference_hint()
+            hint = self._preference_hint(scopes, resets)
             if hint:
                 messages[-1]["content"] += f"\n\n[Grove: {hint}]"
         else:
@@ -885,7 +896,8 @@ class Organizer(QObject):
                 copied = before and after.startswith(before) and before not in self._original
                 # A single pin must be replaced in one operation. In a mixed
                 # request the new instruction can belong to a different pin.
-                if copied or (not after and len(requested) == 1) or after == self._original:
+                echoed_reset = after == self._original or preference_reset_requested(after)
+                if copied or echoed_reset or (not after and len(requested) == 1):
                     return {"error": "The learner requested a reset. Write just the new tutor instruction. "
                                      "Omit the old pin text and the request to reset or remember."}
         task_ids = list(self._current)
