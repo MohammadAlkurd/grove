@@ -776,6 +776,7 @@ class PdfPipelineTest(unittest.TestCase):
             QTest.qWait(30)
         self.assertEqual(capture.state()["status"], "failed", capture.state())
         self.assertTrue(capture.state()["retryable"], capture.state())
+        self.assertTrue(capture.organizer.state["retryable"], capture.organizer.state)
 
         capture.retry(provider, "demo")
         deadline = time.time() + 12

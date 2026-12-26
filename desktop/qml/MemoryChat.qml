@@ -487,23 +487,33 @@ Item {
         spacing: 8
         Txt {
             objectName: "memoryChatError"
-            width: parent.width - editAction.width - 8
+            width: parent.width - actions.width - 8
             wrapMode: Text.Wrap; textFormat: Text.PlainText
             text: chat.sessionState.error; color: app.sine; size: 12
         }
-        Btn {
-            id: editAction
-            objectName: "memoryChatEditRequest"
-            visible: !!chat.sessionState.error
-            text: "Edit request"; size: 12
-            onClicked: {
-                const msgs = chat.sessionState.messages
-                for (let i = msgs.length - 1; i >= 0; i--) {
-                    if (msgs[i].role === "user") {
-                        editor.text = msgs[i].text
-                        editor.forceActiveFocus()
-                        editor.cursorPosition = editor.text.length
-                        break
+        Row {
+            id: actions
+            spacing: 8
+            Btn {
+                objectName: "memoryChatRetry"
+                visible: !!chat.sessionState.retryable
+                text: "Retry"; size: 12
+                onClicked: chat.organizer.resume(chat.sessionProvider, chat.sessionModel,
+                    chat.useShared ? store.effort : null)
+            }
+            Btn {
+                objectName: "memoryChatEditRequest"
+                visible: !!chat.sessionState.error
+                text: "Edit request"; size: 12
+                onClicked: {
+                    const msgs = chat.sessionState.messages
+                    for (let i = msgs.length - 1; i >= 0; i--) {
+                        if (msgs[i].role === "user") {
+                            editor.text = msgs[i].text
+                            editor.forceActiveFocus()
+                            editor.cursorPosition = editor.text.length
+                            break
+                        }
                     }
                 }
             }

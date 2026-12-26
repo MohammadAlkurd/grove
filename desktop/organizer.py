@@ -115,6 +115,7 @@ class Organizer(QObject):
             "handoff": self._handoff,
             "stagedCount": len(self._staged_ops),
             "lastResultText": self._result_text(),
+            "retryable": self.can_resume(),
         }
 
     @Property("QVariantMap", notify=changed)
@@ -499,6 +500,7 @@ class Organizer(QObject):
                     and not self._busy and not self._paused and self._pending_ops is None
                     and self._memory is not None and self._memory.head() == self._send_head)
 
+    @Slot("QVariantMap", str, "QVariant", result=bool)
     def resume(self, provider, model, think=None):
         """Manually continue the same staged session after a transport failure.
         No model output is invented: the next call receives the truthful tasks,
