@@ -1830,6 +1830,19 @@ class PdfPipelineTest(unittest.TestCase):
         self._check_pdf_receipt(question, outcome["session"],
                                 "Created 1 of 2 requested PDFs. Only exam.pdf (1 page) is available.")
 
+    def test_explicit_split_retries_early_ready_even_with_an_input_document(self):
+        for number, question in enumerate((
+                "Create two PDFs from pages 1-2, one for questions, and one for answers.",
+                "Create an exam PDF and a separate answer key PDF from pages 1-2 of the source document.")):
+            with self.subTest(question=question):
+                calls, activity, outcome, written = self._run_fileguard(
+                    question, f"early-ready-{number}.db", shelf=[dict(self.doc, id="fixture", kind="pdf")],
+                    titles=("Exam", None, "Answer key"))
+                self.assertEqual([call["title"] for call in calls], ["Exam", "Answer key"], activity)
+                self.assertIn("answer key only", written[-1]["messages"][-1]["content"])
+                self._check_pdf_receipt(question, outcome["session"],
+                                        "Created exam.pdf (1 page) and answer key.pdf (1 page).")
+
     def test_one_question_for_each_page_is_a_single_export(self):
         question = "Create a PDF exam from pages 1 and 2 and 3. Include one question for each page and an answer key."
         calls, activity, outcome, written = self._run_fileguard(

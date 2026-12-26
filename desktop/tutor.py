@@ -846,14 +846,16 @@ def _scoped_pdf_count(question):
     """Recognize a single export or an explicit question/answer pair. Otherwise keep routing."""
     text = _typed_question(question).casefold()
     text = re.sub(r"\bquestions?\s+(?:(?:for |on )?(?:each|every)|per) (?:page|chapter)\b", "questions", text)
+    # References to the input describe the evidence, not additional exports.
+    text = re.sub(r"\b(?:source|input|attached|supplied|uploaded)\s+(?:pdf|file|document)\b", "source", text)
     outputs = re.findall(r"\b(?:pdfs?(?!\s+(?:creator|tool|generator)\b)|files?|documents?)\b", text)
     if re.search(r"\b(?:both|each|every|per|third|additional)\b", text):
         return 0
     # Only apply the exam/key workflow to an explicitly split pair. Two
     # worksheets can both contain questions and answers.
     two_pdfs = (outputs == ["pdfs"] and re.search(r"\b(?:two|2)\s+(?:separate\s+)?pdfs\b", text)
-                and re.search(r"\b(?:an?|one|first)\s+(?:for\s+)?(?:questions|exam|quiz|worksheet)\s+"
-                              r"and\s+(?:an?|one|another|the other|the second)\s+(?:for\s+)?"
+                and re.search(r"\b(?:an?|one|first)\s+(?:for\s+)?(?:questions|exam|quiz|worksheet)"
+                              r"(?:\s*,\s*(?:and\s+)?|\s+and\s+)(?:an?|one|another|the other|the second)\s+(?:for\s+)?"
                               r"(?:answers|answer[ -]key)\b", text))
     key_file = re.search(
         r"\b(?:and|with|plus)\s+(?:(?:an?|the|one|another|second|separate)\s+)*"
@@ -873,6 +875,7 @@ _PDF_SPEC_WORDS = frozenset("""
     a an the of for and with each only from based on to in as per first last page pages chapter section
     one two three four five six seven eight nine ten single separate new short multiple choice
     pdf pdfs file files exam quiz worksheet question questions answer answers key include use creator
+    source input attached supplied uploaded document
 """.split())
 
 
