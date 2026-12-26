@@ -304,19 +304,23 @@ class Organizer(QObject):
             return False
         return bool(re.search(r"\b(?:remember|add|save|store|record|prefers?)\b", request, re.I))
 
+    def _preference_scope(self):
+        from desktop.tutor import _response_preference_request
+        if self._corrections or not _response_preference_request(self._original):
+            return None
+        scopes = set(re.findall(r"\b(all|normal|teach|guide)[ -](?:chats?|modes?)\b",
+                                self._original.casefold()))
+        return scopes.pop() if len(scopes) == 1 else None
+
     def _open_preference_target(self):
         """Resolve an explicitly scoped response preference through the usual read checks."""
         if not self._staged_mode or self._exclude_pins or self._ops_filter:
             return
-        from desktop.tutor import _response_preference_request
-        if not _response_preference_request(self._original):
-            return
-        scopes = set(re.findall(r"\b(all|normal|teach|guide)[ -](?:chats?|modes?)\b",
-                                self._original.casefold()))
-        if len(scopes) != 1:
+        scope = self._preference_scope()
+        if not scope:
             return
         registry = self._registry()
-        for target in ("pinned", SCOPE_NODES[scopes.pop()]):
+        for target in ("pinned", SCOPE_NODES[scope]):
             ok, result = registry.call("open", {"ids": [target]}, "organizer.plan")
             if not ok or "error" in result:
                 break
@@ -709,7 +713,7 @@ class Organizer(QObject):
             open_description = f"Read missing records only from availableToOpen. These pin scopes are already open: {scopes}."
             propose_description += f" Already open for op pin: {scopes}."
             if scopes == "all":
-                plan_description += " The single opened pin:all already covers every mode. Plan one task for all chats."
+                plan_description += " For all chats, plan just one pin:all task. It covers Normal, Teach and Guide."
             if self._adding_preference():
                 propose_description += " Keep the opened text first. Add a short instruction in the tutor's voice."
             else:
@@ -804,6 +808,11 @@ class Organizer(QObject):
         for tid, change in zip(self._current, changes):
             if not isinstance(change, dict) or change.get("op") != "pin":
                 continue
+            if (change.get("scope") in ("normal", "teach", "guide") and self._preference_scope() == "all"
+                    and not re.search(r"\b(?:normal|teach|guide)\b", self._original, re.I)):
+                return {"replanRequired": True,
+                        "error": f"{tid} targets one mode. All chats requires only one pin:all update. "
+                                 "Keep that task and remove the per-mode copies."}
             prior = next((t["id"] for t in self._tasks if t["status"] == "done" and t["changes"] == [change]), None)
             if prior:
                 return {"replanRequired": True,

@@ -256,6 +256,32 @@ class StagedTest(unittest.TestCase):
         organizer.approve()
         self.assertEqual(memory.note("all"), "Use concise answers and metric units.")
 
+    def test_all_chats_preference_does_not_spread_to_individual_modes(self):
+        first = {"id": "T1", "title": "Set all-mode preference", "depends": []}
+        extra = {"id": "T2", "title": "Repeat for Teach", "depends": ["T1"]}
+        plan = json.dumps({"action": "plan", "tasks": [first, extra]})
+        corrected = json.dumps({"action": "plan", "tasks": [first]})
+        shared = json.dumps({"action": "propose", "message": "All modes", "changes": [
+            {"op": "pin", "scope": "all", "text": "Use concise answers."}]})
+        opened = json.dumps({"action": "open", "ids": ["pin:teach"]})
+        teach = json.dumps({"action": "propose", "message": "Teach", "changes": [
+            {"op": "pin", "scope": "teach", "text": "Use concise answers."}]})
+        question = "Remember that I prefer concise answers in all chats."
+        organizer, memory, written = self.drive([plan, shared, opened, teach, corrected], [question])
+        self.assertEqual(len(organizer.state["proposal"]), 1)
+        self.assertTrue(self.context_of(written[-1])["lastResult"]["replanRequired"])
+        organizer.approve()
+        self.assertEqual(memory.note("all"), "Use concise answers.")
+        self.assertEqual(memory.note("teach"), "")
+
+        root = json.dumps({"action": "open", "ids": ["pinned"]})
+        pins = json.dumps({"action": "open", "ids": ["pin:all", "pin:teach"]})
+        organizer, memory, _ = self.drive([root, pins, plan, shared, teach],
+            [question + " Also save this in Teach mode."])
+        self.assertEqual(len(organizer.state["proposal"]), 2)
+        organizer.approve()
+        self.assertEqual(memory.note("teach"), "Use concise answers.")
+
     def test_future_task_feedback_reaches_the_next_proposal(self):
         combined = json.loads(PROP1)
         combined["changes"].extend(json.loads(PROP2)["changes"])
