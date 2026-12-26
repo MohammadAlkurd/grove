@@ -131,11 +131,13 @@ def memory_read_only(question):
     action = r"\b(?:remember|save|store|record|forget|update|remove|delete|reorganize)\b"
     # A conjunction between bare verbs shares the prohibition ("don't save,
     # store, or record"). A replacement ("update the note instead") starts
-    # a new directive, even when separated by just a comma. Only an update
-    # can supply coordinated fields ("with the date and time"). In "store
-    # this with my notes and summarize it instead", the save is withdrawn.
+    # a new directive, even when separated by just a comma. Allow an update
+    # with a pair of fields ("the date and time"), but don't consume a
+    # second instruction ("and just summarize it instead") as a field.
     detail = r"(?:(?!\b(?:and|or|nor|but|then)\b)[^,;])*"
-    update_fields = rf"\bupdate\b{detail}\bwith\s+{detail}\band\s+{detail}"
+    field = (r"(?:the\s+)?(?!(?:just|please|only|summari[sz]e|explain|solve|answer)\b)"
+             r"(?:[\w-]+\s+)?(?!(?:it|this|that|them)\b)[\w-]+")
+    update_fields = rf"\bupdate\b{detail}\bwith\s+{field}\s+and\s+{field}\s+"
     replacement = rf"(?:{action}{detail}|{update_fields})\binstead\b(?!\s+of\b)"
     withdrawal = (r"\b(?:do not|don't|dont|never|stop)\s+(?:save|remember|record|store)\b"
                   r"(?:(?:\s*,\s*(?:(?:and|or|nor)\s+)?|\s+(?:and|or|nor)\s+)"
