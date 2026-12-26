@@ -1304,6 +1304,27 @@ fn chat(mut turn: Turn) -> Result<()> {
     {
         return Err("Invalid conversation roles".into());
     }
+    // Long instructions and retrieved material can crowd out the teaching
+    // mode. Keep the response constraint next to the exercise on the wire,
+    // away from lookup, memory planning and saved conversation history.
+    let follow_up = turn
+        .messages
+        .iter()
+        .any(|message| message.role == "assistant");
+    let reminder = match turn.mode {
+        Mode::Teach if follow_up =>
+            "\n\n[Teach mode: Check any attempt first. If correct, respond with just one sentence confirming why. The exercise is finished. For a new exercise, demonstrate a different example first.]",
+        Mode::Teach =>
+            "\n\n[Teach mode: For a new exercise, invent and solve a different example. Change the numbers AND the answer. Leave the original entirely for the learner to try. For a correct attempt, briefly confirm and stop. For a concept, explain it and check understanding.]",
+        Mode::Guide if has_book_pages =>
+            "\n\n[Guide mode: Choose the single passage with the details I need. Ask just one question about that passage, ending with its [Page N] citation. Leave the answer for me to find.]",
+        Mode::Guide =>
+            "\n\n[Guide mode: For a formula or rule request, start with the complete rule in variables only, then ask one application question. Otherwise ask just one question about my reasoning. Leave all substitutions, calculations and answers for me.]",
+        _ => "",
+    };
+    if let Some(last) = turn.messages.last_mut() {
+        last.content.push_str(reminder);
+    }
     turn.messages.insert(
         0,
         Message {
