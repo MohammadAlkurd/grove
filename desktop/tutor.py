@@ -108,7 +108,8 @@ def memory_read_only(question):
                   lambda m: ". " if m.group()[:-1].rstrip().endswith((".", "!", "?")) else " ",
                   _typed_question(question)).casefold().replace("’", "'")
     # A later instruction can withdraw an earlier request or ask for a new save.
-    for clause in reversed(re.split(r"[.!?;]+|\n\s*\n", text)):
+    clauses = re.split(r"[.!?;]+|\n\s*\n", text)
+    for clause in reversed(clauses):
         if re.search(r"\b(?:do not|don't|dont|never|stop)\s+(?:save|remember|record|store)\b", clause):
             return True
         lookup = re.search(
@@ -118,6 +119,9 @@ def memory_read_only(question):
             return not directive.search(clause, lookup.end())
         if directive.search(clause):
             return False
+    # A verification rule can describe future saves. Infer a write from it
+    # only after explicit instructions and withdrawals have been resolved.
+    for clause in reversed(clauses):
         # "Verify X before saving" requests a write. A question about what
         # the learner must verify before a save is only asking for information.
         before_write = re.search(
