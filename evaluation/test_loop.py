@@ -467,6 +467,8 @@ class LoopTest(unittest.TestCase):
             (preference + " and search online for amber.", preference),
             ("Reset my preferences and " + preference + " and search online for amber.",
              "Reset my preferences and " + preference),
+            ("Search online for amber and reset my preferences and " + preference + ".",
+             "reset my preferences and " + preference + "."),
             (preference + " and metric units, then find examples online that use them.",
              preference + " and metric units"),
         ]

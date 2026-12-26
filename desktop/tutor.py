@@ -197,17 +197,20 @@ def memory_read_only(question):
         r"|\b(?:use|apply|follow|read)\b[^.!?]{0,60}\b(?:skills?|procedures?)\b", text))
 
 
+_PREFERENCE_RESET = (r"reset\s+(?:(?:my|the|all|saved|existing|user|response|normal|teach|guide)\s+)*"
+                     r"(preferences?|pins?)\b")
+
+
 def preference_reset_requested(text, *, full=False):
     reset = re.search(
         r"(?:^|[.!?;:,\n]|\b(?:then|and|please)\b)\s*"
-        r"(?:(?:can|could|will|would) you\s+)?(?:please\s+)?reset\s+"
-        r"(?:(?:my|the|all|saved|existing|user|response|normal|teach|guide)\s+)*(preferences?|pins?)\b",
+        r"(?:(?:can|could|will|would) you\s+)?(?:please\s+)?" + _PREFERENCE_RESET,
         text, re.I)
     if not full or not reset:
         return bool(reset)
     # A reset of one preference can legitimately retain the rest of a pin.
     return reset[1].lower().endswith("s") and bool(re.match(
-        r"\s*(?:and|then|[,.;])\s*(?:please\s+)?(?:remember|save|store|record)\b",
+        r"\s*[,.;]?\s*(?:and\s+)?(?:then\s+)?(?:please\s+)?(?:remember|save|store|record)\b",
         text[reset.end():], re.I))
 
 
@@ -247,7 +250,8 @@ def _response_preference_request(question):
 
 def _independent_preference(text):
     """Keep the learner's preference on either side of an unanswered lookup."""
-    save = re.compile(r"(?:,\s*|\s+(?:and|then)\s+)(?=(?:please\s+)?(?:remember|save|store|record)\b)", re.I)
+    edit = re.compile(r"(?:,\s*|\s+(?:and|then)\s+)(?=(?:please\s+)?"
+                      rf"(?:(?:remember|save|store|record)\b|{_PREFERENCE_RESET}))", re.I)
     preferences = []
     for part in re.split(r"(?<=[.!?;])\s+", text):
         part = re.sub(r"^separately,?\s+", "", part, flags=re.I)
@@ -256,9 +260,8 @@ def _independent_preference(text):
             before = part[:lookup.start()].rstrip(" ,")
             if before and _response_preference_request(before):
                 preferences.append(before)
-            # Only split at a save directive after a lookup. Conjunctions
-            # inside the preference can join details or an explicit reset.
-            resume = save.search(part, lookup.end())
+            # Keep an explicit reset with its following save directive.
+            resume = edit.search(part, lookup.end())
             part = part[resume.end():] if resume else ""
             lookup = _web_lookup_match(part)
         if part and _response_preference_request(part):
