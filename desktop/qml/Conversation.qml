@@ -98,7 +98,7 @@ Item {
     function refreshCourse() {
         if (!app.live || !localChat || !localChat.courseMemory) { courseInfo = {}; return }
         const info = localChat.courseState(app.current) || {}
-        info.enabled = !!(info.enabled
+        info.enabled = !!(info.enabled && app.modelSettings.provider
             && localChat.courseEnabledFor(app.current, app.modelSettings.provider, app.modelSettings.model))
         courseInfo = info
     }
