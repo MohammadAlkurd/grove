@@ -2501,7 +2501,7 @@ class CourseMemory(QObject):
                 return intent.web
             return server in intent.services
 
-        def dispatch():
+        def start_step(*, preference_only=False):
             if self._routes.get(index) is not state:
                 return
             if state["model_calls"] >= 12:
@@ -2509,14 +2509,20 @@ class CourseMemory(QObject):
                 step_note("Step limit reached; finishing with what was gathered.")
                 finish({"records": dict(state["opened"]), "lookupExhausted": True})
                 return
-            # A scoped export owns the creator until the requested files exist
-            # or the tool becomes unavailable. Only a preference referring to
-            # the preceding exchange needs another step to resolve its wording.
-            preference_only = bool(state.get("pdf_count") and not external_tools())
-            if preference_only and not (preference_request and intent and intent.preference_from_history and can_handoff()):
-                finish({"records": dict(state["opened"]), "lookupExhausted": True})
-                return
+            # A scoped export can end with a complete, partial or empty receipt.
+            # A confirmed preference still needs the earlier offer in every case.
+            needs_handoff = preference_request and intent and intent.preference_from_history and can_handoff()
+            if preference_only or (state.get("pdf_count") and not external_tools()):
+                if not needs_handoff:
+                    finish({"records": dict(state["opened"]), "lookupExhausted": True})
+                    return
+                preference_only = True
             export_only = bool(state.get("pdf_count")) and not preference_only
+
+            def dispatch():
+                # Retrying a memory handoff must never reopen the PDF creator.
+                start_step(preference_only=preference_only)
+
             opened_now = state["opened"]
             fresh = sorted(self._fresh_ids(state))
             # Don't offer a second route into the same skill-only folder after
@@ -2659,7 +2665,7 @@ class CourseMemory(QObject):
                     context["interruptedThinking"] = state["interrupted_thinking"]
             if state.get("overflow_retried"):
                 pass  # thinking deliberately dropped on the overflow retry pass
-            tools = external_tools()
+            tools = [] if preference_only else external_tools()
             if tools:
                 context["externalTools"] = tools
                 if export_only:
@@ -2807,7 +2813,7 @@ class CourseMemory(QObject):
                 state["invocation"] = invocation
                 self.changed.emit()
                 fabricated = [{"text": json.dumps(pending_call, ensure_ascii=False), "done": True}]
-                # handle_step is defined further down dispatch(); the actual
+                # handle_step is defined further down start_step(); the actual
                 # invocation happens right where the worker would be wired
             else:
                 process = QProcess(self)
@@ -2858,7 +2864,7 @@ class CourseMemory(QObject):
                     finish({}, "The course lookup was interrupted.")
                     return
                 reply = "".join(e.get("text", "") for e in events if isinstance(e.get("text"), str)).strip()
-                step_tools = external_tools()
+                step_tools = [] if preference_only else external_tools()
                 parsed, raws, parse_error = parse_step_reply(reply, tools=step_tools)
                 length_cut = events[-1].get("done_reason") == "length"
                 document_only = (export_only and not state["native_tools"] and len(step_tools) == 1
@@ -3412,9 +3418,9 @@ class CourseMemory(QObject):
                     # Give a premature ready one chance to use a connected
                     # tool, before recording observations or memory requests.
                     if ((web_requested or unavailable) and not state["calls_used"] and not state["declined_tools"]
-                            and not state.get("unavailable_nudged") and external_tools()):
+                            and not state.get("unavailable_nudged") and step_tools):
                         state["unavailable_nudged"] = True
-                        names = ", ".join(t["name"] for t in external_tools() if t.get("name"))[:300]
+                        names = ", ".join(t["name"] for t in step_tools if t.get("name"))[:300]
                         _close_invocation(invocation)
                         invocation["summary"] = "Chose ready — tools available, asked to reconsider"
                         reminder = "The learner requested a web lookup. No search has run. " if web_requested else ""
@@ -3422,7 +3428,7 @@ class CourseMemory(QObject):
                                   ". Use one if it fits the request; otherwise return ready.")
                         dispatch()
                         return
-                    if (state.get("pdf_count") and not state["files"] and external_tools()
+                    if (export_only and not state["files"] and step_tools
                             and not state.get("export_nudged") and not state["calls_used"]):
                         state["export_nudged"] = True
                         _close_invocation(invocation)
@@ -3430,7 +3436,7 @@ class CourseMemory(QObject):
                         step_note("No PDF exists yet. Use the PDF creator with the supplied pages.")
                         dispatch()
                         return
-                    if (state.get("pdf_count") == 2 and state["files"] and external_tools()
+                    if (state.get("pdf_count") == 2 and state["files"] and step_tools
                             and not state.get("key_nudged")):
                         state["key_nudged"] = True
                         invocation["running"] = False
@@ -3438,6 +3444,11 @@ class CourseMemory(QObject):
                         invocation["summary"] = "Chose ready — answer key PDF still missing"
                         step_note("The exam exists. Call the PDF tool for the missing answer key.")
                         dispatch()
+                        return
+                    if export_only and needs_handoff:
+                        _close_invocation(invocation)
+                        invocation["summary"] = "Export ended before all requested PDFs were created"
+                        start_step(preference_only=True)
                         return
                     memory_request = None if export_only else parsed.get("memoryRequest")
                     request_text = memory_request.strip() if isinstance(memory_request, str) else ""
@@ -3685,7 +3696,7 @@ class CourseMemory(QObject):
             if state.get("injected_call") is None:
                 if _available_skills(state):
                     state["skill_only"] = session
-                    dispatch()
+                    start_step()
                     return
                 tools = external_tools()
                 pdf_tool = next((t["name"] for t in tools
@@ -3705,7 +3716,7 @@ class CourseMemory(QObject):
                 state["book_pages"] = [dict(page) for page in pages]
             if notes:
                 state["pipeline_notes"] = notes
-            dispatch()
+            start_step()
 
         def pipe_manual_fallback(reason):
             detail = str(reason or "The PDF has little embedded text and this model cannot inspect page images.")[:300]
@@ -4117,7 +4128,7 @@ class CourseMemory(QObject):
                 self.changed.emit()
             if pipe_doc is not None and start_document_pipeline(pipe_doc):
                 return
-            dispatch()
+            start_step()
 
         def discover():
             if not mcp or flow is None or (intent and not intent.needs_tools):

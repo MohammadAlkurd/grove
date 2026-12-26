@@ -1901,6 +1901,26 @@ class PdfPipelineTest(unittest.TestCase):
         self.assertNotIn("fishing village", str(handoff))
         self.assertNotIn("latex_create_pdf", {tool["function"]["name"] for tool in handoff["tools"]})
 
+    def test_early_finish_keeps_confirmed_preference_with_zero_or_one_pdf(self):
+        from desktop.intent import Intent
+        history = [{"role": "assistant", "content": "Should I start Guide replies with diagrams?"}]
+        request = "Start Guide replies with diagrams."
+        intent = Intent(scopes=("guide",), pin_actions=(("guide", "add"),),
+                        preference_from_history=True, read=True, ranges=((1, 2),), delivery="file")
+        for count, titles in enumerate(((), ("Exam",))):
+            with self.subTest(files=count):
+                calls, activity, outcome, written = self._run_fileguard(
+                    "Yes. Make an exam PDF and a separate answer key PDF from pages 1-2.",
+                    f"partial-confirmed-{count}.db", shelf=[dict(self.doc, id="fixture", kind="pdf")],
+                    titles=titles, intent=intent, history=history, memory_request=request)
+                self.assertEqual(len(calls), count, activity)
+                session = outcome["session"]
+                self.assertEqual(session["expectedPdfs"], 2)
+                self.assertEqual(len(session.get("files", [])), count)
+                self.assertEqual(session.get("memoryRequest"), request)
+                self.assertTrue(session["canWrite"])
+                self.assertEqual({tool["function"]["name"] for tool in written[-1]["tools"]}, {"grove_ready"})
+
     def test_scoped_export_preserves_only_the_separate_course_request(self):
         from desktop.intent import Intent
         for number, task in enumerate(("Create a Physics folder.", "Add a note called Workshop about circuits.",
