@@ -617,12 +617,14 @@ class Organizer(QObject):
         always = lambda context=None: True
         current_ready = lambda context=None: bool(self._current)
         return ToolRegistry([
-            Tool(name="open", description=("Read 1-4 fresh visible memory records. Skip reads when visible titles are enough; "
-                                           "open pinned preferences only for preference requests and skills only for reusable procedures."),
+            Tool(name="open", description=("Read 1-4 fresh visible memory records. For response preferences open pinned, "
+                                           "then the relevant pin IDs, e.g. pin:all for all chats. "
+                                           "Read skills only for reusable procedures."),
                  input_schema=schema_open, roles=frozenset({"organizer.plan", "organizer.execute"}),
                  effect="read", approval=False, retryable=False, result_type="json",
                  available=open_available, execute=do_open),
-            Tool(name="plan", description="Submit or revise the ordered task plan.",
+            Tool(name="plan", description=("Submit or revise the ordered task plan. Combine response preferences "
+                                           "for the same scope in one update to its existing pin."),
                  input_schema=schema_plan, roles=frozenset({"organizer.plan"}),
                  effect="read", approval=False, retryable=False, result_type="json",
                  available=always, execute=do_plan),
@@ -673,18 +675,22 @@ class Organizer(QObject):
         self._staged_ops = retained
         self._staged_review = prepared["review"]
 
+    def _proposal_size_error(self, changes):
+        expected = len(self._current)
+        if not isinstance(changes, list) or len(changes) == expected:
+            return ""
+        error = (f"You submitted {len(changes)} changes for {expected} current task(s). "
+                 f"Submit one change each for {', '.join(self._current)} only, in order. "
+                 "Leave later tasks for the next call.")
+        if len(changes) > expected and len(self._tasks) <= expected:
+            error += " If a folder and note share one task, invoke replan and split them into separate dependent tasks."
+        return error
+
     def _stage(self, message, changes):
         """Validate exactly one change per current task against cumulative staged work."""
-        if len(changes) != len(self._current):
-            expected = len(self._current)
-            actual = len(changes)
-            if actual > expected:
-                return {"error": (
-                    "You submitted %d changes for %d current task(s). Each task is one write. "
-                    "If the request needs both a parent folder and a note inside it, invoke replan "
-                    "and split them into separate dependent tasks." % (actual, expected))}
-            return {"error": "You submitted %d changes for %d current task(s). Submit exactly one change per current task, in order."
-                    % (actual, expected)}
+        size_error = self._proposal_size_error(changes)
+        if size_error:
+            return {"error": size_error}
         if not self._memory:
             return {"error": "Pinned memory is not available."}
         changes = [_canonical_change(change) for change in changes]
@@ -755,6 +761,9 @@ class Organizer(QObject):
         args = {k: v for k, v in parsed.items() if k not in ("action", "handoff")}
         ok, result = registry.call(action, args, "organizer." + phase)
         if not ok:
+            # The registry enforces minItems/maxItems before _stage runs.
+            if action == "propose" and phase == "execute":
+                result = self._proposal_size_error(args.get("changes")) or result
             return self._staged_soft_fail(provider, model, result)
         if isinstance(result, dict) and result.get("error"):
             return self._staged_soft_fail(provider, model, result["error"])

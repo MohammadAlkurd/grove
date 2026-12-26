@@ -220,6 +220,10 @@ class OrganizerTest(unittest.TestCase):
             bad = memory.prepare([canonical], {"root", "pinned", "skills"}, head)
             self.assertIn("error", bad)
             self.assertIn("not opened", bad["error"])
+            self.assertIn("Open pin:all", bad["error"])
+            bad = memory.prepare([canonical], {"root"}, head)
+            self.assertIn("Open pinned, then pin:all", bad["error"])
+            self.assertEqual(memory.head(), head)
 
             # overlimit: 9 changes rejected regardless of canonicalization
             many = [{"op": "edit", "id": "pin:all", "text": "new"}] * 5 + [

@@ -559,7 +559,8 @@ class PinnedMemory:
                     raise MemoryError("The proposal contains an invalid pin change.")
                 node = SCOPE_NODES[scope]
                 if node not in known:
-                    raise MemoryError("The pin destination was not opened first.")
+                    step = node if PINNED in known else f"{PINNED}, then {node}"
+                    raise MemoryError(f"The pin destination was not opened first. Open {step} before proposing the change.")
                 text = text.strip()
                 if len(text) > LIMIT:
                     raise MemoryError("Pinned notes are limited to 1200 characters.")

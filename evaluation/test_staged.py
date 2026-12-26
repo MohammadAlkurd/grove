@@ -118,6 +118,16 @@ class StagedTest(unittest.TestCase):
         assistant_text = "\n".join(m["text"] for m in organizer.state["messages"] if m["role"] == "assistant")
         self.assertNotIn("Note added to memory.", assistant_text)
 
+    def test_future_task_feedback_reaches_the_next_proposal(self):
+        combined = json.loads(PROP1)
+        combined["changes"].extend(json.loads(PROP2)["changes"])
+        organizer, memory, written = self.drive([PLAN2, json.dumps(combined), PROP1, PROP2])
+        correction = self.context_of(written[2])["lastResult"]["error"]
+        self.assertIn("2 changes for 1 current task", correction)
+        self.assertIn("T1", correction)
+        self.assertEqual(len(organizer.state["proposal"]), 2)
+        self.assertEqual(memory.history(), [])
+
     def test_model_mismatch_does_not_reopen_discarded_request(self):
         organizer, memory, written = self.drive([PLAN2, PROP1, PROP2])
         self.assertTrue(organizer.state["proposal"])
