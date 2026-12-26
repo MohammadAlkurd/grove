@@ -85,7 +85,7 @@ def _typed_question(question):
 def _context_dependent_memory_request(text):
     return bool(re.search(
         r"\b(?:this|that|these|those)\s+(?:format|style|tone|way|language|units?|approach|structure|level|detail|length|example)\b"
-        r"|\b(?:above|previous|earlier|before)\b",
+        r"|\b(?:above|previous|earlier)\b",
         (text or "").lower()))
 
 
@@ -1899,7 +1899,9 @@ class CourseMemory(QObject):
                 if len(state.get("book_pages") or []) >= _page_read_cap(state):
                     context["bookInstructions"] = (
                         "The textbook page reading limit is reached. Do not request more pages; "
-                        "finish your selection now with ready, keeping the book id and the pages you need.")
+                        "use the pages already read as evidence and choose ready when no other action is needed. "
+                        "On ready include the supporting physical pages, omit pages to keep every read page, "
+                        "and use [] only when no read page supports the answer.")
                 else:
                     instructions = (
                         'Read a relevant textbook via {"action":"page","id":"<opened book id>","page":N,"reason":"..."}. '
@@ -1908,7 +1910,8 @@ class CourseMemory(QObject):
                         "A page may end mid-sentence; continue with the next page if needed. "
                         "A book or shelf record means you CAN read its pages: before saying you cannot see "
                         "something, read the relevant page. Never claim you only see the outline. "
-                        "On ready keep the book id and include pages:[physical numbers] you need.")
+                        "On ready include pages:[physical numbers] that support the answer; "
+                        "omit pages to keep every read page, and use [] only when no read page supports the answer.")
                     if shelf_now:
                         instructions += (
                             " Items under shelf are course material the learner placed for this chat only: "

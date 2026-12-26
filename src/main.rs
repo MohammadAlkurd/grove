@@ -181,7 +181,7 @@ fn native_ready_tool(ctx: &Value) -> NativeTool {
             "pages".into(),
             json!({"type":"array","items":{"type":"integer","minimum":1}}),
         );
-        description.push_str(" pages chooses physical book page numbers needed for the answer.");
+        description.push_str(" pages chooses physical page numbers already read that support the answer; omit it to keep every read page and use [] only when none support the answer.");
     }
     NativeTool {
         wire_name: "grove_ready".into(),
