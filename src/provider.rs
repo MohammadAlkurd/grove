@@ -251,6 +251,7 @@ fn provider_error_detail(body: &str) -> String {
         .and_then(|error| error["message"].as_str())
         .or(openrouter_raw)
         .or_else(|| value["error"]["message"].as_str())
+        .or_else(|| value["error"].as_str())
         .or_else(|| value["message"].as_str())
         .unwrap_or("");
     let mut compact = message.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -861,6 +862,8 @@ pub(crate) mod tests {
         );
         let openrouter = r#"{"error":{"message":"rate limited upstream"}}"#;
         assert_eq!(provider_error_detail(openrouter), ": rate limited upstream");
+        let ollama = r#"{"error":"model does not support tools"}"#;
+        assert_eq!(provider_error_detail(ollama), ": model does not support tools");
         let wrapped = r#"{"error":{"message":"Provider returned error","metadata":{"raw":"gemma free is temporarily rate-limited upstream"}}}"#;
         assert_eq!(
             provider_error_detail(wrapped),

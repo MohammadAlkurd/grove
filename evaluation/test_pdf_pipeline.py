@@ -918,6 +918,10 @@ class PdfPipelineTest(unittest.TestCase):
         self.assertEqual(native_failure_summary(events),
                          "Provider sent malformed tool arguments; using JSON actions")
 
+        from desktop.provider_errors import native_transport_unsupported
+        self.assertTrue(native_transport_unsupported(
+            "HTTP status: 400: model does not support tools"))
+
 
     def test_native_memory_prose_falls_back_to_json_protocol(self):
         from PySide6.QtCore import QProcess
