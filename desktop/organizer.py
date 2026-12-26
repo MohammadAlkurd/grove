@@ -332,24 +332,25 @@ class Organizer(QObject):
         scopes = self._preference_scopes()
         resets = [scope for scope in scopes if preference_reset_requested(
             self._original, scope=scope, full=True)]
-        if not resets:
+        if not resets and not (scopes and preference_edit_match(preference_directives(self._original))):
             return ""
         if self._staged_phase() == "plan":
             if self._tasks:
                 return "Revise only the tasks list. Keep completed tasks unchanged."
-            tasks = []
-            for index, scope in enumerate(scopes, 1):
-                title = ("Replace " if scope in resets else "Update ") + SCOPE_NODES[scope]
-                tasks.append({"id": f"T{index}", "title": title, "depends": []})
-            return ("Combine each reset and its new text into one replacement. "
-                    "Use these pin tasks in the plan: " + json.dumps(tasks))
+            # A complete-looking JSON plan encourages the model to copy only
+            # the pin tasks, dropping independent writes such as a new folder.
+            changes = [("Replace " if scope in resets else "Update ") + SCOPE_NODES[scope]
+                       for scope in scopes]
+            return ("Use exactly one task per pin, including its new text in the same write. "
+                    "Use these exact pin task titles: " + json.dumps(changes) + ". "
+                    "Include all other requested writes as separate tasks in the same plan.")
         # Never prime a different task with the reset target. Only repeat
         # requested pin IDs explicitly named by the current plan entry.
         current = [task["title"].lower() for task in self._tasks if task["id"] in self._current]
         targets = [scope for scope in scopes if any(SCOPE_NODES[scope] in title for title in current)]
         if not targets:
             return ""
-        return "Current pin tasks only: " + ", ".join(SCOPE_NODES[scope] for scope in targets) + "."
+        return "Current pin targets: " + ", ".join(SCOPE_NODES[scope] for scope in targets) + "."
 
     def _dispatch(self, provider, model, repeated=None, format_error=None):
         # the previous call ended when its reply was handled; close it before
@@ -747,7 +748,7 @@ class Organizer(QObject):
                 plan_description += f" Use one tasks array with a separate task for each requested pin: {pins}."
                 propose_description += " Keep shared preferences in all and only the mode-specific text in its own pin."
             elif scopes == "all":
-                plan_description += " For all chats, plan just one pin:all task. It covers Normal, Teach and Guide."
+                plan_description += " One pin:all task covers the shared preference for Normal, Teach and Guide."
             if self._adding_preference():
                 propose_description += " Keep the opened text first. Add a short instruction in the tutor's voice."
             else:

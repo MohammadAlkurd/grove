@@ -329,10 +329,10 @@ class StagedTest(unittest.TestCase):
         organizer, memory, written = self.drive([plan, shared, copied, guide], [question], memory_setup=seed)
         self.assertEqual(self.context_of(written[0])["original"], question)
         hint = written[0]["messages"][-1]["content"]
-        self.assertIn('"title": "Update pin:all"', hint)
-        self.assertIn('"title": "Replace pin:guide"', hint)
-        self.assertIn("Current pin tasks only: pin:all", written[1]["messages"][-1]["content"])
-        self.assertIn("Current pin tasks only: pin:guide", written[-1]["messages"][-1]["content"])
+        self.assertIn("Update pin:all", hint)
+        self.assertIn("Replace pin:guide", hint)
+        self.assertIn("Current pin targets: pin:all", written[1]["messages"][-1]["content"])
+        self.assertIn("Current pin targets: pin:guide", written[-1]["messages"][-1]["content"])
         combined = "Use metric units.\nUse concise answers."
         self.assertEqual([p["after"] for p in organizer.state["proposal"]], [combined, "Give only hints."])
         self.assertIn("reset", self.context_of(written[-1])["lastResult"]["error"])
@@ -341,6 +341,27 @@ class StagedTest(unittest.TestCase):
         organizer.approve()
         self.assertEqual(memory.note("all"), combined)
         self.assertEqual(memory.note("guide"), "Give only hints.")
+
+    def test_pin_hint_preserves_a_separate_folder_request(self):
+        request = ("Reset my Guide preferences and remember that I prefer short answers in Guide mode. "
+                   "Create a folder called Vela-9.")
+        plan = json.dumps({"action": "plan", "tasks": [
+            {"id": "T1", "title": "Replace pin:guide", "depends": []},
+            {"id": "T2", "title": "Create Vela-9 folder", "depends": ["T1"]}]})
+        replace = json.dumps({"action": "propose", "message": "Replace Guide", "changes": [
+            {"op": "pin", "scope": "guide", "text": "Use short answers."}]})
+        organizer, memory, written = self.drive(
+            [plan, replace, PROP1], [request], memory_setup=lambda memory: memory.save("guide", "", "Be detailed."))
+        prompt = written[0]["messages"][-1]["content"]
+        self.assertIn("Create a folder called Vela-9.", prompt)
+        self.assertNotIn('"id": "T1"', prompt)
+        self.assertIn("other requested writes", prompt)
+        self.assertEqual([p["title"] for p in organizer.state["proposal"]], ["Guide", "Vela-9"])
+        self.assertEqual(memory.note("guide"), "Be detailed.")
+        self.assertNotIn("Vela-9", [item["title"] for item in memory.children("root")])
+        organizer.approve()
+        self.assertEqual(memory.note("guide"), "Use short answers.")
+        self.assertIn("Vela-9", [item["title"] for item in memory.children("root")])
 
     def test_clear_guide_and_add_a_preference_across_every_mode(self):
         def seed(memory):
