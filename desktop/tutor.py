@@ -123,8 +123,12 @@ def memory_read_only(question):
         before_write = re.search(
             r"\bbefore\s+(?:you\s+(?:save|store|record|update)|saving|storing|recording|updating)\b", clause)
         if before_write:
-            if re.search(r"\b(?:what|which|why|where|when|how)\b[^,]*\b(?:i|we)\b"
-                         r"|\b(?:do|must|should|can|could|will|would) (?:i|we)\b", clause):
+            # A relative clause such as "what I wrote" can be the object of
+            # either verb. Look for a question about the prerequisite itself.
+            prerequisite = clause[:before_write.start()]
+            if re.search(r"^\s*(?:what|which|why|where|when|how)\b"
+                         r"|\b(?:do|must|should|can|could|will|would) (?:i|we)\b"
+                         r"|\b(?:what|which|how) (?:i|we) (?:need to|have to|must|should)\b", prerequisite):
                 return True
             if re.search(verification, clause):
                 return False

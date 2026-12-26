@@ -1304,6 +1304,8 @@ class PdfPipelineTest(unittest.TestCase):
         self.assertIn("memoryRequest", ready["parameters"]["properties"])
         for question, allow_save in (
                 ("Verify this source before you save the result to memory.", True),
+                ("Verify the source before you save what I wrote.", True),
+                ("Can you verify what we discussed before saving it?", True),
                 ("Cross-check both sources before saving the result.", True),
                 ("Can you verify the source before you save that I prefer concise answers?", True),
                 ("What must I verify before you save that I prefer concise answers?", False),
