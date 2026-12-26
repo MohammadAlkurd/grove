@@ -207,7 +207,18 @@ _PREFERENCE_RESET = (r"reset\s+(?:(?:my|the|all|saved|existing|user|response|nor
                      r"(preferences?|pins?)\b")
 
 
+def preference_directives(text):
+    # In "how can I change and reset my preferences?", both verbs belong
+    # to the question, even if there is a comma between them. Keep a
+    # separate command in the next sentence or after an explicit transition.
+    question = r"\b(?:(?:how|what|where|when|why|whether)|(?:can|could|should|do) I)\b"
+    transition = r"(?=[.!?;\n]|\b(?:then|please|but)\b|$)"
+    text = re.sub(question + r"[^.!?;\n]*?" + transition, "", text, flags=re.I)
+    return re.sub(r"\b(?:do not|don['’]t|never)\b[^.!?;,\n]*", "", text, flags=re.I)
+
+
 def preference_reset_requested(text, *, full=False):
+    text = preference_directives(text)
     reset = re.search(
         r"(?:^|[.!?;:,\n]|\b(?:then|and|please)\b)\s*"
         r"(?:(?:can|could|will|would) you\s+)?(?:please\s+)?" + _PREFERENCE_RESET,

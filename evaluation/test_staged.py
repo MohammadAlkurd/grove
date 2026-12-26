@@ -186,10 +186,17 @@ class StagedTest(unittest.TestCase):
             self.assertEqual(memory.save("all", "", "Use metric units."), "")
 
         combined = "Use metric units.\nUse concise answers."
-        for answer, apply in [("Use concise answers.", True), (combined, False)]:
-            with self.subTest(answer=answer):
+        addition = "Remember that I prefer concise answers in all chats."
+        for request, answer, apply in [
+                (addition, "Use concise answers.", True),
+                (addition, combined, False),
+                ("How can I view and reset my preferences? " + addition, "Use concise answers.", True),
+                ("What's the best way to view, edit, and reset my preferences? " + addition, "Use concise answers.", True),
+                (addition + " How do I change and reset my preferences?", "Use concise answers.", True),
+                ("Don't change or reset my preferences. " + addition, "Use concise answers.", True)]:
+            with self.subTest(request=request, answer=answer):
                 organizer, memory, written = self.drive(
-                    [plan, propose(answer)], ["Remember that I prefer concise answers in all chats."],
+                    [plan, propose(answer)], [request],
                     memory_setup=seed)
                 self.assertEqual(len(written), 2)
                 self.assertEqual(memory.note("all"), "Use metric units.")
