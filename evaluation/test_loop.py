@@ -587,6 +587,9 @@ class LoopTest(unittest.TestCase):
             self.assertEqual(self.wait_terminal(), "finished")
             handoff.assert_called_once()
             self.assertEqual(handoff.call_args.args[3], question)
+        route = self.context_of(self.step_posts(written)[0])
+        self.assertTrue(route["canMemoryRequest"])
+        self.assertNotIn("canStage", route)
 
     def test_reset_survives_both_model_handoffs(self):
         from unittest.mock import patch

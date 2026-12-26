@@ -2316,7 +2316,9 @@ class CourseMemory(QObject):
             return True
 
         def can_stage():
-            if not can_handoff():
+            # Preferences always go through the organizer. The direct
+            # record tool cannot propose a pin, even as part of a batch.
+            if preference_request or not can_handoff():
                 return False
             return not state.get("stage") and state.get("stage_rejections", 0) < 2
 

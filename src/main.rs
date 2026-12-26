@@ -162,7 +162,7 @@ fn native_ready_tool(ctx: &Value) -> NativeTool {
                 "memoryRequest".into(),
                 json!({"type":"string","maxLength":2000,"description":"Self-contained request for Grove's memory planner when the learner asks for response preferences or larger memory reorganization."}),
             );
-            description.push_str(" For response preferences or larger memory reorganization, set memoryRequest instead of using grove_memory.");
+            description.push_str(" For requested response preferences or larger memory changes, set memoryRequest with the complete request.");
         }
     }
     if ctx

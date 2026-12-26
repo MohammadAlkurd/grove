@@ -1338,6 +1338,7 @@ class PdfPipelineTest(unittest.TestCase):
         ready = next(tool["function"] for tool in request["tools"]
                      if tool["function"]["name"] == "grove_ready")
         self.assertIn("memoryRequest", ready["parameters"]["properties"])
+        self.assertNotIn("grove_memory", {tool["function"]["name"] for tool in request["tools"]})
         for question, allow_save in (
                 ("Verify this source before you save the result to memory.", True),
                 ("Verify the source before you save what I wrote.", True),
@@ -1410,7 +1411,7 @@ class PdfPipelineTest(unittest.TestCase):
                 session = route(question)
                 self.assertEqual("memoryRequest" in session, allow_save)
                 offered = {entry["function"]["name"]: entry["function"] for entry in written[0]["tools"]}
-                self.assertEqual("grove_memory" in offered, allow_save)
+                self.assertEqual("grove_memory" in offered, allow_save and not _response_preference_request(question))
                 self.assertEqual("memoryRequest" in offered["grove_ready"]["parameters"]["properties"], allow_save)
 
 
