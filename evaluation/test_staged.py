@@ -327,6 +327,29 @@ class StagedTest(unittest.TestCase):
         self.assertEqual(memory.note("all"), combined)
         self.assertEqual(memory.note("guide"), "Give only hints.")
 
+    def test_clear_guide_and_add_a_preference_across_every_mode(self):
+        def seed(memory):
+            self.assertEqual(memory.save("all", "", "Use metric units."), "")
+            self.assertEqual(memory.save("guide", "", "Show full solutions."), "")
+
+        plan = json.dumps({"action": "plan", "tasks": [
+            {"id": "T1", "title": "Clear pin:guide", "depends": []},
+            {"id": "T2", "title": "Update pin:all", "depends": ["T1"]}]})
+        clear = json.dumps({"action": "propose", "message": "Clear Guide", "changes": [
+            {"op": "pin", "scope": "guide", "text": ""}]})
+        add = json.dumps({"action": "propose", "message": "Update All modes", "changes": [
+            {"op": "pin", "scope": "all", "text": "Use concise answers."}]})
+        request = "Reset my Guide preferences and remember that I prefer concise answers across every mode."
+        organizer, memory, written = self.drive([plan, clear, add], [request], memory_setup=seed)
+        self.assertEqual([n["id"] for n in self.context_of(written[0])["opened"]],
+                         ["root", "pinned", "pin:guide", "pin:all"])
+        combined = "Use metric units.\nUse concise answers."
+        self.assertEqual([p["after"] for p in organizer.state["proposal"]], ["(cleared)", combined])
+        self.assertEqual(memory.note("guide"), "Show full solutions.")
+        organizer.approve()
+        self.assertEqual(memory.note("guide"), "")
+        self.assertEqual(memory.note("all"), combined)
+
     def test_duplicate_final_reset_task_uses_the_validated_replacement_once(self):
         plan = json.dumps({"action": "plan", "tasks": [
             {"id": "T1", "title": "Replace pin:all", "depends": []},
