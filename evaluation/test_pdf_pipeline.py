@@ -905,6 +905,33 @@ class PdfPipelineTest(unittest.TestCase):
         self.assertEqual(memory.children(folder["id"])[0]["title"], "Exam deadline")
 
 
+    def test_cloud_answer_failure_keeps_provider_quota_detail(self):
+        from PySide6.QtCore import QProcess
+        from desktop.grove import ChatBridge
+        bridge = ChatBridge()
+        self.addCleanup(bridge.close)
+        bridge.read_events = lambda: None
+        bridge._finish_nativefilter = lambda: None
+        bridge._finish_stepjsonfilter = lambda: None
+        bridge._finish_memfilter = lambda: None
+        bridge.cancelled = False
+        bridge.result = None
+        bridge.answer = ""
+        bridge._turn_provider = {"cloud": "cloudflare"}
+
+        class FakeWorker:
+            def readAllStandardError(self):
+                return b"Cloud provider returned HTTP 429: you have used up your daily free allocation of 10,000 neurons"
+            def state(self):
+                return QProcess.NotRunning
+
+        bridge.worker = FakeWorker()
+        errors = []
+        bridge.failed.connect(errors.append)
+        bridge.complete()
+        self.assertTrue(errors)
+        self.assertIn("daily free allocation", errors[-1])
+
     def test_provider_error_detail_survives_http_reason_phrase(self):
         from desktop.provider_errors import status_detail
         status, detail = status_detail(

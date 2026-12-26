@@ -3178,7 +3178,7 @@ class ChatBridge(QObject):
             self._handoff_memory_request()
         else:
             error = bytes(self.worker.readAllStandardError()).decode(errors="replace")
-            safe = _sanitize_error(error, False)
+            safe = _sanitize_error(error, bool((getattr(self, "_turn_provider", None) or {}).get("cloud")))
             self._close_turn_invocation("", safe or "The model stopped unexpectedly.")
             self.failed.emit(safe or "The model stopped unexpectedly.")
 
