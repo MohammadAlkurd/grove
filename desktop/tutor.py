@@ -122,9 +122,11 @@ def memory_read_only(question):
     action = r"\b(?:remember|save|store|record|forget|update|remove|delete|reorganize)\b"
     # A conjunction between bare verbs shares the prohibition ("don't save,
     # store, or record"). A replacement ("update the note instead") starts
-    # a new directive, even when separated by just a comma. Stop at the
-    # next conjunction so "and summarize instead" can't lift a prohibition.
-    replacement = r"(?:(?!\b(?:and|or|nor|but|then)\b)[^,;])*\binstead\b(?!\s+of\b)"
+    # a new directive, even when separated by just a comma. An edit may
+    # join details ("date and time") before "instead". Stop at a new
+    # instruction so "and summarize instead" can't lift a prohibition.
+    detail = r"(?:(?!\b(?:and|or|nor|but|then)\b)[^,;])*"
+    replacement = rf"{detail}(?:\bwith\s+{detail}\band\s+{detail})?\binstead\b(?!\s+of\b)"
     withdrawal = (r"\b(?:do not|don't|dont|never|stop)\s+(?:save|remember|record|store)\b"
                   r"(?:(?:\s*,\s*(?:(?:and|or|nor)\s+)?|\s+(?:and|or|nor)\s+)"
                   + action + r"(?!" + replacement + r"))*")
