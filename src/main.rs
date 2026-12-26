@@ -250,28 +250,46 @@ fn native_tool_definitions(turn: &Turn) -> Vec<NativeTool> {
         .and_then(|value| value.as_bool())
         .unwrap_or(false)
     {
+        let create_schema = json!({
+            "type":"object","additionalProperties":false,
+            "properties":{
+                "op":{"const":"create"},
+                "id":{"type":"string","pattern":"^new[1-3]$","description":"Temporary id: new1, new2 or new3."},
+                "parent":{"type":"string","description":"Opened parent/folder id, or an earlier temporary create id."},
+                "kind":{"type":"string","enum":["folder","note","skill"]},
+                "title":{"type":"string","maxLength":80,"description":"Short node label; never the fact itself."},
+                "text":{"type":"string","maxLength":3000,"description":"Complete note or skill content; the exact fact belongs here. Folders use an empty string."}
+            },
+            "required":["op","id","parent","kind","title","text"]
+        });
+        let edit_schema = json!({
+            "type":"object","additionalProperties":false,
+            "properties":{
+                "op":{"const":"edit"},
+                "id":{"type":"string","description":"Opened record id, or an earlier temporary create id."},
+                "text":{"type":"string","maxLength":3000,"description":"Full replacement content."}
+            },
+            "required":["op","id","text"]
+        });
+        let edge_schema = |op: &str| json!({
+            "type":"object","additionalProperties":false,
+            "properties":{
+                "op":{"const":op},
+                "parent":{"type":"string","description":"Opened parent record id, or an earlier temporary create id."},
+                "target":{"type":"string","description":"Opened target record id, or an earlier temporary create id."}
+            },
+            "required":["op","parent","target"]
+        });
         out.push(NativeTool {
             wire_name: "grove_memory".into(),
             original_name: "grove_memory".into(),
-            description: "Prepare 1-3 small memory operations for learner review. Open affected records first. Operations: create(id,parent,kind,title,text), edit(id,text), link(parent,target), unlink(parent,target). kind is folder, note or skill. For create, id must be a temporary id new1, new2 or new3; later operations may reference an earlier temporary id. Parents, edit targets and link endpoints must be opened records or earlier temporary creates. Save exact learner statements, not guesses. Do not use this for response preferences or larger reorganizing; finish with grove_ready and set memoryRequest so Grove's memory planner handles them.".into(),
+            description: "Prepare 1-3 small memory operations for learner review. Open affected records first. Each create operation is one complete node: never split a note into separate title/text operations. Parents, edit targets and link endpoints must be opened records or earlier temporary creates. Save exact learner statements, not guesses. Do not use this for response preferences or larger reorganizing; finish with grove_ready and set memoryRequest so Grove's memory planner handles them.".into(),
             schema: json!({
                 "type":"object",
                 "properties":{
                     "changes":{
                         "type":"array","minItems":1,"maxItems":3,
-                        "items":{
-                            "type":"object",
-                            "properties":{
-                                "op":{"type":"string","enum":["create","edit","link","unlink"],"description":"Operation type."},
-                                "id":{"type":"string","description":"For create use new1, new2 or new3; for edit use an opened record id."},
-                                "parent":{"type":"string","description":"Opened parent/folder id, or an earlier temporary create id."},
-                                "target":{"type":"string","description":"Opened target record id, or an earlier temporary create id."},
-                                "kind":{"type":"string","enum":["folder","note","skill"]},
-                                "title":{"type":"string"},
-                                "text":{"type":"string"}
-                            },
-                            "required":["op"]
-                        }
+                        "items":{"oneOf":[create_schema,edit_schema,edge_schema("link"),edge_schema("unlink")]}
                     },
                     "reason":{"type":"string"}
                 },
@@ -1347,6 +1365,11 @@ mod main_tests {
             .find(|tool| tool.wire_name == "grove_memory")
             .expect("memory tool");
         assert!(memory.description.contains("memory planner"));
+        let variants = memory.schema["properties"]["changes"]["items"]["oneOf"]
+            .as_array()
+            .expect("conditional memory operation schemas");
+        assert_eq!(variants.len(), 4);
+        assert!(variants[0]["required"].as_array().unwrap().contains(&json!("text")));
         let mut calls = vec![];
         collect_native_call_chunks(
             &json!({"tool_calls":[{"index":0,"function":{"name":"grove_memory","arguments":r#"{"changes":[{"op":"create","id":"prefs","parent":"root","kind":"folder","title":"Preferences"},{"op":"create","id":"style","parent":"prefs","kind":"note","title":"Style","text":" concise "}]}"#}}]}),
