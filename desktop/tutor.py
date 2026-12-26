@@ -2036,7 +2036,7 @@ class CourseMemory(QObject):
                 # no source, generating an answer can fabricate a live result.
                 local_evidence = (has_attachment or session.get("bookPages") or session.get("stepNotes")
                                   or session.get("images") or any(n.get("kind") == "note" for n in chat.selected.values()))
-                if web_requested and not (local_evidence or state.get("stage") or session.get("memoryRequest")):
+                if web_requested and not local_evidence:
                     if not mcp:
                         session["lookupNotice"] = WEB_UNAVAILABLE
                     elif state["declined_tools"]:
@@ -2885,16 +2885,22 @@ class CourseMemory(QObject):
                                 step_note((outcome.get("tool") or tool) + ": fetched " + ", ".join(notes) + ".")
                             state["last_tool_error"] = None
                         if outcome.get("declined"):
-                            state["declined_tools"].add(outcome["declined"])
-                            step_note(outcome["declined"] + ": declined by the learner.")
+                            declined = outcome["declined"]
+                            state["declined_tools"].add(declined)
+                            step_note(declined + ": declined by the learner.")
                             state["mcp_note"] = "Lookup declined by the user."
                             # Stop a web-only lookup before another tool asks
-                            # for the same permission. A mixed request can
-                            # still consult a matching note or a document.
+                            # for the same permission. A separate preference
+                            # still needs ready to hand it to the organizer.
                             if (web_requested and not has_attachment and not shelf_items and not lookup["matched"]
                                     and not state["ext_records"] and not notes_open() and not state["images"]):
-                                finish({"records": dict(state["opened"])})
-                                return
+                                if not (can_handoff() and _response_preference_request(question)):
+                                    finish({"records": dict(state["opened"])})
+                                    return
+                                # Keep the remaining step local. A web fetch
+                                # can otherwise repeat the denied search.
+                                state["declined_tools"].update(
+                                    entry["name"] for entry in external_tools() if not entry.get("local"))
                         elif outcome.get("records"):
                             # created documents: one factual record per file,
                             # paths held separately — never in any prompt,

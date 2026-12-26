@@ -3035,9 +3035,13 @@ class ChatBridge(QObject):
         if expected_pdfs or lookup_notice:
             if lookup_notice:
                 self.answer = lookup_notice
+                # A separate memory request can reach review even when a
+                # declined search leaves nothing for the tutor to answer.
+                self._finish_memfilter()
             self.result = {"done": True, "done_reason": "stop"}
             self.delta.emit(self.answer)
             self.finished.emit(self.result, [])
+            self._handoff_memory_request()
             return
         # rendered textbook pages join only the final answer's user message —
         # popped here, after retrieval planning, so MCP never receives them

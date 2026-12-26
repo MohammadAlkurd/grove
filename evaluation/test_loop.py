@@ -411,6 +411,36 @@ class LoopTest(unittest.TestCase):
         self.assertNotIn("externalTools", context)
         self.assertIn("no usable evidence", body["messages"][0]["content"])
 
+    def test_declined_search_preserves_an_independent_preference_for_review(self):
+        from unittest.mock import patch
+        # A second tool from the web server could otherwise retry the lookup.
+        path = self.xdg / "grove" / "mcp.json"
+        config = json.loads(path.read_text())
+        config["mcpServers"]["web"]["tools"].append("hidden")
+        path.write_text(json.dumps(config))
+        written = []
+        save = "Remember that I prefer concise answers."
+        ready = json.dumps({"action": "ready", "memoryRequest": save})
+        server = make_loop_server(written, steps=[call_step(), ready],
+                                  answer="A web result from https://invented.example/")
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        head = self.memory.head()
+        with patch.object(self.bridge, "requestMemory") as handoff:
+            self.send(server, question="Search online for amber readings. " + save, consent=True)
+            self.wait_for(self.bridge.mcpReview, "web search approval")
+            self.bridge.decideMcp("skip")
+            self.assertEqual(self.wait_terminal(), "finished")
+            handoff.assert_called_once()
+            self.assertEqual(handoff.call_args.args[3], save)
+        self.assertEqual(self.memory.head(), head)
+        steps = self.step_posts(written)
+        self.assertEqual(len(self.context_of(steps[0])["externalTools"]), 2)
+        self.assertNotIn("externalTools", self.context_of(steps[-1]))
+        self.assertFalse(self.log_calls())
+        self.assertFalse(self.tutor_posts(written))
+        self.assertIn("declined", self.bridge.answer)
+
     def test_declined_live_search_cannot_invent_a_source_or_retry(self):
         written = []
         server = make_loop_server(written, steps=[call_step(), call_step(), call_step(), READY],
