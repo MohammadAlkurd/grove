@@ -211,10 +211,12 @@ _PREFERENCE_LEAD = r"(?:(?:can|could|will|would) you\s+)?(?:please\s+)?"
 def _without_preference_help(text):
     # Exclude standalone help questions, even if several verbs are joined
     # ("how can I view, edit, and reset my preferences?"). Keep the complete
-    # wording of separate instructions, including their scope and examples.
+    # wording of separate instructions. A leading question word alone can
+    # introduce a constraint ("What I mean by my preference is ...").
     return re.sub(
         r"(?:^|(?<=[.!?;\n]))\s*(?:(?:can|could|would) you (?:show|tell) me\s+)?"
-        r"(?:how|what|where|when|why|(?:can|could|should|do) I)\b"
+        r"(?:(?:how|what|where|when|why)(?:['’]s|\s+(?:can|could|would|should|will|do|does|did|is|are))"
+        r"|how to|(?:can|could|should|do) I)\b"
         r"(?=[^.!?;\n]*\b(?:preferences?|pins?)\b)"
         r"(?:(?!\b(?:remember|store|save|record|please|but)\b)[^.!?;\n])*(?:[.!?;]|$)",
         "", text, flags=re.I).strip()

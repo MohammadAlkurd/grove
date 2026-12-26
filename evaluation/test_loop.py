@@ -510,7 +510,8 @@ class LoopTest(unittest.TestCase):
         from unittest.mock import patch
         written = []
         help_request = "How can I view and reset my preferences?"
-        addition = "Remember that I prefer concise answers in all chats."
+        addition = ("Remember that I prefer concise answers in all chats. "
+                    "What I mean by my preference is no more than two sentences per answer.")
         question = help_request + " " + addition
         ready = json.dumps({"action": "ready", "memoryRequest": question})
         answer = "Open Memory and choose Pinned. <memory_request>Reset my preferences.</memory_request>"
