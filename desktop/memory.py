@@ -513,6 +513,10 @@ class PinnedMemory:
         def is_open(ref):
             return ref in known or ref in seen_new.values()
 
+        def check_title(parent, title):
+            if any(nodes[child]["title"] == title for p, child in edge_pairs if p == parent):
+                raise MemoryError("A node with that title already exists there.")
+
         def ancestors(start, pairs):
                             # walk upward via parent links
             result = set()
@@ -529,7 +533,9 @@ class PinnedMemory:
         for future in ops:
             if isinstance(future, dict) and future.get("op") == "link" and isinstance(future.get("target"), str):
                 future_links[future["target"]] = future_links.get(future["target"], 0) + 1
-        pending_creates = []
+        moved_nodes = {op["target"] for op in ops if isinstance(op, dict) and op.get("op") == "unlink"
+                       and isinstance(op.get("target"), str) and op["target"] in future_links}
+        creation_edges = set()
         batch_edges = {}  # (parent, child) -> edge_id, including pre-existing and batch-created
         for edge_id, pair in edges.items():
             batch_edges[pair] = edge_id
@@ -580,24 +586,20 @@ class PinnedMemory:
                 if not is_open(parent):
                     shown = str(parent)[:60]
                     raise MemoryError("A new node's destination %r was not opened first. Use the exact opened parent id (root is the Memory root), not its title." % shown)
-                if parent not in nodes and parent not in [c["id"] for c in pending_creates]:
+                if parent not in nodes:
                     raise MemoryError("A new node's destination does not exist.")
                 title = title.strip()
-                sibling_titles = {nodes[c]["title"] for p, c in edge_pairs if p == parent and c in nodes}
-                sibling_titles |= {c["title"] for c in pending_creates if c["_parent"] == parent}
-                if title in sibling_titles:
-                    raise MemoryError("A node with that title already exists there.")
+                check_title(parent, title)
                 canonical = str(uuid.uuid4())
                 seen_new[temp] = canonical
                 edge_id = str(uuid.uuid4())
-                created = {"id": canonical, "kind": nkind, "title": title, "content": text, "_parent": parent, "_edge": edge_id}
-                pending_creates.append(created)
-                creates.append({"id": canonical, "kind": nkind, "title": title, "content": text})
+                nodes[canonical] = {"id": canonical, "kind": nkind, "title": title, "content": text}
+                creates.append(nodes[canonical])
+                creation_edges.add(edge_id)
                 edge_deltas.append({"id": edge_id, "parent": parent, "child": canonical, "added": True, "creation": True})
                 edge_pairs.add((parent, canonical))
                 batch_edges[(parent, canonical)] = edge_id
-                parent_title = nodes[parent]["title"] if parent in nodes else next(
-                    c["title"] for c in pending_creates if c["id"] == parent)
+                parent_title = nodes[parent]["title"]
                 review.append({"action": "create", "label": f'Create {nkind} "{title}" in "{parent_title}"',
                                "title": title, "before": "", "after": text or "(empty)", "destination": parent_title})
             elif kind == "edit":
@@ -609,13 +611,15 @@ class PinnedMemory:
                     raise MemoryError("Use the pin operation with scope all, normal, teach or guide and full replacement text, not edit. Do not create substitute notes.")
                 if node in BUILTIN:
                     raise MemoryError("Built-in memory nodes cannot be edited this way.")
+                if node in seen_new.values():
+                    raise MemoryError("Put the complete text in the create operation. Edit only existing opened records.")
                 if node not in nodes or not is_open(node):
                     raise MemoryError("An edit target was not opened first.")
                 if node in written_nodes:
                     raise MemoryError("The proposal writes the same node twice.")
                 before = updates.get(node, nodes[node]["content"])
                 if before == text:
-                    if len(ops) > 1:
+                    if node in moved_nodes:
                         continue  # a redundant edit inside a structural move changes nothing
                     raise MemoryError("The proposal does not change anything.")
                 updates[node] = text
@@ -632,7 +636,7 @@ class PinnedMemory:
                     raise MemoryError("The proposal contains an invalid link change.")
                 if not is_open(parent):
                     shown = str(parent)[:60]
-                    pending_ids = [c["id"] for c in pending_creates]
+                    pending_ids = seen_new.values()
                     creation_note = " Creation already includes its parent link." if target in pending_ids or parent in pending_ids else ""
                     raise MemoryError("The link parent %r was not opened first. Use the exact opened parent id, not its title." % shown + creation_note)
                 if not is_open(target):
@@ -640,13 +644,11 @@ class PinnedMemory:
                     raise MemoryError("The link target %r was not opened first. Use the exact opened target id, not its title." % shown)
                 if target in BUILTIN:
                     raise MemoryError("Built-in memory nodes cannot be linked elsewhere.")
-                if parent not in nodes and parent not in [c["id"] for c in pending_creates]:
-                    raise MemoryError("A link endpoint does not exist.")
-                if target not in nodes and target not in [c["id"] for c in pending_creates]:
+                if parent not in nodes or target not in nodes:
                     raise MemoryError("A link endpoint does not exist.")
                 pair = (parent, target)
-                ptitle = nodes[parent]["title"] if parent in nodes else next(c["title"] for c in pending_creates if c["id"] == parent)
-                ttitle = nodes[target]["title"] if target in nodes else next(c["title"] for c in pending_creates if c["id"] == target)
+                ptitle = nodes[parent]["title"]
+                ttitle = nodes[target]["title"]
                 if kind == "link":
                     if pair in batch_unlinked:
                         raise MemoryError("The proposal contains conflicting link changes.")
@@ -654,9 +656,7 @@ class PinnedMemory:
                         raise MemoryError("That link already exists.")
                     if target in ancestors(parent, edge_pairs) or parent == target:
                         raise MemoryError("That link would create a cycle.")
-                    sibling_titles = {nodes[c]["title"] for p, c in edge_pairs if p == parent and c in nodes}
-                    if ttitle in sibling_titles:
-                        raise MemoryError("A node with that title already exists there.")
+                    check_title(parent, ttitle)
                     edge_id = str(uuid.uuid4())
                     edge_deltas.append({"id": edge_id, "parent": parent, "child": target, "added": True})
                     edge_pairs.add(pair)
@@ -678,7 +678,7 @@ class PinnedMemory:
                     edge_id = batch_edges.get(pair)
                     if edge_id is None:
                         raise MemoryError("That link does not exist.")
-                    if any(c["id"] == target and c["_edge"] == edge_id for c in pending_creates):
+                    if edge_id in creation_edges:
                         raise MemoryError("A new node's initial parent link cannot be removed in the same proposal. Create it directly in the final destination instead.")
                     edge_deltas.append({"id": edge_id, "parent": parent, "child": target, "added": False})
                     edge_pairs.discard(pair)

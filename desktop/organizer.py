@@ -694,6 +694,8 @@ class Organizer(QObject):
         prepared = self._memory.prepare(cumulative, list(self._opened.keys()), self._send_head)
         if "error" in prepared:
             return {"error": prepared["error"]}
+        if len(prepared["review"]) != len(cumulative):
+            return {"error": "Each task must make a change. Replan without redundant edits."}
         task_ids = list(self._current)
         for index, tid in enumerate(task_ids):
             task = next(t for t in self._tasks if t["id"] == tid)

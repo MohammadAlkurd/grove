@@ -19,6 +19,42 @@ class MemoryStoreTest(unittest.TestCase):
     def make(self, directory):
         return PinnedMemory(Path(directory) / "memory.db")
 
+    def test_move_checks_titles_of_pending_siblings(self):
+        with tempfile.TemporaryDirectory() as directory:
+            memory = self.make(directory)
+            exam = {"op": "create", "kind": "note", "id": "new1", "parent": "root",
+                    "title": "Exam", "text": "Monday"}
+            physics = {"op": "create", "kind": "folder", "id": "new2", "parent": "root",
+                       "title": "Physics"}
+            self.assertEqual(memory.apply([exam, physics], ["root"], memory.head()), "")
+            ids = {item["title"]: item["id"] for item in memory.children("root")}
+            head = memory.head()
+            opened = ["root", ids["Exam"], ids["Physics"]]
+            ops = [
+                {"op": "unlink", "parent": "root", "target": ids["Exam"]},
+                dict(exam, parent=ids["Physics"]),
+                {"op": "link", "parent": ids["Physics"], "target": ids["Exam"]},
+            ]
+            self.assertIn("title already exists", memory.prepare(ops, opened, head).get("error", ""))
+            self.assertIn("title already exists", memory.apply(ops, opened, head))
+            self.assertEqual(memory.head(), head)
+            self.assertEqual(memory.children(ids["Physics"]), [])
+
+    def test_create_requires_final_text_and_unrelated_edits_must_change_content(self):
+        with tempfile.TemporaryDirectory() as directory:
+            memory = self.make(directory)
+            note = {"op": "create", "kind": "note", "id": "new1", "parent": "root",
+                    "title": "Exam", "text": "Monday"}
+            edit = {"op": "edit", "id": "new1", "text": "Tuesday"}
+            preview = memory.prepare([note, edit], ["root"], memory.head())
+            self.assertIn("create", preview["error"])
+            self.assertEqual(memory.apply([note], ["root"], memory.head()), "")
+            saved = next(child["id"] for child in memory.children("root") if child["title"] == "Exam")
+            unrelated = dict(note, title="Homework")
+            preview = memory.prepare([unrelated, dict(edit, id=saved, text="Monday")],
+                                     ["root", saved], memory.head())
+            self.assertIn("does not change", preview.get("error", ""))
+
     def test_save_restart_and_scoping(self):
         with tempfile.TemporaryDirectory() as directory:
             store = self.make(directory)
