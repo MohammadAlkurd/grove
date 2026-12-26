@@ -1363,6 +1363,73 @@ class PdfPipelineTest(unittest.TestCase):
 
 
 
+    def test_malformed_native_arguments_fall_back_to_json_transport(self):
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        written = []
+
+        class Mock(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+            def do_GET(self):
+                self.send_response(200); self.end_headers()
+                self.wfile.write(json.dumps({"data": [{"id": "demo"}]}).encode())
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                written.append(body)
+                step_posts = [entry for entry in written if entry.get("stream")]
+                if len(step_posts) == 1:
+                    call = {"choices": [{"delta": {"tool_calls": [
+                        {"index": 0, "function": {"name": "grove_ready", "arguments": "{\"reason\":"}}]},
+                        "finish_reason": "tool_calls"}]}
+                    payload = "data: " + json.dumps(call) + "\n\n"
+                else:
+                    reply = json.dumps({"action": "ready", "reason": "Nothing else is needed."})
+                    chunk = {"choices": [{"delta": {"content": reply}, "finish_reason": "stop"}]}
+                    payload = "data: " + json.dumps(chunk) + "\n\n"
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                self.wfile.write(payload.encode())
+                self.wfile.flush()
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Mock)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+
+        class FakeFlow:
+            discovered = True
+            discovery_error = ""
+            def tools_context(self):
+                return [{"name": "web.search", "input_schema": {"type": "object", "properties": {"query": {"type": "string"}}}}]
+            def is_local_tool(self, tool):
+                return False
+            def discover(self, turn, activity, done):
+                done(self)
+            def execute(self, tool, arguments, reason, done, notes_open=False):
+                done({"record": None, "tool": tool, "error": "unexpected"})
+
+        from desktop.grove import ChatBridge
+        from desktop.memory import PinnedMemory
+        bridge = ChatBridge(memory=PinnedMemory(self.root / "memory-native-malformed.db"))
+        self.addCleanup(bridge.close)
+        outcome = {}
+        activity = []
+        bridge._course.route(0, {"api": "openai", "port": server.server_port}, "demo", "hello",
+                             lambda session, error: outcome.update(session=session, error=error),
+                             course=False, mcp=True, flow=FakeFlow(), invocations=activity,
+                             native_tools=True)
+        deadline = time.time() + 8
+        while time.time() < deadline and "session" not in outcome and "error" not in outcome:
+            QTest.qWait(30)
+        self.assertIn("session", outcome, (outcome, activity))
+        steps = [entry for entry in written if entry.get("stream")]
+        self.assertEqual(len(steps), 2)
+        self.assertIn("tools", steps[0])
+        self.assertNotIn("tools", steps[1])
+        self.assertIn("malformed tool-call arguments", steps[1]["messages"][0]["content"])
+        self.assertTrue(any("malformed tool arguments" in str(item.get("summary")) for item in activity), activity)
+
+
     def _run_fileguard(self, question, database):
         import threading
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
