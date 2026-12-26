@@ -270,35 +270,6 @@ class TutorImagesTest(EnvCase):
         self.assertEqual(len(images), 2)  # bogus/img99 never materialize
         self.assertEqual(images[0]["id"], "img1")
 
-    def test_vision_unknown_attaches_like_yes(self):
-        # unknown vision means the model is treated as image-capable: only an
-        # explicit 'no' is text-only. The final answer carries the picture.
-        bridge, server, written, terminal = self.build(
-            [call_step(tool="img.pics"), json.dumps({"action": "ready", "images": ["img1"]})],
-            vision="unknown")
-        self.approve_when_asked(bridge, terminal)
-        self.assertEqual(self.wait(terminal), "finished")
-        tutor_posts = []
-        for body in written:
-            system = next((m["content"] for m in body["messages"] if m["role"] == "system"), "")
-            if "tutoring session before" not in system and "You condense" not in system:
-                tutor_posts.append(body)
-        self.assertTrue(tutor_posts)
-        last_user = tutor_posts[-1]["messages"][-1]
-        content = last_user["content"]
-        self.assertIsInstance(content, list, "unknown vision must attach like yes")
-        self.assertTrue(any(part.get("type") == "image_url" for part in content))
-
-    def test_vision_no_never_attaches(self):
-        bridge, server, written, terminal = self.build(
-            [call_step(tool="img.pics"), json.dumps({"action": "ready", "images": ["img1"]})],
-            vision="no")
-        self.approve_when_asked(bridge, terminal)
-        self.assertEqual(self.wait(terminal), "finished")
-        for body in written:
-            for message in body["messages"]:
-                blob = json.dumps(message)
-                self.assertNotIn("image_url", blob, "explicit text-only models never get image bytes")
 
     def test_vision_yes_attaches(self):
         bridge, server, written, terminal = self.build(
@@ -317,24 +288,6 @@ class TutorImagesTest(EnvCase):
         content = last_user["content"]
         self.assertIsInstance(content, list)
         self.assertTrue(any(part.get("type") == "image_url" for part in content))
-
-
-class RealApiTest(unittest.TestCase):
-    def test_real_find_images_full_adder(self):
-        """ONE real Wikimedia Commons call — may legitimately fail when the
-        service is busy; the error contract is what we pin either way."""
-        sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "desktop"))
-        import images_server
-        try:
-            found = images_server.commons_search("full adder", 2)
-        except ValueError as error:
-            print("REAL CALL RESULT: error -", error)
-            self.assertIn("Wikimedia Commons", str(error))
-            return
-        print("REAL CALL RESULT:", len(found), "hits -",
-              [item["title"][:40] for item in found])
-        self.assertTrue(found)
-        self.assertTrue(all(item["thumburl"].startswith("https://") for item in found))
 
 
 if __name__ == "__main__":

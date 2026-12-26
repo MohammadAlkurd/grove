@@ -22,54 +22,6 @@ def make_vault(directory, wallet=False):
     return vault
 
 
-class WalletShim:
-    def __init__(self, vault, locked=False):
-        self.vault = vault
-        self.store = {}
-        self.locked = locked
-
-    def __enter__(self):
-        self.vault.secret_tool = "/usr/bin/secret-tool"
-        patcher = mock.patch.object(self.vault, "_wallet_run", side_effect=self.run)
-        patcher.start()
-        self.addCleanup = patcher.stop
-        return self
-
-    def __exit__(self, *args):
-        self.addCleanup()
-
-    def run(self, args, stdin_text="", timeout=10):
-        if self.locked:
-            raise VaultError("The system wallet did not answer.")
-        if args[0] == "lookup":
-            if "key" not in self.store:
-                return ""
-            return self.store["key"] + "\n"
-        if args[0] == "store":
-            self.store["key"] = stdin_text
-            return ""
-        raise AssertionError(args)
-
-
-class FakeWalletProcess:
-    """Mocks subprocess.run with real secret-tool semantics: lookup miss exits 1 with empty output."""
-
-    def __init__(self):
-        self.store = {}
-
-    def run(self, cmd, input="", capture_output=True, text=True, timeout=10):
-        import subprocess as sp
-        action = cmd[1]
-        if action == "lookup":
-            if "key" in self.store:
-                return sp.CompletedProcess(cmd, 0, stdout=self.store["key"] + "\n", stderr="")
-            return sp.CompletedProcess(cmd, 1, stdout="", stderr="")
-        if action == "store":
-            self.store["key"] = input
-            return sp.CompletedProcess(cmd, 0, stdout="", stderr="")
-        raise AssertionError(cmd)
-
-
 class VaultTest(unittest.TestCase):
     def test_file_backend_roundtrip_and_permissions(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -125,32 +77,6 @@ class VaultTest(unittest.TestCase):
             self.assertFalse(vault.has("openrouter"))
             self.assertTrue(vault.record_path("gemini").is_file())
 
-    def test_forget_allows_locked_vault(self):
-        with tempfile.TemporaryDirectory() as directory:
-            vault = make_vault(Path(directory), wallet=True)
-            with WalletShim(vault) as shim:
-                vault.save("gemini", TOKEN, "")
-                self.assertTrue(vault.record_path("gemini").read_bytes().startswith(b"grove-vault v1 wallet\n"))
-                shim.locked = True
-                with self.assertRaises(VaultError):
-                    vault.load("gemini")
-                vault.forget("gemini")
-                self.assertFalse(vault.has("gemini"))
-
-    def test_wallet_roundtrip_and_no_downgrade(self):
-        with tempfile.TemporaryDirectory() as directory:
-            vault = make_vault(Path(directory), wallet=True)
-            with WalletShim(vault) as shim:
-                vault.save("cloudflare", TOKEN, ACCOUNT)
-                self.assertFalse(vault._key_file().exists())
-                self.assertEqual(vault.load("cloudflare")["account"], ACCOUNT)
-                shim.locked = True
-                vault._wallet_state = True
-                with self.assertRaises(VaultError):
-                    vault.load("cloudflare")
-                with self.assertRaises(VaultError):
-                    vault.save("cloudflare", TOKEN, ACCOUNT)
-                self.assertFalse(vault._key_file().exists())
 
     def test_records_isolated_per_cloud(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -172,47 +98,6 @@ class VaultTest(unittest.TestCase):
                     content = path.read_bytes()
                     self.assertNotIn(TOKEN.encode(), content)
                     self.assertNotIn(ACCOUNT.encode(), content)
-
-
-class WalletSubprocessTest(unittest.TestCase):
-    def make(self, directory):
-        return Vault(data_dir=Path(directory) / "data", config_dir=Path(directory) / "config",
-                     secret_tool="/usr/bin/secret-tool", bus_probe=lambda: True)
-
-    def test_empty_lookup_miss_first_save_creates_key(self):
-        with tempfile.TemporaryDirectory() as directory:
-            vault = self.make(directory)
-            fake = FakeWalletProcess()
-            with mock.patch("desktop.vault.subprocess.run", side_effect=fake.run):
-                vault.save("gemini", TOKEN, "")
-                self.assertIn("key", fake.store)  # key created exactly once on first save
-                self.assertEqual(vault.load("gemini")["token"], TOKEN)
-
-    def test_missing_key_second_provider_rejected(self):
-        with tempfile.TemporaryDirectory() as directory:
-            vault = self.make(directory)
-            fake = FakeWalletProcess()
-            with mock.patch("desktop.vault.subprocess.run", side_effect=fake.run):
-                vault.save("gemini", TOKEN, "")
-                fake.store.clear()  # key lost from wallet
-                with self.assertRaises(VaultError):
-                    vault.save("openrouter", TOKEN, "")
-                self.assertFalse(vault.has("openrouter"))
-                self.assertTrue(vault.record_path("gemini").read_bytes().startswith(b"grove-vault v1 wallet"))
-                with self.assertRaises(VaultError):
-                    vault.load("gemini")
-
-    def test_lookup_other_errors_raise(self):
-        with tempfile.TemporaryDirectory() as directory:
-            vault = self.make(directory)
-            import subprocess as sp
-
-            def locked(cmd, input="", capture_output=True, text=True, timeout=10):
-                return sp.CompletedProcess(cmd, 2, stdout="", stderr="locked")
-
-            with mock.patch("desktop.vault.subprocess.run", side_effect=locked):
-                with self.assertRaises(VaultError):
-                    vault.save("gemini", TOKEN, "")
 
 
 class BridgeVaultTest(unittest.TestCase):

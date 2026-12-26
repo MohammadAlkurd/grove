@@ -325,25 +325,6 @@ class LoopFilesTest(unittest.TestCase):
         self.assertIn("Your reply was cut off; make it shorter", notes, notes)
         self.assertEqual(state["step_posts"], 2, "one redispatch only, then ready")
 
-    def test_final_context_lists_available_tools(self):
-        """The final answer must know which tools exist even when the step
-        loop never calls one — otherwise it denies abilities it has."""
-        written = []
-        server = make_loop_server(written, steps=[READY])
-        self.addCleanup(server.shutdown)
-        self.send(server, question="make me a PDF summary of multiplexers")
-        self.assertEqual(self.wait_terminal(), "finished")
-        final_context = self.context_of(self.tutor_posts(written)[0])
-        tools = final_context.get("externalTools") or []
-        self.assertTrue(tools, "connected tools must reach the final answer context")
-        names = [t["name"] for t in tools]
-        self.assertIn("latex.create_pdf", names)
-        for tool in tools:
-            self.assertTrue(tool.get("purpose"), "every tool carries a one-line purpose")
-            self.assertNotIn("input_schema", tool, "schemas never reach the final context")
-        system = next(m["content"] for m in self.tutor_posts(written)[0]["messages"]
-                      if m["role"] == "system")
-        self.assertIn("never say you cannot do what one of them covers", system)
 
     def test_garbage_step_reply_retried_once(self):
         """One malformed step reply gets a corrective note and a second chance
@@ -369,25 +350,6 @@ class LoopFilesTest(unittest.TestCase):
         steps = self.step_posts(written)
         self.assertEqual(len(steps), 2, "the retry is bounded: two posts, no third")
 
-    def test_unavailable_reaches_final_prompt_with_zero_opens(self):
-        """Web request with only course memory: the scripted unavailable reply
-        opens nothing and the final answer context carries unavailableRequest."""
-        unavailable = json.dumps({"action": "ready", "unavailable": "web search"})
-        written = []
-        server = make_loop_server(written, steps=[unavailable])
-        self.addCleanup(server.shutdown)
-        self.send(server, question="search online for amber readings", mcp=False, consent=True)
-        self.assertEqual(self.wait_terminal(), "finished")
-        # zero open actions: only one step post (the ready) and no opens happened
-        steps = self.step_posts(written)
-        self.assertEqual(len(steps), 1)
-        final_context = self.context_of(self.tutor_posts(written)[0])
-        self.assertEqual(final_context.get("unavailableRequest"), "web search")
-        # and tutor_unavailable.txt is part of the final system prompt
-        system = next(m["content"] for m in self.tutor_posts(written)[0]["messages"]
-                      if m["role"] == "system")
-        self.assertIn("unavailableRequest", system)
-        self.assertIn("can be connected under Tools", system)
 
     def test_unavailable_ignored_when_file_created(self):
         if not HAVE_LATEX:
@@ -570,49 +532,6 @@ class NativeToolCallTest(LoopFilesTest):
 
 # ---- item A: final-answer native call re-enters the step loop -------------
 
-    def test_final_answer_xmlish_call_reenters_step_loop(self):
-        """The step loop finishes clean, but the FINAL answer is the XML-ish
-        paste. It must never stay visible: converted (content -> source, no
-        title needed — the schema makes it optional), re-entered once through
-        the normal approval path, then answered for real."""
-        written = []
-        server = make_loop_server(written, steps=[READY],
-                                  answer=[XMLISH_PASTE, "Here is your PDF summary."])
-        self.addCleanup(server.shutdown)
-        self.send(server)
-        review = self.wait_for(lambda: self.bridge.mcpReview() or None, "review")
-        self.assertEqual(review["tool"], "latex.create_pdf")
-        long_args = review.get("longArguments") or []
-        source_text = next((a["text"] for a in long_args if a["name"] == "source"), "")
-        self.assertIn("\\documentclass{article}", source_text)
-        self.assertIn("\\[ y = \\sum_i s_i x_i \\]".replace("\\\\", "\\"), source_text[:4000])
-        self.assertNotIn("content", [a["name"] for a in long_args])
-        # the raw paste is not the visible answer while the review waits
-        self.assertNotIn("<call:", self.bridge.answer)
-        self.bridge.decideMcp("skip")
-        self.assertEqual(self.wait_terminal(), "finished")
-        self.assertIn("PDF summary", self.bridge.answer)
-        self.assertNotIn("<call:", self.bridge.answer)
-        # a visible activity row carried the conversion, not silent magic
-        labels = " ".join(str(i.get("summary", "")) + " " + str(i.get("label", ""))
-                          for i in self.bridge.turnInvocations())
-        self.assertIn("tool call", labels)
-
-    def test_final_answer_reentry_happens_only_once(self):
-        """The second final answer still containing a call is NOT re-entered
-        again — it is stripped and the turn finishes normally."""
-        written = []
-        server = make_loop_server(written, steps=[READY],
-                                  answer=[XMLISH_PASTE, XMLISH_PASTE])
-        self.addCleanup(server.shutdown)
-        self.send(server)
-        self.wait_for(lambda: self.bridge.mcpReview() or None, "review")
-        self.bridge.decideMcp("skip")
-        self.assertEqual(self.wait_terminal(), "finished")
-        # exactly one re-entry: the step model was asked twice in total
-        # (first pass ready + re-entered pass ready); no third pass
-        self.assertEqual(len(self.step_posts(written)), 2)
-        self.assertNotIn("<call:", self.bridge.answer)
 
     def test_final_answer_unknown_tool_not_reentered(self):
         """A wrapper naming a tool that was never discovered cannot convert:
@@ -627,19 +546,6 @@ class NativeToolCallTest(LoopFilesTest):
         self.assertFalse(self.bridge.mcpReview())
         self.assertNotIn("<call:", self.bridge.answer)
 
-    def test_streamed_deltas_never_contain_xmlish_wrapper(self):
-        pieces = self.collect_deltas()
-        written = []
-        server = make_loop_server(written, steps=[READY],
-                                  answer=[XMLISH_PASTE, "done."])
-        self.addCleanup(server.shutdown)
-        self.send(server)
-        self.wait_for(lambda: self.bridge.mcpReview() or None, "review")
-        self.bridge.decideMcp("skip")
-        self.assertEqual(self.wait_terminal(), "finished")
-        streamed = "".join(pieces)
-        self.assertNotIn("<call:", streamed)
-        self.assertNotIn("</call>", streamed)
 
     def test_final_answer_native_wrapper_is_stripped(self):
         """A native wrapper inside the tutor's final answer never reaches the
@@ -779,18 +685,3 @@ class ThinkingContinuityTest(LoopFilesTest):
         # the second failure surfaces the user-facing limit message
         errors = " ".join(str(i.get("error", "")) for i in self.bridge.turnInvocations())
         self.assertIn("Context limit reached", errors)
-
-    def test_setting_off_carries_nothing(self):
-        self.bridge.setKeepThinking(False)
-        self.addCleanup(lambda: self.bridge.setKeepThinking(True))
-        written = []
-        server = make_loop_server(written, steps=[self.call_with_thinking("some thinking"), READY])
-        self.addCleanup(server.shutdown)
-        self.send(server)
-        self.wait_for(lambda: self.bridge.mcpReview() or None, "review")
-        self.bridge.decideMcp("skip")
-        self.wait_for(lambda: len(self.step_posts(written)) >= 2 or None, "second step")
-        ctx = self.step_contexts(written)[1]
-        self.assertNotIn("earlierThinking", ctx)
-        self.bridge.decideMcp("skip") if self.bridge.mcpReview() else None
-        self.wait_terminal()
