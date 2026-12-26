@@ -676,6 +676,10 @@ pub(crate) mod tests {
             cloud_efforts(Cloud::Openrouter, "google/gemma-4-26b-a4b-it"),
             vec![json!("none"), json!("low"), json!("medium"), json!("high")]
         );
+        assert_eq!(
+            cloud_efforts(Cloud::Openrouter, "google/gemma-4-31b-it:free"),
+            vec![json!("none"), json!("low"), json!("medium"), json!("high")]
+        );
         assert!(cloud_efforts(Cloud::Gemini, "gemini-unknown").is_empty());
     }
 
