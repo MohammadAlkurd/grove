@@ -98,7 +98,7 @@ def _response_preference_request(question):
         r"\b(?:do not|don't|dont|never|stop)\s+(?:remember|save|store|record|correct|update)\b",
         text)
     wants = (re.search(r"\b(?:i|the learner|the user)\s+(?:prefer|like|want|need)\b", text)
-             or re.search(r"\b(?:my|the learner's|the user's)\s+(?:saved\s+)?(?:response\s+)?preference\s+(?:for|is|to)\b", text))
+             or re.search(r"\b(?:my|the|your|the learner's|the user's)\s+(?:saved\s+)?(?:response\s+)?preferences?\s+(?:for|is|to)\b", text))
     response_shape = re.search(
         r"\b(?:answers?|responses?|repl(?:y|ies)|explanations?|format|style|tone|units?|concise|detailed|step-by-step|language)\b",
         text)
