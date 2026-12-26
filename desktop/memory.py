@@ -525,8 +525,9 @@ class PinnedMemory:
         def check_destination(parent, title):
             if parent == PINNED or parent in SCOPE_NODES.values():
                 scope = "all, normal, teach or guide" if parent == PINNED else parent.removeprefix("pin:")
-                raise MemoryError(f"{parent} cannot contain new records. Use the pin operation with scope "
-                                  f"{scope} and the full replacement preference text.")
+                raise MemoryError(f'{parent} cannot contain new records. Use parent "root" for a top-level '
+                                  'record or the requested folder ID for a nested record. '
+                                  f'Only preferences use the pin operation with scope {scope} and full text.')
             if any(nodes[child]["title"] == title for p, child in edge_pairs if p == parent):
                 raise MemoryError("A node with that title already exists there.")
 

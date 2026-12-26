@@ -344,6 +344,10 @@ class Organizer(QObject):
         current = [task["title"].lower() for task in self._tasks if task["id"] in self._current]
         targets = [scope for scope in scopes if any(SCOPE_NODES[scope] in title for title in current)]
         if not targets:
+            staged = {op["scope"] for op in self._staged_ops if op["op"] == "pin"}
+            if staged.issuperset(scopes):
+                return ('The requested pins are already staged. Use parent "root" for a top-level '
+                        'record or the requested folder ID for a nested record. Pins cannot be parents.')
             return ""
         hint = "Current pin targets: " + ", ".join(SCOPE_NODES[scope] for scope in targets) + "."
         hint += ' Use op "pin" with scope and text.'

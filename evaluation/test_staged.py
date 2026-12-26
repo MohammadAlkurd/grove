@@ -361,13 +361,16 @@ class StagedTest(unittest.TestCase):
             {"id": "T2", "title": "Create Vela-9 folder", "depends": ["T1"]}]})
         replace = json.dumps({"action": "propose", "message": "Replace Guide", "changes": [
             {"op": "pin", "scope": "guide", "text": "Use short answers."}]})
+        invalid_parent = PROP1.replace('"root"', '"pin:guide"')
         organizer, memory, written = self.drive(
-            [plan, replace, PROP1], [request], memory_setup=lambda memory: memory.save("guide", "", "Be detailed."))
+            [plan, replace, invalid_parent, PROP1], [request],
+            memory_setup=lambda memory: memory.save("guide", "", "Be detailed."))
         prompt = written[0]["messages"][-1]["content"]
         self.assertIn("Create a folder called Vela-9.", prompt)
         self.assertNotIn('"id": "T1"', prompt)
         self.assertIn("other requested writes", prompt)
         self.assertNotIn("pin:guide", written[-1]["messages"][-1]["content"])
+        self.assertIn('parent "root"', self.context_of(written[-1])["lastResult"]["error"])
         self.assertEqual([p["title"] for p in organizer.state["proposal"]], ["Guide", "Vela-9"])
         self.assertEqual(memory.note("guide"), "Be detailed.")
         self.assertNotIn("Vela-9", [item["title"] for item in memory.children("root")])
