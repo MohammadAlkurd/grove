@@ -84,6 +84,15 @@ def _typed_question(question):
     return (question or "").split("\n\nAttached text:")[0]
 
 
+def _web_lookup_requested(question):
+    """A requested web lookup needs evidence even when the model knows the answer."""
+    return bool(re.search(
+        r"\b(?:search|check|browse|use|consult|look up|verify)\s+(?:the\s+)?(?:live\s+)?(?:web|internet|online)\b"
+        r"|\b(?:web|internet|online)\s+(?:search|lookup|results?|sources?)\b"
+        r"|\b(?:search|look up|verify|check)\b[^.!?\n]*\b(?:online|on the web)\b",
+        _typed_question(question), re.I))
+
+
 def _context_dependent_memory_request(text):
     return bool(re.search(
         r"\b(?:this|that|these|those)\s+(?:format|style|tone|way|language|units?|approach|structure|level|detail|length|example)\b"
@@ -1776,7 +1785,7 @@ class CourseMemory(QObject):
               vision="unknown",
               course=True, mcp=False, flow=None, invocations=None, mode="normal", shelf=None,
               viewing=None, injected_call=None, keep_thinking=True, interrupted_thinking="",
-              native_tools=False):
+              native_tools=False, declined_tools=None):
         """One bounded step loop per tutor turn. done(session: dict, error: str) —
         empty session with a nonempty error when the loop itself failed; never
         misrepresents a failed lookup as an empty match.
@@ -1843,7 +1852,8 @@ class CourseMemory(QObject):
             "miss_count_at_start": len(chat.misses), "think": think,
             "course": bool(course), "mcp": bool(mcp), "flow": flow,
             "steps": [], "ext_records": [], "ext_counter": 0,
-            "calls_used": 0, "declined_tools": set(), "call_history": [],
+            "calls_used": 0, "declined_tools": declined_tools if declined_tools is not None else set(),
+            "call_history": [],
             "stage": None, "stage_rejections": 0, "model_calls": 0, "native_tools": bool(native_tools),
             "mcp_note": "", "chat": chat, "mode": mode or "normal",
             "files": [], "file_calls": [],
@@ -1974,14 +1984,23 @@ class CourseMemory(QObject):
                 session["externalRecords"] = list(state["ext_records"])
             if mcp and not state["ext_records"] and state.get("mcp_note"):
                 session["mcpUnavailable"] = state["mcp_note"][:200]
+                # Leave mixed requests with other evidence to the tutor. With
+                # no source, generating an answer can fabricate a live result.
+                local_evidence = (has_attachment or session.get("bookPages") or session.get("stepNotes")
+                                  or session.get("images") or any(n.get("kind") == "note" for n in chat.selected.values()))
+                if web_requested and not (local_evidence or state.get("stage") or session.get("memoryRequest")):
+                    if state["declined_tools"]:
+                        session["lookupNotice"] = "Web lookup declined. I couldn't verify the answer."
+                    else:
+                        session["lookupNotice"] = "The web lookup returned no usable evidence. I couldn't verify the answer."
             if session and mcp and flow is not None and flow.discovered:
                 # the final answer must know what it can do: names and one-line
                 # purposes only, never schemas — otherwise it denies abilities
                 # that exist whenever the step loop did not use them
                 available = []
-                for entry in flow.tools_context():
+                for entry in external_tools():
                     name = str(entry.get("name", ""))
-                    if not name or name in state["declined_tools"]:
+                    if not name:
                         continue
                     purpose = str(entry.get("purpose") or entry.get("description") or "")
                     available.append({"name": name, "purpose": purpose.strip()[:140]})
@@ -2051,6 +2070,8 @@ class CourseMemory(QObject):
                     or bool(state.get("pipeline_notes")))
 
         read_only = memory_read_only(question)
+        web_requested = mcp and _web_lookup_requested(question)
+        has_attachment = bool(images or question != _typed_question(question))
 
         def can_handoff():
             if not course or not self._memory or read_only or state.get("skill_only"):
@@ -2496,6 +2517,11 @@ class CourseMemory(QObject):
                     self.changed.emit()
                     return  # finish already emitted for the busy-state clear
                 state["parse_retries"] = 0  # the budget covers consecutive fumbles only
+                # A model may repeat a denied tool even after it disappears
+                # from the schema. Finish with any evidence already collected.
+                if (parsed.get("action") == "call" and isinstance(parsed.get("tool"), str)
+                        and parsed["tool"] in state["declined_tools"]):
+                    parsed = {"action": "ready"}
                 action = parsed.get("action")
                 # Lesson activity and selection notes share this free-form
                 # field. A router may solve the exercise in it before the tutor
@@ -2737,8 +2763,6 @@ class CourseMemory(QObject):
                     problem = ""
                     if not isinstance(tool, str) or not tool:
                         problem = "missing tool name"
-                    elif tool in state["declined_tools"]:
-                        problem = "the learner declined this tool"
                     elif tool not in described:
                         problem = "unknown tool"
                     elif not isinstance(arguments, dict):
@@ -2807,6 +2831,13 @@ class CourseMemory(QObject):
                             state["declined_tools"].add(outcome["declined"])
                             step_note(outcome["declined"] + ": declined by the learner.")
                             state["mcp_note"] = "Lookup declined by the user."
+                            # Stop a web-only lookup before another tool asks
+                            # for the same permission. A mixed request can
+                            # still consult a matching note or a document.
+                            if (web_requested and not has_attachment and not shelf_items and not lookup["matched"]
+                                    and not state["ext_records"] and not notes_open() and not state["images"]):
+                                finish({"records": dict(state["opened"])})
+                                return
                         elif outcome.get("records"):
                             # created documents: one factual record per file,
                             # paths held separately — never in any prompt,
@@ -3059,7 +3090,8 @@ class CourseMemory(QObject):
                                           ". Use one if it fits the request; otherwise return ready.")
                                 dispatch()
                                 return
-                            session["unavailableRequest"] = unavailable.strip()
+                            if not state["mcp_note"]:
+                                session["unavailableRequest"] = unavailable.strip()
                     if state.get("chosen_images"):
                         session["images"] = [{"id": img["id"], "title": img.get("title", ""),
                                               "description": img.get("description", ""),

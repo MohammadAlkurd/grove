@@ -337,7 +337,7 @@ class LoopTest(unittest.TestCase):
         self.assertIn("identical", summaries)
 
     def test_declined_tool_disappears_from_context(self):
-        steps = [call_step(), READY]
+        steps = [call_step(), call_step(), READY]
         written = []
         server = make_loop_server(written, steps=steps)
         self.addCleanup(server.shutdown)
@@ -347,10 +347,75 @@ class LoopTest(unittest.TestCase):
         self.assertEqual(self.wait_terminal(), "finished")
         self.assertEqual(self.log_calls(), [])
         # single-tool world: after decline no externalTools remain
+        self.assertEqual(len(self.step_posts(written)), 2)
         last_step = self.context_of(self.step_posts(written)[-1])
         self.assertNotIn("externalTools", last_step)
         steps_text = json.dumps(last_step.get("steps") or [])
         self.assertIn("declined", steps_text)
+
+    def test_declined_search_preserves_a_requested_note_lookup(self):
+        note = self.seed_note()
+        written = []
+        steps = [call_step(), json.dumps({"action": "open", "ids": [note["id"]]}),
+                 json.dumps({"action": "ready", "keep": [note["id"]]})]
+        server = make_loop_server(written, steps=steps)
+        self.addCleanup(server.shutdown)
+        self.send(server, question="Search online and check my Amber course convention.", consent=True)
+        self.wait_for(self.bridge.mcpReview, "web search approval")
+        self.bridge.decideMcp("skip")
+        self.assertEqual(self.wait_terminal(), "finished")
+        self.assertEqual(self.log_calls(), [])
+        body = self.tutor_posts(written)[0]
+        context = self.context_of(body)
+        self.assertEqual(context["session"]["records"][0]["id"], note["id"])
+        self.assertIn("declined", context["mcpUnavailable"])
+        self.assertNotIn("externalTools", context)
+        self.assertIn("no usable evidence", body["messages"][0]["content"])
+
+    def test_declined_live_search_cannot_invent_a_source_or_retry(self):
+        written = []
+        server = make_loop_server(written, steps=[call_step(), call_step(), call_step(), READY],
+                                  answer="It landed in February. Source: https://invented.example/")
+        self.addCleanup(server.shutdown)
+        self.send(server, question="Search online for the landing date. Only use the live web result.", consent=True)
+        self.wait_for(self.bridge.mcpReview, "web search approval")
+        self.bridge.decideMcp("skip")
+        self.assertEqual(self.wait_terminal(), "finished")
+        self.assertEqual(self.log_calls(), [])
+        self.assertLessEqual(len(self.step_posts(written)), 2)
+        self.assertEqual(self.tutor_posts(written), [])
+        self.assertEqual(self.bridge.turnRecords(), [])
+        self.assertIn("declined", self.bridge.answer.lower())
+        self.assertNotIn("https:", self.bridge.answer)
+
+    def test_empty_live_search_reports_no_evidence(self):
+        written = []
+        server = make_loop_server(written, steps=[call_step(), READY], summary='{"keep":false}',
+                                  answer="I found the answer on the web.")
+        self.addCleanup(server.shutdown)
+        self.send(server, question="Search the web for amber readings and cite the URL.")
+        self.wait_for(self.bridge.mcpReview, "web search approval")
+        self.bridge.decideMcp("once")
+        self.assertEqual(self.wait_terminal(), "finished")
+        self.assertEqual(len(self.log_calls()), 1)
+        self.assertEqual(self.tutor_posts(written), [])
+        self.assertIn("no usable", self.bridge.answer.lower())
+        self.assertFalse(self.bridge.turnRecords())
+
+    def test_declined_refinement_keeps_first_search_result(self):
+        written = []
+        server = make_loop_server(written, steps=[call_step(), call_step(query="new search"), READY])
+        self.addCleanup(server.shutdown)
+        self.send(server, question="Search online for amber readings.")
+        for choice in ("once", "skip"):
+            self.wait_for(self.bridge.mcpReview, "web search approval")
+            self.bridge.decideMcp(choice)
+        self.assertEqual(self.wait_terminal(), "finished")
+        self.assertEqual(len(self.log_calls()), 1)
+        context = self.context_of(self.tutor_posts(written)[0])
+        self.assertNotIn("externalTools", context)
+        self.assertEqual(context["externalRecords"][0]["sources"], ["https://example.com/amber-readings"])
+        self.assertEqual(self.bridge._turn_step_tools, [])
 
     # ---- 5. bad arguments then corrected call succeeds ----
     def test_bad_arguments_then_corrected(self):

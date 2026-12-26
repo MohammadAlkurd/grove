@@ -1010,7 +1010,7 @@ fn final_prompt(base: &str, turn: &Turn) -> String {
     // Normal/Teach/Guide answers gain the picture rules only when the turn
     // really has fetched pictures to talk about.
     let ctx: Value = serde_json::from_str(&turn.context).unwrap_or(Value::Null);
-    if has_images(&ctx) {
+    let mut prompt = if has_images(&ctx) {
         format!(
             "{}\n{}",
             base.trim_end(),
@@ -1018,7 +1018,13 @@ fn final_prompt(base: &str, turn: &Turn) -> String {
         )
     } else {
         base.to_owned()
+    };
+    if ctx.get("mcpUnavailable").is_some() {
+        prompt.push_str(
+            "\nThe external lookup returned no usable evidence. Briefly acknowledge the decline or failure if relevant. Answer the remaining parts from the learner's material and other supplied evidence. Never attribute a fact or URL to the unsuccessful lookup or repeat a declined request.",
+        );
     }
+    prompt
 }
 
 fn chat(mut turn: Turn) -> Result<()> {

@@ -2323,6 +2323,8 @@ class ChatBridge(QObject):
                     recent.append({"role": message["role"],
                                    "content": str(message["content"])[:1200]})
             turn.pop("viewing", None)
+            # A converted tool call in the reply is still part of this turn.
+            declined_tools = set()
 
             def run_route(injected_call=None):
                 # a fresh turn state per pass; a re-entered pass (converted native
@@ -2349,6 +2351,7 @@ class ChatBridge(QObject):
                                    mode=turn.get("mode") or "normal",
                                    shelf=shelf,
                                    injected_call=injected_call,
+                                   declined_tools=declined_tools,
                                    native_tools=bool(turn.get("nativeTools")),
                                    keep_thinking=True,  # always on: multi-step gathering needs the continuity
                                    interrupted_thinking=(getattr(self, "_interrupted", {}) or {}).pop(index, "")
@@ -2375,7 +2378,8 @@ class ChatBridge(QObject):
             if flow.discovered:
                 # kept for one purpose only: converting a native tool call that
                 # surfaces in the final answer back into the step loop
-                self._turn_step_tools = flow.tools_context()
+                allowed = {item["name"] for item in (session or {}).get("externalToolsAvailable", [])}
+                self._turn_step_tools = [tool for tool in flow.tools_context() if tool.get("name") in allowed]
             flow.cancel()
             self.mcpActivityChanged.emit()
         try:
@@ -2547,6 +2551,9 @@ class ChatBridge(QObject):
                 self.failed.emit("No PDF was created. " + error)
                 return
             self._start_turn(turn, expected_pdfs=session["expectedPdfs"])
+            return
+        if session and session.get("lookupNotice"):
+            self._start_turn(turn, lookup_notice=session["lookupNotice"])
             return
         self._start_turn(turn)
 
@@ -2928,7 +2935,7 @@ class ChatBridge(QObject):
     def mcpInstallHint(self):
         return "python3 -m venv .venv-mcp && .venv-mcp/bin/pip install mcp"
 
-    def _start_turn(self, turn, *, expected_pdfs=0):
+    def _start_turn(self, turn, *, expected_pdfs=0, lookup_notice=""):
         self._turn_t0 = time.monotonic()
         self._turn_ttft = None
         self.result = None
@@ -3005,6 +3012,9 @@ class ChatBridge(QObject):
                 self.answer = f"Created {len(labels)} of {expected_pdfs} requested PDFs. Only {files} is available."
             else:
                 self.answer = f"Created {files}."
+        if expected_pdfs or lookup_notice:
+            if lookup_notice:
+                self.answer = lookup_notice
             self.result = {"done": True, "done_reason": "stop"}
             self.delta.emit(self.answer)
             self.finished.emit(self.result, [])
