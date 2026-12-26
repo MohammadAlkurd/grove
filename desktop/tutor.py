@@ -84,7 +84,10 @@ def _typed_question(question):
 
 def _response_preference_request(question):
     text = _typed_question(question).lower()
-    for clause in re.split(r"[.!?\n]+", text):
+    # Single newlines are often input wrapping rather than sentence boundaries;
+    # blank lines separate instructions. Common abbreviations are not sentence ends.
+    clause_text = text.replace("e.g.", "eg").replace("i.e.", "ie")
+    for clause in re.split(r"[.!?]+|\n\s*\n", clause_text):
         wants = (re.search(r"\b(?:i|the learner|the user)\s+(?:prefer|like|want|need)\b", clause)
                  or re.search(r"\b(?:my|the|your|the learner's|the user's)\s+(?:saved\s+)?(?:response\s+)?preferences?\s+(?:for|is|to)\b", clause))
         response_shape = re.search(
@@ -94,7 +97,7 @@ def _response_preference_request(question):
             continue
         save_intent = re.search(r"\b(?:remember|save|store|record)\b", clause)
         affirmative_forget = re.search(
-            r"\b(?:never|do not|don't|dont)\s+forget[\s,:;]+(?:that\s+)?(?:i|the learner|the user)\s+(?:prefer|like|want|need)\b",
+            r"\b(?:never|do not|don't|dont)\s+forget[\s,:;—–-]+(?:that\s+)?(?:i|the learner|the user)\s+(?:prefer|like|want|need)\b",
             clause)
         preference_edit = re.search(
             r"\b(?:update|correct|change|remove|delete|forget)\s+(?:my\s+|the\s+|your\s+)?(?:saved\s+)?(?:response\s+)?preference\b",
@@ -104,7 +107,9 @@ def _response_preference_request(question):
         refused = re.search(
             r"\b(?:do not|don't|dont|never|stop)\s+(?:remember|save|store|record|correct|update|change|remove|delete)\b",
             clause)
-        if (save_intent or affirmative_forget or preference_edit) and not refused:
+        positive = next((match for match in (save_intent, affirmative_forget, preference_edit)
+                         if match is not None), None)
+        if positive and (not refused or positive.start() < refused.start()):
             return True
     return False
 
