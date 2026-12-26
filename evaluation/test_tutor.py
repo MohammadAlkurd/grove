@@ -13,6 +13,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from evaluation.intent_fixture import serve_intent
+
 try:
     from evaluation.isotest import isolate_env
 except ImportError:
@@ -34,6 +36,8 @@ def make_server(script, written, answer="tutor answer"):
 
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            if serve_intent(self, body):
+                return
             written.append(body)
             reply = script[min(len(written) - 1, len(script) - 1)]
             self.send_response(200)
@@ -68,6 +72,8 @@ def make_smart_server(written, route_replies=None):
 
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            if serve_intent(self, body):
+                return
             written.append(body)
             system = next((m["content"] for m in body["messages"] if m["role"] == "system"), "")
             if "memory organizer" in system:
@@ -360,6 +366,7 @@ class TutorRouteTest(unittest.TestCase):
         solution = "The missing root is -5"
         replies = [json.dumps({"action": "ready", "keep": [], "reason": solution})]
         server = make_server(replies, [])
+        server.intent = {"records": "read"}
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
         with tempfile.TemporaryDirectory() as directory:
@@ -379,6 +386,7 @@ class TutorRouteTest(unittest.TestCase):
     def test_broken_formula_in_route_reason_uses_one_correction_without_tools(self):
         written = []
         server = make_server([r'{"action":"ready","reason":"Use \sqrt{a}"}'], written)
+        server.intent = {"records": "read"}
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
         with tempfile.TemporaryDirectory() as directory:
@@ -393,6 +401,8 @@ class TutorRouteTest(unittest.TestCase):
     def test_lesson_skill_choice_uses_the_learners_topic_and_source_material(self):
         written = []
         server = make_server([json.dumps({"action": "ready"})], written)
+        # Exercise the selection step even when all relevant skills are filtered.
+        server.intent = {"records": "read"}
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
         with tempfile.TemporaryDirectory() as directory:
@@ -576,10 +586,12 @@ class TutorRouteTest(unittest.TestCase):
             self.addCleanup(bridge.close)
             self.seed_mica(memory)
             provider = self.provider(server)
-            # explicitly off (the default is on): zero provider traffic, zero records
+            # Only the classifier sees the question with course memory off.
             bridge.setCourseEnabled(0, False, provider, "demo")
             turn = self.send_turn(bridge, 0, provider, "demo", "report on MICA-17 readings")
             self.assertEqual(written, [])
+            self.assertEqual(len(server.intent_posts), 1)
+            self.assertNotIn("flux normalization", json.dumps(server.intent_posts))
             self.assertNotIn("session", json.loads(turn["context"] or "{}") or {})
 
     def test_lookup_survives_repeated_read_and_malformed(self):

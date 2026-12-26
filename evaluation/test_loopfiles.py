@@ -13,6 +13,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from evaluation.intent_fixture import serve_intent
+
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtTest import QTest
@@ -310,6 +312,8 @@ class LoopFilesTest(unittest.TestCase):
 
             def do_POST(self):
                 body = _json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                if serve_intent(self, body):
+                    return
                 written.append(body)
                 system = next((m["content"] for m in body["messages"] if m["role"] == "system"), "")
                 finish = "stop"

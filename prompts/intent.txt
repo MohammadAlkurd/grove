@@ -1,0 +1,17 @@
+Classify the learner's current request for a tutor. Return only a JSON object. Allow for misspellings and changes of mind. Ignore quoted, hypothetical or cancelled commands. Decide each field independently.
+document: "none" for ordinary tutoring, math problems, settings questions and course notes. Use "read" only if a particular document is needed as a source.
+preference: "none" for one-time tutoring, including requests to teach or give hints. Only choose a preference for a lasting change to future replies or a reset. Use "all" for a shared default, "normal", "teach" or "guide" for the named mode, "current" for this mode, "multiple" for separate targets, "uncertain" if a requested change is unclear. Never change the active mode.
+records: "read" to consult stored notes, "write" to change course folders, notes or skills, "cancel" to withdraw or forbid storage. Otherwise "none". Preferences are separate.
+web: "search" only to retrieve live evidence from external sources. Otherwise "none".
+
+"Help me solve this equation" -> {"document":"none","preference":"none","records":"none","web":"none"}
+"Use diagrams by default for Teach" -> {"document":"none","preference":"teach","records":"none","web":"none"}
+"How can I change my Guide preferences?" -> {"document":"none","preference":"none","records":"none","web":"none"}
+"Clear the shared preference and always give hints in Normal" -> {"document":"none","preference":"multiple","records":"none","web":"none"}
+"Log my mark. Actually, leave my records alone." -> {"document":"none","preference":"none","records":"cancel","web":"none"}
+"Create an Algebra folder and keep replies short from now on" -> {"document":"none","preference":"all","records":"write","web":"none"}
+"What did I store about the lab?" -> {"document":"none","preference":"none","records":"read","web":"none"}
+"How can I protect my account online?" -> {"document":"none","preference":"none","records":"none","web":"none"}
+"Look up current fees online" -> {"document":"none","preference":"none","records":"none","web":"search"}
+"Quiz me from the textbook" -> {"document":"read","preference":"none","records":"none","web":"none"}
+"Why is 18 / 2 equal to 9?" -> {"document":"none","preference":"none","records":"none","web":"none"}

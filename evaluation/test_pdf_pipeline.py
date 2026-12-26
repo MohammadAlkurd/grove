@@ -282,6 +282,7 @@ class PdfPipelineTest(unittest.TestCase):
             context = json.loads(turn["context"])
             self.assertEqual(context["session"]["stepNotes"], ["[Page 5]\nChapter 4 flood"])
             self.assertEqual(context["session"]["bookPages"][0]["page"], 5)
+            self.assertFalse(turn.get("session"), "Evidence alone must not enable course instructions")
         finally:
             bridge.close()
 
@@ -1717,7 +1718,7 @@ class PdfPipelineTest(unittest.TestCase):
 
 
     def _run_fileguard(self, question, database, shelf=None, titles=("Hello", "Hello"), skills=False,
-                       skill_error=False, export_error=False):
+                       skill_error=False, export_error=False, intent=None, document=None):
         import threading
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
         written = []
@@ -1748,6 +1749,9 @@ class PdfPipelineTest(unittest.TestCase):
                 elif export_error:
                     self.send_error(503)
                     return
+                elif document is not None:
+                    chunk = {"choices": [{"delta": {"content": document}, "finish_reason": "stop"}]}
+                    payload = "data: " + json.dumps(chunk) + "\n\n"
                 elif 0 < count <= len(titles) and titles[count - 1]:
                     title = titles[count - 1]
                     payload = native_chunks("latex_create_pdf", json.dumps({"source": "hello" + str(count), "title": title}))
@@ -1766,7 +1770,7 @@ class PdfPipelineTest(unittest.TestCase):
             discovered = True
             discovery_error = ""
             def tools_context(self):
-                return [{"name": "latex.create_pdf", "input_schema": {"type": "object", "properties": {"source": {"type": "string"}, "title": {"type": "string"}}}}]
+                return [{"name": "latex.create_pdf", "local": True, "input_schema": {"type": "object", "properties": {"source": {"type": "string"}, "title": {"type": "string"}}}}]
             def is_local_tool(self, tool):
                 return True
             def discover(self, turn, activity, done):
@@ -1781,6 +1785,11 @@ class PdfPipelineTest(unittest.TestCase):
         from desktop.memory import PinnedMemory
         bridge = ChatBridge(memory=PinnedMemory(self.root / database))
         self.addCleanup(bridge.close)
+        resolver = None
+        if intent:
+            from desktop.intent import IntentResolver
+            resolver = IntentResolver()
+            resolver.result = intent
         if skills:
             bridge.organizer.reviewStudySkills()
             bridge.organizer.approve()
@@ -1788,13 +1797,75 @@ class PdfPipelineTest(unittest.TestCase):
         activity = []
         bridge._course.route(0, {"api": "openai", "port": server.server_port}, "demo", question,
                              lambda session, error: outcome.update(session=session, error=error),
-                             course=skills, mcp=True, flow=FakeFlow(), invocations=activity,
-                             native_tools=True, shelf=shelf)
+                             course=skills or bool(intent), mcp=True, flow=FakeFlow(), invocations=activity,
+                             intent_resolver=resolver,
+                             native_tools=document is None, shelf=shelf)
         deadline = time.time() + 8
         while time.time() < deadline and "session" not in outcome and "error" not in outcome:
             QTest.qWait(30)
         self.assertIn("session", outcome, (outcome, activity))
         return calls, activity, outcome, written
+
+    def test_complete_latex_only_dispatches_for_a_selected_local_export(self):
+        from desktop.tutor import _pdf_document_call, parse_step_reply
+        source = r"\documentclass{article}\title{Practice}\begin{document}Exercise\end{document}"
+        fenced = "```latex\n" + source + "\n```"
+        for invalid in (source * 2, source.replace("Exercise", "  "), source.replace("article", ""),
+                        source.replace(r"\begin{document}", ""), source.replace(r"\end{document}", ""),
+                        source + " commentary", source.replace("Exercise", "x" * 60000),
+                        fenced + "\n" + fenced, source + "\n" + fenced, fenced + "\n```text\nNotes\n```",
+                        fenced.replace("latex", "json"), fenced.removesuffix("```")):
+            self.assertIsNone(_pdf_document_call(invalid, "latex.create_pdf"))
+        for number, reply in enumerate((source, fenced, "The explanation follows.\n" + fenced + "\nMore prose.")):
+            with self.subTest(case=number):
+                self.assertIsNone(parse_step_reply(reply, tools=[{"name": "latex.create_pdf"}])[0])
+                calls, activity, outcome, written = self._run_fileguard(
+                    "Make a PDF exam from pages 1-2.", f"bare-document-{number}.db",
+                    shelf=[dict(self.doc, id="fixture", kind="pdf")], document=reply)
+                self.assertEqual(calls, [{"source": source, "title": "Practice"}], activity)
+                prompt = written[-1]["messages"][0]["content"]
+                self.assertIn("only one complete LaTeX document", prompt)
+                self.assertNotIn("latex.create_pdf", prompt)
+                self.assertNotIn("externalTools", prompt)
+                self.assertEqual(outcome["session"]["files"][0]["name"], "practice.pdf")
+        calls, activity, outcome, written = self._run_fileguard(
+            "Explain this notation.", "ordinary-latex.db", document=source)
+        self.assertFalse(calls, activity)
+        self.assertNotIn("files", outcome["session"])
+
+    def test_export_is_independent_of_a_predicted_memory_write(self):
+        from desktop.intent import Intent
+        question = "Create a PDF exam using pages 1 and 2 of the handout. Give two questions and a separate answer key."
+        calls, activity, outcome, written = self._run_fileguard(
+            question, "exam-write.db", shelf=[dict(self.doc, id="fixture", kind="pdf")],
+            intent=Intent(records="write", read=True, ranges=((1, 2),)))
+        self.assertEqual(len(calls), 1, activity)
+        export, = [body for body in written if body.get("stream")]
+        self.assertIn("latex_create_pdf", export["messages"][0]["content"])
+        self.assertNotIn("grove_memory", {tool["function"]["name"] for tool in export["tools"]})
+        self.assertNotIn("canMemoryRequest", export["messages"][0]["content"])
+        self.assertNotIn("directChange", outcome["session"])
+        self.assertFalse(outcome["session"]["canWrite"])
+        self.assertNotIn("memoryRequest", outcome["session"])
+        self.assertEqual([page["page"] for page in outcome["session"]["bookPages"]], [1, 2])
+
+    def test_scoped_export_preserves_only_the_separate_course_request(self):
+        from desktop.intent import Intent
+        for number, task in enumerate(("Create a Physics folder.", "Add a note called Workshop about circuits.")):
+            with self.subTest(task=task):
+                calls, activity, outcome, written = self._run_fileguard(
+                    "Create a PDF exam using pages 1 and 2. " + task, f"export-and-record-{number}.db",
+                    shelf=[dict(self.doc, id="fixture", kind="pdf")],
+                    intent=Intent(scopes=("all",), records="write", read=True, ranges=((1, 2),),
+                                  delivery="file" if number == 0 else "file_and_chat"))
+                self.assertEqual(len(calls), 1, activity)
+                session = outcome["session"]
+                self.assertTrue(session["canWrite"])
+                self.assertEqual(session["memoryRequest"], task)
+                self.assertEqual(session["intent"].scopes, ())
+                self.assertNotIn("directChange", session)
+                self.assertEqual(bool(session.get("fileOnly")), number == 0)
+                self.assertNotIn("canMemoryRequest", written[-1]["messages"][0]["content"])
 
     def test_native_exam_reads_one_skill_then_exports_with_pages_and_receipt(self):
         question = "Create a PDF exam based only on pages 1 and 2. Include two short questions and a separate answer key."
@@ -1806,6 +1877,8 @@ class PdfPipelineTest(unittest.TestCase):
         self.assertEqual({t["function"]["name"] for t in export["tools"]}, {"grove_ready", "latex_create_pdf"})
         self.assertIn("Map each question", str(export))
         self.assertNotIn("Match every requested topic", str(export))
+        self.assertIn("Example layout", export["messages"][0]["content"])
+        self.assertNotIn("Example layout", select["messages"][0]["content"])
         self.assertIn("fishing village", export["messages"][-1]["content"])
         self.assertIn("market expanded", export["messages"][-1]["content"])
         self._check_pdf_receipt(question, outcome["session"], "Created hello.pdf (1 page).")
@@ -1862,6 +1935,7 @@ class PdfPipelineTest(unittest.TestCase):
         self.assertEqual(len(calls), 1, activity)
         self.assertEqual(len([body for body in written if body.get("stream")]), 1, activity)
         self.assertEqual(outcome["session"]["files"][0]["name"], "hello.pdf")
+        self.assertNotIn("externalToolsAvailable", outcome["session"])
         self.assertEqual([page["page"] for page in outcome["session"]["bookPages"]], [1, 2])
         first = next(body for body in written if body.get("stream"))
         evidence = first["messages"][-1]["content"]
@@ -1895,6 +1969,48 @@ class PdfPipelineTest(unittest.TestCase):
         self.assertEqual(bridge.worker.state(), QProcess.NotRunning)
         self.assertEqual([r["id"] for r in bridge.turnRecords() if r["id"].startswith("bookpage:")],
                          ["bookpage:1", "bookpage:2"])
+
+    def test_pdf_plus_chat_uses_the_file_receipt_and_answers_the_separate_question(self):
+        from desktop.grove import ChatBridge
+        from desktop.intent import Intent
+        from desktop.memory import PinnedMemory
+        from evaluation.test_loop import make_loop_server
+
+        written = []
+        server = make_loop_server(written, answer="The market expanded [Page 2].")
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        question = "Create a PDF exam from pages 1-2 and explain in chat what changed."
+        for count, receipt in enumerate(("No PDF was created.", "Created quiz.pdf (1 page).")):
+            with self.subTest(files=count):
+                calls, activity, outcome, _ = self._run_fileguard(
+                    question, f"quiz-chat-{count}.db", shelf=[dict(self.doc, id="fixture", kind="pdf")],
+                    titles=("Quiz",) if count else (), intent=Intent(read=True, delivery="file_and_chat"))
+                self.assertEqual(len(calls), count, activity)
+                session = outcome["session"]
+                self.assertFalse(session.get("externalToolsAvailable"))
+                bridge = ChatBridge(memory=PinnedMemory(self.root / f"answer-{count}.db"))
+                self.addCleanup(bridge.close)
+                turn = {"provider": {"api": "openai", "port": server.server_port}, "model": "demo",
+                        "context": "{}", "messages": [{"role": "user", "content": question}]}
+                bridge._course_turn = turn
+                for info in session.get("files", []):
+                    bridge.noteFile(info)
+                completed = []
+                bridge.finished.connect(lambda usage, parts: completed.append(usage))
+                bridge._course_routed(turn, session, "")
+                deadline = time.monotonic() + 8
+                while not completed and time.monotonic() < deadline:
+                    QTest.qWait(30)
+                self.assertEqual(len(completed), 1)
+                self.assertEqual(bridge.answer, receipt + "\n\nThe market expanded [Page 2].")
+                prompt = written[-1]["messages"][0]["content"]
+                self.assertIn("already shown the learner the file result", prompt)
+                self.assertNotIn("PDF creator is available", prompt)
+                final = written[-1]["messages"][-1]["content"]
+                self.assertIn(f"{count} of 1 created", final)
+                self.assertIn("Answer only the remaining chat question", final)
+                self.assertEqual(turn["messages"][-1]["content"], question)
 
     def test_early_ready_twice_reports_that_no_file_was_created(self):
         question = "Create a PDF exam from pages 1-2."
@@ -2015,6 +2131,7 @@ class PdfPipelineTest(unittest.TestCase):
                     self.assertIn("market expanded", content)
                 self.assertIn("hello1", streamed[1])
                 self.assertIn("answer key only", streamed[1])
+                self.assertNotIn("Example layout", str(written))
                 self._check_pdf_receipt(question, outcome["session"],
                                         "Created exam.pdf (1 page) and answer key.pdf (1 page).")
 
@@ -2031,6 +2148,7 @@ class PdfPipelineTest(unittest.TestCase):
                 self.assertEqual([call["title"] for call in calls], list(titles), activity)
                 self.assertEqual(len(outcome["session"]["files"]), len(titles))
                 for body in written:
+                    self.assertNotIn("Example layout", body["messages"][0]["content"])
                     prompt = body["messages"][-1]["content"]
                     self.assertNotIn("without answers", prompt)
                     self.assertNotIn("answer key only", prompt)
@@ -2138,6 +2256,7 @@ class PdfPipelineTest(unittest.TestCase):
         self.assertGreaterEqual(excerpt_at, 0, content)
         self.assertGreater(note_at, excerpt_at, content)
         capped = streamed[4]["messages"][-1]["content"]
+        self.assertNotIn('"action":"page"', streamed[4]["messages"][0]["content"])
         self.assertIn("textbook page reading limit is reached", capped)
         self.assertIn("use the pages already read as evidence", capped)
         self.assertIn("choose ready when no other action is needed", capped)

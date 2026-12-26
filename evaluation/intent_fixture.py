@@ -1,0 +1,23 @@
+"""Script the classifier separately from the tool and answer streams."""
+import json
+
+
+def serve_intent(handler, body):
+    response_format = body.get("response_format", {}).get("json_schema", {})
+    if response_format.get("name") != "intent":
+        return False
+    server = handler.server
+    if not hasattr(server, "intent_posts"):
+        server.intent_posts = []
+    server.intent_posts.append(body)
+    if getattr(server, "intent_error", None):
+        handler.send_error(server.intent_error)
+        return True
+    reply = dict.fromkeys(response_format["schema"]["properties"], "none")
+    reply.update(getattr(server, "intent", {}))
+    handler.send_response(200)
+    handler.send_header("Content-Type", "text/event-stream")
+    handler.end_headers()
+    chunk = json.dumps({"choices": [{"delta": {"content": json.dumps(reply)}, "finish_reason": "stop"}]})
+    handler.wfile.write(("data: " + chunk + "\n\n").encode())
+    return True

@@ -1,0 +1,6 @@
+The PDF creator is enabled. Include an additional field, delivery. Choose "none" unless the learner wants a new downloadable file. Choose "file" if the PDF is the complete answer. Choose "file_and_chat" for a PDF plus any separately requested reply, explanation or advice. An answer key in the file is part of the file.
+The document field describes the source to read. File creation alone leaves records "none". Use records "write" only for a separate change to saved notes, folders or skills.
+"Turn the supplied reading into a printable worksheet" -> {"document":"read","delivery":"file","preference":"none","records":"none","web":"none"}
+"Make a PDF of our discussion and tell me how to improve" -> {"document":"none","delivery":"file_and_chat","preference":"none","records":"none","web":"none"}
+"Explain the PDF to me" -> {"document":"read","delivery":"none","preference":"none","records":"none","web":"none"}
+"Create a PDF and file my results in my notebook" -> {"document":"none","delivery":"file","preference":"none","records":"write","web":"none"}

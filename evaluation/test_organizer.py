@@ -347,6 +347,22 @@ class ThinkingStreamTest(unittest.TestCase):
         raise AssertionError("organizer never became idle")
 
 
+    def test_close_stops_pending_timeout_and_releases_worker(self):
+        with tempfile.TemporaryDirectory() as directory:
+            bridge, _ = self.make(directory)
+            organizer = bridge.organizer
+            server = make_streaming_server([[]], [], delay=1)
+            self.addCleanup(server.server_close)
+            self.addCleanup(server.shutdown)
+            organizer.send({"api": "openai", "port": server.server_port}, "demo", "slow request")
+            self.assertTrue(organizer._timer.isActive())
+            organizer.close()
+            self.pump()
+            self.assertFalse(organizer._timer.isActive())
+            self.assertIsNone(organizer._process)
+            self.assertFalse(organizer.state["busy"])
+            bridge.close()
+
     def test_timeout_late_reply_ignored_and_reset_clears(self):
         import desktop.organizer as org_module
         from PySide6.QtTest import QTest

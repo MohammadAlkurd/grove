@@ -255,10 +255,14 @@ class TutorImagesTest(EnvCase):
         self.assertEqual(bridge.turnImages(), [])
         steps = [b for b in written if "tutoring session before the tutor answers"
                  in json.dumps(b["messages"][0])]
-        notes = json.dumps(steps)
-        self.assertIn("Choose which images to show", notes)
-        # exactly one redispatch: the nudge appears once, second ready finishes
-        self.assertEqual(notes.count("Choose which images to show"), 1)
+        # The system prompt describes image selection on every step with
+        # pictures. The retry belongs only in the final step's history.
+        self.assertEqual(len(steps), 3)
+        contexts = [json.loads(b["messages"][0]["content"].partition("\nLocal context:\n")[2])
+                    for b in steps]
+        nudges = [sum("Choose which images to show" in note for note in ctx.get("steps", []))
+                  for ctx in contexts]
+        self.assertEqual(nudges, [0, 0, 1])
 
     def test_unknown_ids_dropped_first_three_kept(self):
         bridge, server, written, terminal = self.build(
