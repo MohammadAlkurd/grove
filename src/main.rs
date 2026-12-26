@@ -875,6 +875,39 @@ fn native_failure_reason(calls: &[NativeCallAccum], tools: &[NativeTool]) -> Opt
     None
 }
 
+/// Some native backends encode each parameter as a JSON string as well as
+/// encoding the enclosing arguments object. Decode at most one extra layer
+/// for explicitly typed non-string fields. Python still validates the full
+/// action (including ranges, IDs and permissions) before it can be used.
+fn decode_native_fields(arguments: &mut Value, schema: &Value) {
+    let Some(properties) = schema["properties"].as_object() else {
+        return;
+    };
+    for (name, field) in properties {
+        let Some(raw) = arguments[name].as_str() else {
+            continue;
+        };
+        let kind = field["type"].as_str().unwrap_or_default();
+        if !matches!(kind, "array" | "object" | "integer" | "number" | "boolean") {
+            continue;
+        }
+        let Ok(decoded) = serde_json::from_str::<Value>(raw) else {
+            continue;
+        };
+        let matches = match kind {
+            "array" => decoded.is_array(),
+            "object" => decoded.is_object(),
+            "integer" => decoded.is_i64() || decoded.is_u64(),
+            "number" => decoded.is_number(),
+            "boolean" => decoded.is_boolean(),
+            _ => false,
+        };
+        if matches {
+            arguments[name] = decoded;
+        }
+    }
+}
+
 fn native_action_json(
     calls: &[NativeCallAccum],
     tools: &[NativeTool],
@@ -890,10 +923,11 @@ fn native_action_json(
     } else {
         accum.arguments.trim()
     };
-    let arguments: Value = serde_json::from_str(raw).ok()?;
+    let mut arguments: Value = serde_json::from_str(raw).ok()?;
     if !arguments.is_object() {
         return None;
     }
+    decode_native_fields(&mut arguments, &tool.schema);
     if let Some(action) = &tool.internal_action {
         let mut object = arguments.as_object()?.clone();
         if action == "memory" || action == "propose" {
@@ -1763,6 +1797,38 @@ mod main_tests {
     }
 
     #[test]
+    fn stringified_native_fields_follow_the_selected_tool_schema() {
+        let ctx = json!({"externalTools":[{
+            "name":"catalog.lookup",
+            "input_schema":{"type":"object","properties":{
+                "phrase":{"type":"string"}, "limit":{"type":"integer"},
+                "filters":{"type":"array"}, "weight":{"type":"number"},
+                "exact":{"type":"boolean"}, "offset":{"type":"integer"}
+            }}
+        }]});
+        let mut turn = step_turn(&ctx.to_string(), false);
+        turn.native_tools = true;
+        let tools = native_tool_definitions(&turn);
+        let mut calls = vec![];
+        collect_native_call_chunks(
+            &json!({"tool_calls":[{"function":{"name":"catalog_lookup","arguments":{
+                "phrase":"123", "limit":"7", "filters":"[1,2]", "weight":"0.75",
+                "exact":"false", "offset":"1.5", "unknown":"true"
+            }}}]}),
+            &mut calls,
+        );
+        let action = native_action_json(&calls, &tools, "{}").unwrap();
+        let parsed: Value = serde_json::from_str(&action).unwrap();
+        assert_eq!(
+            parsed["arguments"],
+            json!({
+                "phrase":"123","limit":7,"filters":[1,2],"weight":0.75,
+                "exact":false,"offset":"1.5","unknown":"true"
+            })
+        );
+    }
+
+    #[test]
     fn native_failure_reason_distinguishes_bad_payloads() {
         let mut turn = step_turn(r#"{"course":true}"#, false);
         turn.native_tools = true;
@@ -1895,6 +1961,9 @@ mod main_tests {
         let parsed: Value = serde_json::from_str(&action).unwrap();
         assert_eq!(parsed["action"], "plan");
         assert_eq!(parsed["tasks"][0]["id"], "T1");
+        calls[0].arguments = json!({"tasks":parsed["tasks"].to_string()}).to_string();
+        let quoted = native_action_json(&calls, &tools, "{}").unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&quoted).unwrap(), parsed);
     }
 
     #[test]
