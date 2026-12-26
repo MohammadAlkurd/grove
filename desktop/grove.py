@@ -3050,7 +3050,8 @@ class ChatBridge(QObject):
         # copy of the final question. Neither belongs in history or MCP.
         book_images = turn.pop("bookImages", None) or []
         read_only = agent_available and consent.get("readOnly")
-        if (book_images or read_only) and turn.get("messages"):
+        preparing_change = agent_available and self._turn_route_mem_request
+        if (book_images or read_only or preparing_change) and turn.get("messages"):
             final = dict(turn["messages"][-1])
             if book_images:
                 final["images"] = list(final.get("images") or []) + list(book_images)
@@ -3058,6 +3059,10 @@ class ChatBridge(QObject):
                 final["content"] += ("\n\n[Grove: Memory is read-only this turn. No note was changed. "
                                      "Ignore withdrawn edits and omit memory requests or save confirmations. "
                                      "Answer every remaining part of the learner's request directly.]")
+            elif preparing_change:
+                final["content"] += ("\n\n[Grove: Nothing has been saved yet. Tell the learner the memory "
+                                     "change is being prepared for review and they must choose Apply to save it. "
+                                     "Answer any other questions directly.]")
             turn = dict(turn, messages=[*turn["messages"][:-1], final])
         self._turn_invocations.append({"label": "Answer", "running": True, "kind": "answer",
                                        "thinking": "", "summary": "Answering…", "error": ""})

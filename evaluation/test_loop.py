@@ -605,6 +605,24 @@ class LoopTest(unittest.TestCase):
             self.assertEqual(handoff.call_args.args[3], question)
         self.assertNotIn("memory_request", self.bridge.answer)
 
+    def test_pending_memory_request_tells_the_tutor_to_wait_for_apply(self):
+        from unittest.mock import patch
+        question = ("Reset my Guide preferences and remember that I prefer short answers in Guide mode. "
+                    "Create a folder called Physics.")
+        written = []
+        server = make_loop_server(written, steps=[READY], answer="Preparing that for review.")
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        with patch.object(self.bridge, "requestMemory") as handoff:
+            self.send(server, question=question, mcp=False, consent=True)
+            self.assertEqual(self.wait_terminal(), "finished")
+            handoff.assert_called_once()
+            self.assertEqual(handoff.call_args.args[3], question)
+        final = self.tutor_posts(written)[0]["messages"][-1]["content"]
+        self.assertTrue(final.startswith(question))
+        self.assertIn("choose Apply", final)
+        self.assertNotIn("choose Apply", self.step_posts(written)[0]["messages"][-1]["content"])
+
     def test_declined_live_search_cannot_invent_a_source_or_retry(self):
         written = []
         server = make_loop_server(written, steps=[call_step(), call_step(), call_step(), READY],
