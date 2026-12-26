@@ -892,6 +892,12 @@ class PdfPipelineTest(unittest.TestCase):
         self.assertEqual(status, "429")
         self.assertEqual(detail, "daily free allocation exhausted")
 
+        from desktop.provider_errors import native_failure_note, native_failure_summary
+        events = [{"done": True, "native_error": "malformed-tool-arguments"}]
+        self.assertIn("malformed tool-call arguments", native_failure_note(events))
+        self.assertEqual(native_failure_summary(events),
+                         "Provider sent malformed tool arguments; using JSON actions")
+
 
     def test_memory_batch_count_error_explains_task_split(self):
         from desktop.memory import PinnedMemory

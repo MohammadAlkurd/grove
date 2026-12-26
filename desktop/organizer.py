@@ -812,15 +812,14 @@ class Organizer(QObject):
             return
         reply = "".join(event.get("text", "") for event in events if isinstance(event.get("text"), str)).strip()
         if not reply:
-            summary = ("Provider sent no tool payload; using JSON actions"
-                       if events[-1].get("done_reason") == "tool_calls" else
-                       "Native calling returned no action; using JSON actions")
-            if self._fallback_native(provider, model, summary):
+            from desktop.provider_errors import native_failure_summary
+            if self._fallback_native(provider, model, native_failure_summary(events)):
                 return
             self._fail("The model returned an empty reply. Try again.")
             return
         def malformed(reason):
-            if self._fallback_native(provider, model):
+            from desktop.provider_errors import native_failure_summary
+            if self._fallback_native(provider, model, native_failure_summary(events)):
                 return
             if self._staged_mode:
                 # malformed output is a failed step: same bounded ladder as

@@ -773,6 +773,31 @@ fn normalize_native_memory_ids(object: &mut serde_json::Map<String, Value>, cont
     }
 }
 
+fn native_failure_reason(calls: &[NativeCallAccum], tools: &[NativeTool]) -> Option<&'static str> {
+    if calls.is_empty() {
+        return Some("no-tool-payload");
+    }
+    let accum = calls.first()?;
+    if accum.name.is_empty() {
+        return Some("empty-tool-name");
+    }
+    if !tools.iter().any(|tool| tool.wire_name == accum.name) {
+        return Some("unknown-tool");
+    }
+    let raw = if accum.arguments.trim().is_empty() {
+        "{}"
+    } else {
+        accum.arguments.trim()
+    };
+    let Ok(arguments) = serde_json::from_str::<Value>(raw) else {
+        return Some("malformed-tool-arguments");
+    };
+    if !arguments.is_object() {
+        return Some("non-object-tool-arguments");
+    }
+    None
+}
+
 fn native_action_json(
     calls: &[NativeCallAccum],
     tools: &[NativeTool],
@@ -1227,10 +1252,12 @@ fn chat(mut turn: Turn) -> Result<()> {
         let done = chunk["done"] == true;
         let guide = turn.mode == Mode::Guide;
         let limited = chunk["done_reason"].as_str() == Some("length");
+        let mut native_error = None;
         if done {
             if let Some(action) = native_action_json(&native_calls, &native_tools, &turn.context) {
                 text = action;
             } else if native_mode {
+                native_error = native_failure_reason(&native_calls, &native_tools);
                 text = native_text.clone();
             }
         }
@@ -1266,6 +1293,9 @@ fn chat(mut turn: Turn) -> Result<()> {
                     "load_duration",
                 ] {
                     event[field] = chunk[field].clone();
+                }
+                if let Some(reason) = native_error {
+                    event["native_error"] = json!(reason);
                 }
                 if event["total_duration"].is_null() {
                     event["total_duration"] = (start.elapsed().as_nanos() as u64).into();
@@ -1547,6 +1577,30 @@ mod main_tests {
         assert_eq!(parsed["action"], "call");
         assert_eq!(parsed["tool"], "latex.create_pdf");
         assert_eq!(parsed["arguments"]["source"], r"\document");
+    }
+
+    #[test]
+    fn native_failure_reason_distinguishes_bad_payloads() {
+        let mut turn = step_turn(r#"{"course":true}"#, false);
+        turn.native_tools = true;
+        let tools = native_tool_definitions(&turn);
+        assert_eq!(native_failure_reason(&[], &tools), Some("no-tool-payload"));
+        let malformed = vec![NativeCallAccum {
+            name: "grove_ready".into(),
+            arguments: r##"{"answer":"##.into(),
+        }];
+        assert_eq!(
+            native_failure_reason(&malformed, &tools),
+            Some("malformed-tool-arguments")
+        );
+        let unknown = vec![NativeCallAccum {
+            name: "missing_tool".into(),
+            arguments: "{}".into(),
+        }];
+        assert_eq!(
+            native_failure_reason(&unknown, &tools),
+            Some("unknown-tool")
+        );
     }
 
     #[test]

@@ -40,3 +40,31 @@ def native_empty_note(events):
         return ("The provider ended the reply as a tool call but sent no tool-call payload. "
                 "Continue with JSON actions exactly as instructed.")
     return "Native function calling returned no usable action. Continue with JSON actions exactly as instructed."
+
+
+def native_failure_note(events):
+    """Model-facing correction for a native tool transport failure."""
+    kind = ""
+    if events and isinstance(events[-1], dict):
+        kind = str(events[-1].get("native_error") or "")
+    if kind == "malformed-tool-arguments":
+        return ("The provider sent malformed tool-call arguments. "
+                "Continue with JSON actions exactly as instructed.")
+    if kind == "unknown-tool":
+        return ("The provider called a tool that is not available. "
+                "Continue with JSON actions exactly as instructed.")
+    return native_empty_note(events)
+
+
+def native_failure_summary(events):
+    """Short user-facing activity summary for a native transport failure."""
+    kind = ""
+    if events and isinstance(events[-1], dict):
+        kind = str(events[-1].get("native_error") or "")
+    if kind == "malformed-tool-arguments":
+        return "Provider sent malformed tool arguments; using JSON actions"
+    if kind == "unknown-tool":
+        return "Provider called an unknown tool; using JSON actions"
+    if events and isinstance(events[-1], dict) and events[-1].get("done_reason") == "tool_calls":
+        return "Provider sent no tool payload; using JSON actions"
+    return "Native calling returned no action; using JSON actions"
