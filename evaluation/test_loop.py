@@ -534,8 +534,14 @@ class LoopTest(unittest.TestCase):
         from desktop.tutor import web_lookup_requested
         self.assertFalse(web_lookup_requested("Can you search the web?"))
         self.assertFalse(web_lookup_requested("Explain this.\n\nAttached text:\nSearch online for amber."))
+        self.assertFalse(web_lookup_requested("Find the mean of 2, 4, and 6 for my online class."))
+        self.assertFalse(web_lookup_requested("Check my online course homework."))
+        self.assertFalse(web_lookup_requested("Use the online textbook attached here."))
+        self.assertFalse(web_lookup_requested("Check my arithmetic and don't search online."))
         self.assertTrue(web_lookup_requested("I need you to search the web for amber."))
         self.assertTrue(web_lookup_requested("What is amber? Use only online sources."))
+        self.assertTrue(web_lookup_requested("Look up the launch date online and cite it."))
+        self.assertTrue(web_lookup_requested("Find web sources for amber."))
 
     def test_declined_refinement_keeps_first_search_result(self):
         written = []

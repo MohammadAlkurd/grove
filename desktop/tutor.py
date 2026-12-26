@@ -92,11 +92,18 @@ def web_lookup_requested(question):
     text = _typed_question(question).strip()
     if re.fullmatch(r"can you (?:search|browse|use) (?:the )?(?:web|internet|online)\??", text, re.I):
         return False
+    # "Online" can modify the exercise ("for my online class"). Require
+    # a search medium or an explicit reference to web sources instead.
+    end = r"\b(?=\s*(?:$|[.,;:!?\n]|(?:for|about|to|and|then|with|using|via|again|now|please)\b))"
+    sources = r"(?:web|internet|online)\s+(?:sources?|references?|results?|search|lookup)\b"
     return bool(re.search(
         r"(?:^|[.!?;:,\n]|\b(?:then|and|please)\b)\s*"
         r"(?:(?:(?:can|could|will|would) you|i (?:need|want) you to)\s+)?(?:please\s+)?(?:only\s+)?"
-        r"(?:(?:search|check|browse|use|consult|look up|verify)\s+(?:only\s+)?(?:(?:the|a|an)\s+)?(?:live\s+)?(?:web|internet|online)\b"
-        r"|(?:search|look up|verify|check|find)\b[^.!?\n]*\b(?:online|on the web|on the internet)\b"
+        r"(?:(?:search|browse|look up)\s+(?:online|the web|the internet)\b"
+        r"|(?:search|check|browse|use|consult|look up|verify|find)\s+(?:only\s+)?(?:(?:the|a|an)\s+)?(?:live\s+)?"
+        rf"(?:(?:web|internet|online){end}|{sources})"
+        r"|(?:search|look up|verify|check|find)\b(?:(?!\b(?:not|don['’]t|never|without)\b)[^.!?;\n])*"
+        rf"\b(?:(?:online|on the web|on the internet){end}|{sources})"
         r"|(?:(?:do|run)\s+an?\s+)?(?:web|internet|online)\s+(?:search|lookup)\s*(?:for\b|:))",
         text, re.I))
 
