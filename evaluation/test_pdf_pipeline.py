@@ -1273,6 +1273,7 @@ class PdfPipelineTest(unittest.TestCase):
     def test_native_ready_memory_request_is_returned_for_handoff(self):
         import threading
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        from PySide6.QtCore import QEventLoop, QTimer
         written = []
 
         def native_chunks(name, arguments):
@@ -1300,22 +1301,38 @@ class PdfPipelineTest(unittest.TestCase):
                 self.wfile.flush()
         server = ThreadingHTTPServer(("127.0.0.1", 0), Mock)
         threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
 
         from desktop.grove import ChatBridge
         from desktop.memory import PinnedMemory
         bridge = ChatBridge(memory=PinnedMemory(self.root / "memory-handoff.db"))
         self.addCleanup(bridge.close)
-        outcome = {}
-        bridge._course.route(0, {"api": "openai", "port": server.server_port}, "demo",
-                             "remember that I prefer metric units",
-                             lambda session, error: outcome.update(session=session, error=error),
-                             course=True, mcp=False, native_tools=True)
-        deadline = time.time() + 8
-        while time.time() < deadline and "session" not in outcome and "error" not in outcome:
-            QTest.qWait(30)
-        self.assertIn("session", outcome, outcome)
-        self.assertEqual(outcome["session"].get("memoryRequest"),
+
+        def route(question):
+            # Let the mock HTTP threads run while Qt waits for the worker.
+            written.clear()
+            outcome = {}
+            loop = QEventLoop()
+            timeout = QTimer(loop, singleShot=True, interval=8000)
+            timeout.timeout.connect(loop.quit)
+
+            def done(session, error):
+                outcome.update(session=session, error=error)
+                loop.quit()
+
+            bridge._course.route(0, {"api": "openai", "port": server.server_port}, "demo",
+                                 question, done, course=True, mcp=False, native_tools=True)
+            if not outcome:
+                timeout.start()
+                loop.exec()
+                timeout.stop()
+            self.assertIn("session", outcome, question)
+            self.assertFalse(outcome["error"])
+            return outcome["session"]
+
+        session = route("remember that I prefer metric units")
+        self.assertEqual(session.get("memoryRequest"),
                          "Remember that the learner prefers metric units. (Response preferences)")
         request = next(body for body in written if body.get("stream"))
         ready = next(tool["function"] for tool in request["tools"]
@@ -1385,16 +1402,8 @@ class PdfPipelineTest(unittest.TestCase):
                 ("Remember that I prefer concise answers. Do not save that.", False),
                 ("Do you remember my units and save that I prefer metric units?", True)):
             with self.subTest(question=question):
-                written.clear()
-                outcome.clear()
-                bridge._course.route(0, {"api": "openai", "port": server.server_port}, "demo",
-                                     question, lambda session, error: outcome.update(session=session, error=error),
-                                     course=True, mcp=False, native_tools=True)
-                deadline = time.time() + 8
-                while time.time() < deadline and not outcome:
-                    QTest.qWait(30)
-                self.assertFalse(outcome["error"])
-                self.assertEqual("memoryRequest" in outcome["session"], allow_save)
+                session = route(question)
+                self.assertEqual("memoryRequest" in session, allow_save)
                 offered = {entry["function"]["name"]: entry["function"] for entry in written[0]["tools"]}
                 self.assertEqual("grove_memory" in offered, allow_save)
                 self.assertEqual("memoryRequest" in offered["grove_ready"]["parameters"]["properties"], allow_save)
