@@ -605,6 +605,23 @@ class LoopTest(unittest.TestCase):
             self.assertEqual(handoff.call_args.args[3], question)
         self.assertNotIn("memory_request", self.bridge.answer)
 
+    def test_early_lookup_exit_keeps_the_scoped_reset_and_independent_write(self):
+        from unittest.mock import patch
+        question = ("Reset my Guide preferences and remember that I prefer short answers. "
+                    "Create a folder for thermodynamics.")
+        written = []
+        invalid_open = json.dumps({"action": "open", "ids": ["missing"]})
+        answer = "Preparing that. <memory_request>Save a preference for concise answers.</memory_request>"
+        server = make_loop_server(written, steps=[invalid_open], answer=answer)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        with patch.object(self.bridge, "requestMemory") as handoff:
+            self.send(server, question=question, mcp=False, consent=True)
+            self.assertEqual(self.wait_terminal(), "finished")
+            handoff.assert_called_once()
+            self.assertEqual(handoff.call_args.args[3], question)
+        self.assertIn("choose Apply", self.tutor_posts(written)[0]["messages"][-1]["content"])
+
     def test_pending_memory_request_tells_the_tutor_to_wait_for_apply(self):
         from unittest.mock import patch
         question = ("Reset my Guide preferences and remember that I prefer short answers in Guide mode. "

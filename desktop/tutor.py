@@ -2226,6 +2226,21 @@ class CourseMemory(QObject):
             # where the bridge places it as a DirectChange for review
             if session and not error and state.get("stage"):
                 session["directChange"] = dict(state["stage"])
+            elif session and not error and can_handoff():
+                # Browsing can end on a repeated or invalid open, without a
+                # ready action. Protect the learner's requested writes on
+                # every successful route to the tutor.
+                typed = typed_preference()
+                if typed and (web_requested and not state["ext_records"]
+                              or typed != original
+                              or preference_reset_match(typed)
+                              or preference_edit_match(preference_directives(typed))
+                              or _PREFERENCE_DECLARATION.search(typed)
+                              or len(preference_scopes(typed)) > 1):
+                    session["memoryRequest"] = typed
+                    session["typedPreference"] = True
+                elif typed:
+                    session.setdefault("memoryRequest", typed)
             # created files travel with paths in session state only — the
             # final answer's context carries names/pages, never paths
             if state.get("files"):
@@ -2287,6 +2302,8 @@ class CourseMemory(QObject):
 
         read_only = memory_read_only(question)
         web_requested = web_lookup_requested(question)
+        original = _typed_question(question).strip()
+        preference_request = course and _response_preference_request(question)
         # An active image carried in history goes only to the final tutor.
         has_attachment = bool(has_page_image or images or question != _typed_question(question))
 
@@ -2302,6 +2319,17 @@ class CourseMemory(QObject):
             if not can_handoff():
                 return False
             return not state.get("stage") and state.get("stage_rejections", 0) < 2
+
+        def typed_preference():
+            if not preference_request:
+                return ""
+            request = _without_preference_help(original)
+            if web_requested and not state["ext_records"]:
+                # A model handoff can repeat an unanswered lookup.
+                request = _independent_preference(request)
+            if len(request) > MEMORY_REQUEST_LIMIT or _context_dependent_memory_request(request):
+                return ""
+            return request
 
         def external_tools():
             if not mcp or flow is None or not flow.discovered or state["calls_used"] >= 5:
@@ -3061,7 +3089,7 @@ class CourseMemory(QObject):
                             # still needs ready to hand it to the organizer.
                             if (web_requested and not has_attachment and not shelf_items and not lookup["matched"]
                                     and not state["ext_records"] and not notes_open() and not state["images"]):
-                                if not (can_handoff() and _response_preference_request(question)):
+                                if not (can_handoff() and preference_request):
                                     finish({"records": dict(state["opened"])})
                                     return
                                 # Keep the remaining step local. A web fetch
@@ -3138,7 +3166,6 @@ class CourseMemory(QObject):
                     changes = parsed.get("changes")
                     problem = ""
                     ops = []
-                    preference_request = _response_preference_request(question)
                     if preference_request:
                         problem = "response preferences belong in a memoryRequest"
                     elif not can_stage():
@@ -3215,21 +3242,9 @@ class CourseMemory(QObject):
                         return
                     memory_request = parsed.get("memoryRequest")
                     request_text = memory_request.strip() if isinstance(memory_request, str) else ""
-                    original = _typed_question(question).strip()
-                    preference_request = _response_preference_request(question)
-                    typed_request = _without_preference_help(original) if preference_request else original
-                    separate_preference = web_requested and preference_request and not state["ext_records"]
-                    if separate_preference:
-                        # Keep only the independent preference. Even a nonempty
-                        # model handoff can repeat the unanswered lookup.
-                        typed_request = _independent_preference(typed_request)
-                    typed_fallback = (course and can_handoff() and not state.get("stage")
-                                      and preference_request
-                                      and not _context_dependent_memory_request(typed_request)
-                                      and 0 < len(typed_request) <= MEMORY_REQUEST_LIMIT)
-                    oversized_request = (course and can_handoff() and not typed_fallback
-                                         and not state.get("stage")
-                                         and len(request_text) > MEMORY_REQUEST_LIMIT)
+                    oversized_request = (len(request_text) > MEMORY_REQUEST_LIMIT
+                                         and can_handoff() and not state.get("stage")
+                                         and not typed_preference())
                     if oversized_request and not state.get("memory_request_nudged"):
                         state["memory_request_nudged"] = True
                         invocation["running"] = False
@@ -3315,21 +3330,9 @@ class CourseMemory(QObject):
                             session["suggestion"] = candidate_text
                     if parsed.get("assume") is True:
                         session["assume"] = True
-                    if typed_fallback and (separate_preference or typed_request != original
-                                           or preference_reset_match(typed_request)
-                                           or preference_edit_match(preference_directives(typed_request))
-                                           or _PREFERENCE_DECLARATION.search(typed_request)
-                                           or len(preference_scopes(typed_request)) > 1):
-                        # Either model can drop steps or scopes, or recast a
-                        # declared response rule as an ordinary knowledge note.
-                        session["memoryRequest"] = typed_request
-                        session["typedPreference"] = True
-                    elif (course and can_handoff() and request_text
-                            and len(request_text) <= MEMORY_REQUEST_LIMIT
+                    if (can_handoff() and 0 < len(request_text) <= MEMORY_REQUEST_LIMIT
                             and not state.get("stage")):
                         session["memoryRequest"] = request_text
-                    elif typed_fallback:
-                        session["memoryRequest"] = typed_request
                     if unavailable and not state["ext_records"] and not state["files"] and not state["mcp_note"]:
                         session["unavailableRequest"] = unavailable
                     if state.get("chosen_images"):
