@@ -67,6 +67,7 @@ fn agent(seconds: u64) -> ureq::Agent {
 
 fn stream_agent() -> ureq::Agent {
     ureq::Agent::config_builder()
+        .http_status_as_error(false)
         .proxy(None)
         .max_redirects(0)
         .timeout_connect(Some(Duration::from_secs(10)))
@@ -242,6 +243,26 @@ fn cloud_efforts(cloud: Cloud, id: &str) -> Vec<Value> {
         _ => return vec![],
     };
     levels.iter().map(|level| json!(level)).collect()
+}
+
+
+fn provider_error_detail(body: &str) -> String {
+    let Ok(value) = serde_json::from_str::<Value>(body) else {
+        return String::new();
+    };
+    let message = value["errors"]
+        .as_array()
+        .and_then(|errors| errors.first())
+        .and_then(|error| error["message"].as_str())
+        .or_else(|| value["error"]["message"].as_str())
+        .or_else(|| value["message"].as_str())
+        .unwrap_or("");
+    let compact = message.split_whitespace().collect::<Vec<_>>().join(" ");
+    if compact.is_empty() {
+        return String::new();
+    }
+    let clipped: String = compact.chars().take(180).collect();
+    format!(": {clipped}")
 }
 
 fn cloud_result<T>(result: std::result::Result<T, ureq::Error>, cloud: bool) -> Result<T> {
@@ -531,7 +552,25 @@ impl Provider {
         if cloud {
             request = self.authenticate(request);
         }
-        cloud_result(request.send_json(body), cloud)
+        let mut response = match request.send_json(body) {
+            Ok(response) => response,
+            Err(error) => return cloud_result(Err(error), cloud),
+        };
+        let status = response.status();
+        if status.is_success() {
+            return Ok(response);
+        }
+        let detail = response
+            .body_mut()
+            .read_to_string()
+            .ok()
+            .map(|body| provider_error_detail(&body))
+            .unwrap_or_default();
+        if cloud {
+            Err(format!("Cloud provider returned HTTP {status}{detail}").into())
+        } else {
+            Err(format!("HTTP status: {status}{detail}").into())
+        }
     }
 }
 
@@ -740,6 +779,52 @@ pub(crate) mod tests {
     }
 
     pub(crate) static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn cloud_error_includes_provider_message() {
+        use std::io::{Read, Write};
+        let _guard = ENV_LOCK.lock().unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket
+                .set_read_timeout(Some(std::time::Duration::from_millis(300)))
+                .unwrap();
+            let mut buffer = [0u8; 8192];
+            let _ = socket.read(&mut buffer);
+            let body = r#"{"errors":[{"message":"you have used up your daily free allocation of 10,000 neurons"}]}"#;
+            let response = format!(
+                "HTTP/1.1 429 Too Many Requests\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            socket.write_all(response.as_bytes()).unwrap();
+            socket.flush().unwrap();
+        });
+        std::env::set_var("GROVE_TEST_OPENAI_BASE", format!("http://127.0.0.1:{port}/v1"));
+        let openai = provider(json!({"api":"openai","cloud":"openai","port":0,"token":"secret"}));
+        let error = match openai.send(&json!({"model":"gpt-4o","messages":[]})) {
+            Ok(_) => panic!("429 response must fail"),
+            Err(error) => error.to_string(),
+        };
+        std::env::remove_var("GROVE_TEST_OPENAI_BASE");
+        assert!(error.contains("HTTP 429"), "{error}");
+        assert!(error.contains("daily free allocation"), "{error}");
+        assert!(!error.contains("secret"), "{error}");
+    }
+
+    #[test]
+    fn provider_error_detail_prefers_structured_messages() {
+        let cloudflare = r#"{"errors":[{"message":"  first error\nnext line  "}]}"#;
+        assert_eq!(
+            provider_error_detail(cloudflare),
+            ": first error next line"
+        );
+        let openrouter = r#"{"error":{"message":"rate limited upstream"}}"#;
+        assert_eq!(provider_error_detail(openrouter), ": rate limited upstream");
+        assert_eq!(provider_error_detail("not json"), "");
+    }
 
     #[test]
     fn openai_and_anthropic_urls_and_api_shapes() {

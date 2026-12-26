@@ -1,0 +1,15 @@
+import re
+
+_STATUS = re.compile(
+    r"(?:cloud provider returned\s+)?http(?:\s+status)?:?\s*(\d{3})(?::\s*([^\n]+))?",
+    re.IGNORECASE,
+)
+
+
+def status_detail(error):
+    """Extract an HTTP status and the provider's own short structured detail."""
+    match = _STATUS.search(error or "")
+    if not match:
+        return "", ""
+    detail = (match.group(2) or "").strip()
+    return match.group(1), detail[:180]

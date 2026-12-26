@@ -55,6 +55,13 @@ class PdfPipelineTest(unittest.TestCase):
         ])
         self.doc = {"path": str(self.pdf), "count": 8, "title": "history", "outline": []}
 
+    def test_provider_error_detail_surfaces_quota_message(self):
+        from desktop.provider_errors import status_detail
+        from desktop.tutor import _sanitize
+        error = "Cloud provider returned HTTP 429: you have used up your daily free allocation of 10,000 neurons"
+        self.assertEqual(status_detail(error), ("429", "you have used up your daily free allocation of 10,000 neurons"))
+        self.assertIn("daily free allocation", _sanitize(error, True))
+
     def test_scope_detection_three_requested_cases(self):
         self.assertTrue(coverage_intent("summarise the pdf"))
         self.assertTrue(coverage_intent("summarise pages 5-7"))
