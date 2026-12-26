@@ -68,6 +68,9 @@ class PdfPipelineTest(unittest.TestCase):
         self.assertTrue(coverage_intent("summarise chapter 4"))
         self.assertEqual(scope_from_question("summarise pages 5-7"), (5, 7))
         self.assertEqual(scope_from_question("summarise from 5-7 pages"), (5, 7))
+        self.assertEqual(scope_from_question("Create an exam PDF from pages 2–4"), (2, 4))
+        self.assertIsNone(scope_from_question("Create a PDF from pages 2 and 7"))
+        self.assertFalse(coverage_intent("Create a PDF saying hello."))
         self.assertIsNone(scope_from_question("write a report from 5 to 7 pages long"))
         self.assertEqual(named_scope_from_question("summarise chapter 4"), ("chapter", "4"))
         self.assertEqual(resolve_document_scope(self.doc, "summarise the pdf")["end"], 8)
@@ -1552,7 +1555,7 @@ class PdfPipelineTest(unittest.TestCase):
         self.assertTrue(any("malformed tool arguments" in str(item.get("summary")) for item in activity), activity)
 
 
-    def _run_fileguard(self, question, database):
+    def _run_fileguard(self, question, database, shelf=None):
         import threading
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
         written = []
@@ -1610,12 +1613,73 @@ class PdfPipelineTest(unittest.TestCase):
         bridge._course.route(0, {"api": "openai", "port": server.server_port}, "demo", question,
                              lambda session, error: outcome.update(session=session, error=error),
                              course=False, mcp=True, flow=FakeFlow(), invocations=activity,
-                             native_tools=True)
+                             native_tools=True, shelf=shelf)
         deadline = time.time() + 8
         while time.time() < deadline and "session" not in outcome and "error" not in outcome:
             QTest.qWait(30)
         self.assertIn("session", outcome, (outcome, activity))
         return calls, activity, outcome, written
+
+    def test_native_exam_receives_the_requested_pages_before_creation(self):
+        calls, activity, outcome, written = self._run_fileguard(
+            "Create a PDF exam based only on pages 1 and 2.", "exam.db",
+            shelf=[dict(self.doc, id="fixture", kind="pdf")])
+        self.assertEqual(len(calls), 1, activity)
+        self.assertEqual(len([body for body in written if body.get("stream")]), 1, activity)
+        self.assertEqual(outcome["session"]["files"][0]["name"], "hello.pdf")
+        self.assertEqual([page["page"] for page in outcome["session"]["bookPages"]], [1, 2])
+        first = next(body for body in written if body.get("stream"))
+        evidence = first["messages"][-1]["content"]
+        self.assertIn("fishing village", evidence)
+        self.assertIn("market expanded", evidence)
+        self.assertNotIn("railway arrived", evidence)
+        self.assertNotIn("grove_page", [t["function"]["name"] for t in first["tools"]])
+
+    def test_unreadable_exam_source_requests_pages_before_creating_a_file(self):
+        scanned = self.root / "scanned.pdf"
+        write_pdf(scanned, ["", ""])
+        calls, activity, outcome, written = self._run_fileguard(
+            "Make an exam PDF from pages 1-2.", "exam-unreadable.db",
+            shelf=[dict(self.doc, path=str(scanned), count=2, id="scan", kind="pdf")])
+        self.assertEqual(calls, [], activity)
+        self.assertEqual(written, [])
+        self.assertIn("send the needed pages", outcome["session"]["stepNotes"][0])
+
+    def test_source_pdf_does_not_imply_a_pdf_output(self):
+        calls, activity, outcome, written = self._run_fileguard(
+            "Write a summary of pages 1 and 2 of the PDF.", "source-only.db",
+            shelf=[dict(self.doc, id="fixture", kind="pdf")])
+        self.assertEqual(calls, [], activity)
+        self.assertEqual(written, [])
+        self.assertEqual([page["page"] for page in outcome["session"]["bookPages"]], [1, 2])
+
+    def test_exam_with_one_missing_source_page_does_not_use_the_other_alone(self):
+        mixed = self.root / "mixed.pdf"
+        write_pdf(mixed, ["Harbor City began as a fishing village with boats and trade near the docks.", ""])
+        calls, activity, outcome, written = self._run_fileguard(
+            "Create a PDF exam based only on pages 1 and 2.", "exam-mixed.db",
+            shelf=[dict(self.doc, path=str(mixed), count=2, id="mixed", kind="pdf")])
+        self.assertEqual(calls, [], activity)
+        self.assertEqual(written, [])
+        self.assertIn("send the needed pages", outcome["session"]["stepNotes"][0])
+
+    def test_exam_range_beyond_the_last_page_does_not_create_from_a_truncated_range(self):
+        calls, activity, outcome, written = self._run_fileguard(
+            "Make an exam PDF from pages 8-10.", "exam-invalid.db",
+            shelf=[dict(self.doc, id="fixture", kind="pdf")])
+        self.assertEqual(calls, [], activity)
+        self.assertEqual(written, [])
+        self.assertIn("outside the document", outcome["session"]["stepNotes"][0])
+
+    def test_two_scoped_pdfs_can_use_the_same_evidence(self):
+        calls, activity, outcome, written = self._run_fileguard(
+            "Create two PDFs from pages 1-2, one for questions and one for answers.", "exam-pair.db",
+            shelf=[dict(self.doc, id="fixture", kind="pdf")])
+        self.assertEqual(len(calls), 2, activity)
+        self.assertEqual([page["page"] for page in outcome["session"]["bookPages"]], [1, 2])
+        for body in written:
+            if body.get("stream"):
+                self.assertIn("market expanded", body["messages"][-1]["content"])
 
     def test_file_creating_tool_is_not_reexecuted_in_same_turn(self):
         calls, activity, _, written = self._run_fileguard("Create a PDF", "memory-fileguard.db")

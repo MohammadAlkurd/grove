@@ -774,15 +774,35 @@ def scope_from_question(question):
     match = re.search(r"pages?\s+(\d+)\s*(?:-|–|to)\s*(\d+)", qlow)
     if match:
         return (int(match.group(1)), int(match.group(2)))
+    # Only adjacent pairs are a single range. Never expand "1 and 7" to 1–7.
+    match = re.search(r"\bpages?\s+(\d+)\s+and\s+(?:page\s+)?(\d+)\b", qlow)
+    if match and int(match.group(2)) == int(match.group(1)) + 1:
+        return (int(match.group(1)), int(match.group(2)))
     match = re.search(r"from\s+(\d+)\s*(?:-|–|to)\s*(\d+)\s+pages?\b(?!\s+(?:long|length)\b)", qlow)
     if match:
         return (int(match.group(1)), int(match.group(2)))
     return None
 
 
+def _document_creation_request(question):
+    return bool(re.search(r"\b(?:create|make|generate|write|prepare|produce)\b", question, re.I)
+                and re.search(r"\b(?:pdfs?|exam|quiz|worksheet)\b", question, re.I))
+
+
+def _pdf_output_requested(question):
+    # "Write a summary of pages 1-2 of the PDF" names a source, not an output.
+    return bool(re.search(
+        r"\b(?:create|make|generate|write|prepare|produce|as|into)\s+"
+        r"(?:(?!(?:from|of|on|about|using|based|pages?|chapter)\b)[\w-]+\s+){0,6}pdfs?\b",
+        question, re.I))
+
+
 def coverage_intent(question):
-    """True for whole-document/page-range/chapter summarisation requests."""
+    """Recognize document summaries and creation from a specific source scope."""
     qlow = question.lower()
+    if _document_creation_request(question) and (scope_from_question(question)
+                                                 or named_scope_from_question(question)):
+        return True
     verb = re.search(r"(summar|review|overview|walk.?through|cover\b|explain|teach|key (ideas|points|concepts)|main (ideas|points|concepts))", qlow)
     if not verb:
         return False
@@ -1891,14 +1911,16 @@ class CourseMemory(QObject):
                     context["topicMatches"] = candidates
                 # linked textbooks are reference material local to this machine:
                 # only ids/titles/start pages — never file paths — reach the model
-                if self._memory:
+                if self._memory and not state.get("pipe"):
                     for node_id, node in opened_now.items():
                         if node_id == "root":
                             continue
                         ref = self._memory.book_ref(node_id)
                         if ref:
                             books.append({"id": node_id, "title": node["title"], "start": ref["start"]})
-            shelf_now = [item for item in state.get("shelf") or []]
+            # A completed pipeline already supplied the requested evidence.
+            # Offering page navigation again can divert a pending tool call.
+            shelf_now = [] if state.get("pipe") else list(state.get("shelf") or [])
             if shelf_now:
                 # the catalog lists EVERY item on every dispatch of the turn —
                 # viewing marks the page the learner is looking at right now
@@ -2030,7 +2052,11 @@ class CourseMemory(QObject):
                     for read in reads[:6]
                 )
                 page_cap = _page_read_cap(state)
-                if len(reads) >= page_cap:
+                if state.get("files"):
+                    page_instruction = "The files listed above are already created. Choose ready unless another output is needed."
+                elif state.get("pipeline_book_pages"):
+                    page_instruction = "Use the supplied evidence for the requested output. Respect any extraction warnings."
+                elif len(reads) >= page_cap:
                     page_instruction = "The textbook page reading limit is reached. Do not request more pages; use the pages already read as evidence, and choose ready when no other action is needed."
                 else:
                     page_instruction = ("If coverage is sufficient choose ready; otherwise choose an unread page. "
@@ -2274,7 +2300,7 @@ class CourseMemory(QObject):
                                 mapped[node_id] = (node, ref)
                     reads = state.setdefault("book_pages", [])
                     seen = state.setdefault("pages_seen", set())
-                    shelf_hit = next((item for item in state.get("shelf") or []
+                    shelf_hit = next((item for item in shelf_now
                                       if isinstance(book_id, str) and item["id"] == book_id), None)
                     # shelf items may switch freely within a turn (questions often
                     # compare or combine them); memory-linked books keep the
@@ -2521,6 +2547,12 @@ class CourseMemory(QObject):
                             names = ", ".join(str(f.get("name", ""))[:40] for f in outcome.get("files") or [])
                             step_note((outcome.get("tool") or "tool") + ": created " + names + ".")
                             state["last_tool_error"] = None
+                            # A successful local export completes a single-document
+                            # pipeline. An extra model step can time out and lose
+                            # the pages before the tutor acknowledges the file.
+                            if outcome.get("files") and local_tool and tool == state.get("single_pdf_tool"):
+                                finish({"records": dict(state["opened"]), "lookupExhausted": True})
+                                return
                         elif record is not None:
                             state["ext_counter"] += 1
                             record = dict(record)
@@ -2853,7 +2885,7 @@ class CourseMemory(QObject):
             finish(session, error)
 
         def pipe_continue_or_finish(session):
-            """Finish normally, or hand extracted evidence to a re-entered tool call.
+            """Finish normally, or hand extracted evidence to the tool loop.
 
             A native tool call recovered from the final answer starts a second
             route pass. The document still has to be read on that pass, but the
@@ -2861,8 +2893,18 @@ class CourseMemory(QObject):
             state prevents the tool correction/finish steps from losing it.
             """
             if state.get("injected_call") is None:
-                pipe_finish(session)
-                return
+                tools = external_tools()
+                pdf_tool = next((t["name"] for t in tools
+                                 if t.get("name", "").rpartition(".")[-1] == "create_pdf"), None)
+                if not pdf_tool or not state["pipe"]["creating"] or not _pdf_output_requested(question):
+                    pipe_finish(session)
+                    return
+                # Preserve the ordinary loop for multiple outputs or additional tools.
+                if (not course and len(tools) == 1
+                        and len(re.findall(r"\b(?:an?|one|single)\s+(?:(?:exam|quiz|worksheet)\s+)?pdf\b",
+                                           question, re.I)) == 1
+                        and not re.search(r"\b(?:another|second|each|pdfs)\b", question, re.I)):
+                    state["single_pdf_tool"] = pdf_tool
             pages = [dict(page) for page in session.get("bookPages") or [] if isinstance(page, dict)]
             notes = [str(note) for note in session.get("stepNotes") or [] if str(note).strip()]
             if pages:
@@ -2877,8 +2919,8 @@ class CourseMemory(QObject):
             note = ("[Harness fallback] Grove could not reliably read the requested PDF pages: " + detail +
                     " Ask the learner to send the needed pages as text, or as a small number of page images. "
                     "Do not claim the PDF was read or summarize unseen pages.")
-            pipe_continue_or_finish({"records": dict(state["opened"]), "lookupExhausted": True,
-                                     "stepNotes": [note]})
+            pipe_finish({"records": dict(state["opened"]), "lookupExhausted": True,
+                         "stepNotes": [note]})
 
         def pipe_store_batch(key, transcript, cache=True):
             pipe = state["pipe"]
@@ -2935,6 +2977,12 @@ class CourseMemory(QObject):
             pages, read_errors = pipe_read_pages(start, stop)
             if read_errors:
                 pipe.setdefault("errors", []).extend(read_errors)
+            if pipe["creating"] and (len(pages) != stop - start + 1 or any(
+                    not p.get("png") and not (p.get("text") or "").strip() for p in pages)):
+                invocation["summary"] = "Missing source pages for document creation"
+                activity.append(invocation)
+                pipe_manual_fallback("one or more requested pages have no readable text or image")
+                return
             sparse_text_pages = [p for p in pages if len((p.get("text") or "").strip()) < 150]
             if sparse_text_pages and state.get("vision") != "yes":
                 pipe.setdefault("errors", []).append(
@@ -3002,6 +3050,9 @@ class CourseMemory(QObject):
             transcript = text.strip()
             if transcript:
                 pipe_store_batch(key, transcript)
+            elif pipe["creating"]:
+                pipe_manual_fallback(error or "a requested batch could not be transcribed")
+                return
             elif error:
                 pipe.setdefault("errors", []).append(error[:160])
             pipe["idx"] += 1
@@ -3083,6 +3134,9 @@ class CourseMemory(QObject):
                 return
             if text.strip():
                 pipe["digest"] = text.strip()
+            elif pipe["creating"]:
+                pipe_manual_fallback(error or "a requested batch could not be compressed")
+                return
             elif error:
                 pipe.setdefault("errors", []).append("compression section {}: {}".format(part_idx + 1, error[:120]))
             pipe_compress_roll(part_idx + 1)
@@ -3166,6 +3220,11 @@ class CourseMemory(QObject):
 
         def start_document_pipeline(doc):
             scope = resolve_document_scope(doc, question)
+            creating = _document_creation_request(question)
+            requested = scope_from_question(question)
+            if creating and requested and not 1 <= requested[0] <= requested[1] <= int(doc["count"]):
+                pipe_manual_fallback("the requested range is outside the document")
+                return True
             if not scope or scope["end"] < scope["start"]:
                 return False
             if not scope.get("resolved") and scope["end"] - scope["start"] + 1 > 24:
@@ -3187,7 +3246,7 @@ class CourseMemory(QObject):
                 batches.append((start, stop))
                 start = stop + 1
             cached, cache_key = load_transcriptions(doc["path"])
-            state["pipe"] = {"doc": doc, "scope": scope, "batches": batches, "idx": 0,
+            state["pipe"] = {"doc": doc, "scope": scope, "creating": creating, "batches": batches, "idx": 0,
                              "cache": cached, "cache_key": cache_key, "errors": [],
                              "transcriptions": {}, "exact_pages": [], "used_vision": False}
             activity.append({"label": "Reading pipeline", "running": False, "thinking": "", "kind": "harness", "ms": 0,
