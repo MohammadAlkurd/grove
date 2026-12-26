@@ -39,6 +39,23 @@ def _canonical_change(change):
     return change
 
 
+def _preserve_pin(change, opened):
+    """Small models may supply just the addition even when asked for a full pin."""
+    if not isinstance(change, dict) or change.get("op") != "pin":
+        return change
+    scope, text = change.get("scope"), change.get("text")
+    if not isinstance(scope, str) or not isinstance(text, str):
+        return change  # prepare reports malformed operations
+    before = opened.get(SCOPE_NODES.get(scope), {}).get("text", "")
+    text = text.strip()
+    if not before or before in text:
+        return change
+    # A full replacement may continue the last sentence with "and ...".
+    if text.startswith(before.removesuffix(".") + " and "):
+        return change
+    return {**change, "text": before + "\n" + text}
+
+
 class Organizer(QObject):
     """Conversational memory editor session. Python-owned, in-process only, never auto-applies."""
 
@@ -276,6 +293,13 @@ class Organizer(QObject):
         self._send_head = self._memory.head() if self._memory else ""
         self._progress()
         self._dispatch(provider, model)
+
+    def _adding_preference(self):
+        request = "\n".join([self._original, *self._corrections])
+        if re.search(r"\b(?:change|update|correct|replace|edit|remove|delete|forget|instead|no longer)\b"
+                     r"|\bclear\s+(?:my|the|all|preferences?|pins?)\b", request, re.I):
+            return False
+        return bool(re.search(r"\b(?:remember|add|save|store|record|prefers?)\b", request, re.I))
 
     def _open_preference_target(self):
         """Resolve an explicitly scoped response preference through the usual read checks."""
@@ -675,10 +699,16 @@ class Organizer(QObject):
         propose_description = (f"Stage one change each for {', '.join(self._current)} only. "
                                "Leave later tasks for the next call. For preferences use op pin "
                                "with scope all, normal, teach or guide and full replacement text.")
+        plan_description = ("Plan one task per write. Combine all preferences for a pin scope "
+                            "into one task. Only the learner can save by choosing Apply.")
         scopes = ", ".join(_PIN_SCOPES[node] for node in self._opened if node in _PIN_SCOPES)
         if scopes:
             open_description = f"Read missing records only from availableToOpen. These pin scopes are already open: {scopes}."
             propose_description += f" Already open for op pin: {scopes}."
+            if scopes == "all":
+                plan_description += " The single opened pin:all already covers every mode. Plan one task for all chats."
+            if self._adding_preference():
+                propose_description += " Keep the opened text first. Add a short instruction in the tutor's voice."
         always = lambda context=None: True
         current_ready = lambda context=None: bool(self._current)
         return ToolRegistry([
@@ -686,8 +716,7 @@ class Organizer(QObject):
                  input_schema=schema_open, roles=frozenset({"organizer.plan", "organizer.execute"}),
                  effect="read", approval=False, retryable=False, result_type="json",
                  available=open_available, execute=do_open),
-            Tool(name="plan", description=("Plan one task per write. Combine all preferences for a pin scope "
-                                           "into one task. Only the learner can save by choosing Apply."),
+            Tool(name="plan", description=plan_description,
                  input_schema=schema_plan, roles=frozenset({"organizer.plan"}),
                  effect="read", approval=False, retryable=False, result_type="json",
                  available=always, execute=do_plan),
@@ -756,6 +785,10 @@ class Organizer(QObject):
         if not self._memory:
             return {"error": "Pinned memory is not available."}
         changes = [_canonical_change(change) for change in changes]
+        if self._adding_preference():
+            # Normalize before duplicate detection and validation so the size
+            # limit, review, and Apply all see exactly the same text.
+            changes = [_preserve_pin(change, self._opened) for change in changes]
         if self._ops_filter is not None:
             rejection = self._ops_filter(changes)
             if rejection:

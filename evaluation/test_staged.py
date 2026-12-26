@@ -175,6 +175,41 @@ class StagedTest(unittest.TestCase):
         assistant_text = "\n".join(m["text"] for m in organizer.state["messages"] if m["role"] == "assistant")
         self.assertNotIn("Note added to memory.", assistant_text)
 
+    def test_preference_addition_preserves_existing_pin_through_review(self):
+        plan = json.dumps({"action": "plan", "tasks": [{"id": "T1", "title": "Preference", "depends": []}]})
+
+        def propose(text):
+            return json.dumps({"action": "propose", "message": "Update style", "changes": [
+                {"op": "pin", "scope": "all", "text": text}]})
+
+        def seed(memory):
+            self.assertEqual(memory.save("all", "", "Use metric units."), "")
+
+        combined = "Use metric units.\nUse concise answers."
+        for answer, apply in [("Use concise answers.", True), (combined, False)]:
+            with self.subTest(answer=answer):
+                organizer, memory, written = self.drive(
+                    [plan, propose(answer)], ["Remember that I prefer concise answers in all chats."],
+                    memory_setup=seed)
+                self.assertEqual(len(written), 2)
+                self.assertEqual(memory.note("all"), "Use metric units.")
+                self.assertEqual(organizer.state["proposal"][0]["after"], combined)
+                if apply:
+                    organizer.approve()
+                    self.assertEqual(memory.note("all"), combined)
+                else:
+                    organizer.discard()
+                    self.assertEqual(memory.note("all"), "Use metric units.")
+
+        organizer, memory, written = self.drive(
+            [plan, propose("Use imperial units.")],
+            ["Change my saved preference for metric units to imperial units in all chats."],
+            memory_setup=seed)
+        self.assertEqual(len(written), 2)
+        self.assertEqual(organizer.state["proposal"][0]["after"], "Use imperial units.")
+        organizer.discard()
+        self.assertEqual(memory.note("all"), "Use metric units.")
+
     def test_repeated_pin_proposal_replans_without_losing_the_staged_preference(self):
         first = {"id": "T1", "title": "Set response preference", "depends": []}
         duplicate = {"id": "T2", "title": "Update all-mode pin", "depends": ["T1"]}
