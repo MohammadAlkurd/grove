@@ -2225,6 +2225,7 @@ class ChatBridge(QObject):
         self._turn_model = str(turn.get("model", ""))
         turn["mcp"] = bool(turn.get("mcp"))  # popped below before any worker wire
         self._turn_invocations = []  # chat switches never leak another turn's activity
+        self._turn_records = []  # a failed export can complete before _start_turn
         self._turn_files = []
         try:
             snapshot_files = turn.pop("files")

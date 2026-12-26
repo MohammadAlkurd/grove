@@ -1753,6 +1753,7 @@ class PdfPipelineTest(unittest.TestCase):
         self._check_pdf_receipt(question, outcome["session"], "Created hello.pdf (1 page).")
 
     def test_failed_export_does_not_start_an_ungrounded_answer(self):
+        from unittest.mock import patch
         from PySide6.QtCore import QProcess
         from desktop.grove import ChatBridge
         from desktop.memory import PinnedMemory
@@ -1765,13 +1766,18 @@ class PdfPipelineTest(unittest.TestCase):
         self.assertIn("HTTP 503", outcome["error"])
         bridge = ChatBridge(memory=PinnedMemory(self.root / "failed-export.db"))
         self.addCleanup(bridge.close)
-        turn = {"provider": {"api": "ollama", "port": 1}, "model": "demo",
-                "context": "{}", "messages": [{"role": "user", "content": question}]}
-        bridge._course_turn = turn
+        provider = {"api": "ollama", "port": 1}
+        bridge.setCourseEnabled(1, True, provider, "demo")
+        bridge._turn_records = [{"id": "previous", "title": "Other chat", "text": "Unrelated source"}]
         failures = []
         bridge.failed.connect(failures.append)
-        bridge._course_routed(turn, outcome["session"], outcome["error"])
+        with patch.object(bridge._course, "route") as route:
+            bridge.send({"provider": provider, "model": "demo", "mode": "normal", "chatIndex": 1,
+                         "context": "{}", "files": [], "messages": [{"role": "user", "content": question}]})
+            done = route.call_args.args[4]
+            done(outcome["session"], outcome["error"])
         self.assertEqual(failures, ["No PDF was created. " + outcome["error"]])
+        self.assertEqual(bridge.turnRecords(), [])
         self.assertEqual(bridge.worker.state(), QProcess.NotRunning)
 
     def test_native_exam_receives_the_requested_pages_before_creation(self):
