@@ -158,7 +158,7 @@ class StagedTest(unittest.TestCase):
             self.assertEqual(memory.save("teach", "", "Private teaching preference."), "")
 
         organizer, memory, written = self.drive([plan, proposal],
-            ["Remember that I prefer metric units in all chats."], memory_setup=seed)
+            ["Remember that I prefer metric units in all chats. How do I turn on Teach mode?"], memory_setup=seed)
         self.assertEqual(len(written), 2)
         self.assertEqual([n["id"] for n in self.context_of(written[0])["opened"]], ["root", "pinned", "pin:all"])
         self.assertNotIn("Private teaching preference.", str(written))
@@ -295,23 +295,26 @@ class StagedTest(unittest.TestCase):
         self.assertEqual(memory.note("all"), "Use concise answers.")
         self.assertEqual(memory.note("teach"), "")
 
-        root = json.dumps({"action": "open", "ids": ["pinned"]})
-        pins = json.dumps({"action": "open", "ids": ["pin:all", "pin:teach"]})
-        organizer, memory, _ = self.drive([root, pins, plan, shared, teach],
+        organizer, memory, _ = self.drive([plan, shared, teach],
             [question + " Also save this in Teach mode."])
         self.assertEqual(len(organizer.state["proposal"]), 2)
         organizer.approve()
         self.assertEqual(memory.note("teach"), "Use concise answers.")
 
-        pins = json.dumps({"action": "open", "ids": ["pin:all", "pin:guide"]})
+        third = {"id": "T3", "title": "Apply to other modes", "depends": ["T2"]}
+        overplanned = json.dumps({"action": "plan", "tasks": [first, extra, third]})
         guide = json.dumps({"action": "propose", "message": "Guide", "changes": [
             {"op": "pin", "scope": "guide", "text": "Give only hints."}]})
-        organizer, memory, _ = self.drive([root, pins, plan, shared, guide],
+        organizer, memory, written = self.drive([overplanned, shared, guide, opened, teach, plan],
             [question + " In guided mode, remember that I prefer only hints."])
+        self.assertEqual([n["id"] for n in self.context_of(written[0])["opened"]],
+                         ["root", "pinned", "pin:all", "pin:guide"])
+        self.assertTrue(self.context_of(written[-1])["lastResult"]["replanRequired"])
         self.assertEqual(len(organizer.state["proposal"]), 2)
         organizer.approve()
         self.assertEqual(memory.note("all"), "Use concise answers.")
         self.assertEqual(memory.note("guide"), "Give only hints.")
+        self.assertEqual(memory.note("teach"), "")
 
     def test_future_task_feedback_reaches_the_next_proposal(self):
         combined = json.loads(PROP1)

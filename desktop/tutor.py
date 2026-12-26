@@ -206,6 +206,7 @@ def memory_read_only(question):
 _PREFERENCE_RESET = (r"reset\s+(?:(?:my|the|all|saved|existing|user|response|normal|teach|guide)\s+)*"
                      r"(preferences?|pins?)\b")
 _PREFERENCE_LEAD = r"(?:(?:can|could|will|would) you\s+)?(?:please\s+)?"
+_PREFERENCE_SCOPE = r"\b(all|normal|teach(?:ing)?|guided?)[ -](?:chats?|modes?)\b"
 
 
 def _without_preference_help(text):
@@ -217,7 +218,7 @@ def _without_preference_help(text):
         r"(?:^|(?<=[.!?;\n]))\s*(?:(?:can|could|would) you (?:show|tell) me\s+)?"
         r"(?:(?:how|what|where|when|why)(?:['’]s|\s+(?:can|could|would|should|will|do|does|did|is|are))"
         r"|how to|(?:can|could|should|do) I)\b"
-        r"(?=[^.!?;\n]*\b(?:preferences?|pins?)\b)"
+        rf"(?=[^.!?;\n]*(?:\b(?:preferences?|pins?)\b|{_PREFERENCE_SCOPE}))"
         r"(?:(?!\b(?:remember|store|save|record|please|but)\b)[^.!?;\n])*(?:[.!?;]|$)",
         "", text, flags=re.I).strip()
 
@@ -233,6 +234,13 @@ def _separate_preference_directives(text):
 def preference_directives(text):
     text = _separate_preference_directives(_without_preference_help(text))
     return re.sub(r"\b(?:do not|don['’]?t|never)\b[^.!?;,\n]*", "", text, flags=re.I)
+
+
+def preference_scopes(text):
+    """Return distinct pin scopes in request order, excluding help and refusals."""
+    names = re.findall(_PREFERENCE_SCOPE, preference_directives(text).casefold())
+    aliases = {"teaching": "teach", "guided": "guide"}
+    return tuple(dict.fromkeys(aliases.get(name, name) for name in names))
 
 
 def preference_reset_requested(text, *, full=False):
@@ -3231,9 +3239,10 @@ class CourseMemory(QObject):
                     if parsed.get("assume") is True:
                         session["assume"] = True
                     if typed_fallback and (separate_preference or typed_request != original
-                                           or preference_reset_requested(typed_request)):
-                        # A paraphrase by either model call can drop a reset
-                        # or turn an unrelated question into an edit.
+                                           or preference_reset_requested(typed_request)
+                                           or len(preference_scopes(typed_request)) > 1):
+                        # A paraphrase by either model can drop a reset or a
+                        # separate mode preference, or turn a question into an edit.
                         session["memoryRequest"] = typed_request
                         session["typedPreference"] = True
                     elif (course and can_handoff() and request_text

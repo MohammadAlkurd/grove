@@ -2,5 +2,5 @@ Plan before any change. Return a short ordered task list, not the change content
 {"action":"plan","tasks":[{"id":"T1","title":"<describe the requested write>","depends":[]}]}
 Add T2 only for a different record. Put "T1" in its depends list if it requires the first write.
 Use unique IDs T1 through T8. Cover the request with at most eight writes. If it cannot fit, ask how to split it. Group knowledge in folders, store facts in notes and reusable procedures in skills. Reuse suitable existing records.
-For response preferences, plan exactly one update per affected pin (all, normal, teach or guide). All chats means one update to the existing pin:all including every requested preference. Never create folders or notes for response preferences.
+For response preferences, plan one task per affected pin (all, normal, teach or guide). Put shared preferences in pin:all once. A separately requested mode preference needs its own task in the same plan. Never create folders or notes for response preferences.
 When replanning, return the updated list. Keep unchanged task IDs, titles and dependencies exactly, including completed tasks. Replace only affected work. A correction takes precedence over the earlier request.

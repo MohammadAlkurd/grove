@@ -540,6 +540,22 @@ class LoopTest(unittest.TestCase):
             self.assertEqual(handoff.call_args.args[3], addition)
         self.assertIn(help_request, self.tutor_posts(written)[0]["messages"][-1]["content"])
 
+    def test_multiple_preference_scopes_survive_both_model_handoffs(self):
+        from unittest.mock import patch
+        written = []
+        question = ("Remember that I prefer concise answers in all chats. "
+                    "In guided mode, remember that I prefer only hints.")
+        ready = json.dumps({"action": "ready", "memoryRequest": "Save the all-chats preference."})
+        answer = "Preparing that for review. <memory_request>User prefers concise answers.</memory_request>"
+        server = make_loop_server(written, steps=[ready], answer=answer)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        with patch.object(self.bridge, "requestMemory") as handoff:
+            self.send(server, question=question, mcp=False, consent=True)
+            self.assertEqual(self.wait_terminal(), "finished")
+            handoff.assert_called_once()
+            self.assertEqual(handoff.call_args.args[3], question)
+
     def test_reset_survives_both_model_handoffs(self):
         from unittest.mock import patch
         written = []

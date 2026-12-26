@@ -6,7 +6,7 @@ from PySide6.QtCore import QObject, QProcess, QTimer, Signal, Slot, Property
 from desktop.memory import SCOPE_NODES
 from desktop.staged import validate_plan, ready_batch, plan_finished, apply_replan, batch_size
 from desktop.tools import Tool, ToolRegistry
-from desktop.tutor import preference_directives, preference_reset_requested
+from desktop.tutor import preference_directives, preference_reset_requested, preference_scopes
 
 OPEN_PER_ROUND = 4
 OPEN_PER_MESSAGE = 7
@@ -304,28 +304,22 @@ class Organizer(QObject):
             return False
         return bool(re.search(r"\b(?:remember|add|save|store|record|prefers?)\b", request, re.I))
 
-    def _preference_scope(self):
+    def _preference_scopes(self):
         from desktop.tutor import _response_preference_request
         if self._corrections or not _response_preference_request(self._original):
-            return None
-        # Match the same scope whether the learner says Guide or guided mode.
-        # A second explicitly named mode makes an all-chats request multi-scope.
-        names = re.findall(r"\b(all|normal|teach(?:ing)?|guided?)[ -](?:chats?|modes?)\b",
-                           self._original.casefold())
-        aliases = {"teaching": "teach", "guided": "guide"}
-        scopes = {aliases.get(name, name) for name in names}
-        return scopes.pop() if len(scopes) == 1 else None
+            return ()
+        return preference_scopes(self._original)
 
-    def _open_preference_target(self):
-        """Resolve an explicitly scoped response preference through the usual read checks."""
+    def _open_preference_targets(self):
+        """Resolve explicitly scoped response preferences through the usual read checks."""
         if not self._staged_mode or self._exclude_pins or self._ops_filter:
             return
-        scope = self._preference_scope()
-        if not scope:
+        targets = [SCOPE_NODES[scope] for scope in self._preference_scopes()]
+        if not targets:
             return
         registry = self._registry()
-        for target in ("pinned", SCOPE_NODES[scope]):
-            ok, result = registry.call("open", {"ids": [target]}, "organizer.plan")
+        for ids in (["pinned"], targets):
+            ok, result = registry.call("open", {"ids": ids}, "organizer.plan")
             if not ok or "error" in result:
                 break
 
@@ -352,7 +346,7 @@ class Organizer(QObject):
             root = self._memory.inspect_node("root")
             if root:
                 self._opened["root"] = _without_pins(root) if self._exclude_pins else root
-                self._open_preference_target()
+                self._open_preference_targets()
         available = sorted({child["id"]
                             for node in self._opened.values()
                             for child in node["children"]
@@ -716,7 +710,12 @@ class Organizer(QObject):
         if scopes:
             open_description = f"Read missing records only from availableToOpen. These pin scopes are already open: {scopes}."
             propose_description += f" Already open for op pin: {scopes}."
-            if scopes == "all":
+            requested = self._preference_scopes()
+            if len(requested) > 1:
+                pins = ", ".join(SCOPE_NODES[scope] for scope in requested)
+                plan_description += f" Use one tasks array with a separate task for each requested pin: {pins}."
+                propose_description += " Keep shared preferences in all and only the mode-specific text in its own pin."
+            elif scopes == "all":
                 plan_description += " For all chats, plan just one pin:all task. It covers Normal, Teach and Guide."
             if self._adding_preference():
                 propose_description += " Keep the opened text first. Add a short instruction in the tutor's voice."
@@ -809,14 +808,16 @@ class Organizer(QObject):
                 return {"error": rejection}
         # A model may plan the preference and the pin update as two writes.
         # Let the planner remove a redundant task while retaining validated work.
+        requested = self._preference_scopes()
         for tid, change in zip(self._current, changes):
             if not isinstance(change, dict) or change.get("op") != "pin":
                 continue
-            if (change.get("scope") in ("normal", "teach", "guide") and self._preference_scope() == "all"
-                    and not re.search(r"\b(?:normal|teach|guide)\b", self._original, re.I)):
+            scope = change.get("scope")
+            if (scope in ("normal", "teach", "guide") and "all" in requested and scope not in requested
+                    and not re.search(rf"\b{scope}\b", preference_directives(self._original), re.I)):
                 return {"replanRequired": True,
-                        "error": f"{tid} targets one mode. All chats requires only one pin:all update. "
-                                 "Keep that task and remove the per-mode copies."}
+                        "error": f"{tid} targets an unrequested mode. Keep the pin:all update and any "
+                                 "separately requested modes. Remove the extra copies."}
             prior = next((t["id"] for t in self._tasks if t["status"] == "done" and t["changes"] == [change]), None)
             if prior:
                 return {"replanRequired": True,
