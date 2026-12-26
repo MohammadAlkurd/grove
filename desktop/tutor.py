@@ -99,11 +99,12 @@ def memory_read_only(question):
     verification = r"\b(?:verify|cross[ -]check|fact[ -]check)\b"
     # Only a fresh directive can supersede a lookup or withdrawal. A later
     # mention of an earlier request ("I asked you to save ...") cannot.
-    directive = re.compile(
+    request = (
         r"(?:^|[,—–]|\b(?:and|but|then|please)\b)\s*"
         r"(?:(?:now|please|also|then|instead|(?:can|could|will|would) you|"
-        r"i(?:'d like| would like| want| need) (?:you )?to)\s+)*"
-        r"(?!remember (?:if|whether|what|which|when|how)\b)" + action)
+        r"i(?:'d like| would like| want| need) (?:you )?to)\s+)*")
+    directive = re.compile(request + r"(?!remember (?:if|whether|what|which|when|how)\b)" + action)
+    verify_directive = re.compile(request + verification)
     text = re.sub(r"""“[^”]*”|"[^"]*"|‘[^’]*’|(?<!\w)'(?:[^']|'(?=\w))*'(?!\w)""",
                   lambda m: ". " if m.group()[:-1].rstrip().endswith((".", "!", "?")) else " ",
                   _typed_question(question)).casefold().replace("’", "'")
@@ -135,7 +136,9 @@ def memory_read_only(question):
                          r"|\b(?:what|which|how) (?:i|we) (?:need to|have to|must|should)\b", prerequisite):
                 return True
             if re.search(verification, clause):
-                return False
+                # Asking someone to explain verification is a question, even
+                # when it mentions the preference that would be saved.
+                return not verify_directive.search(prerequisite)
     if re.search(r"\b(?:add|edit|change|move|correct|capture|pin|unpin|link|unlink)\b"
                  r"|\b(?:create|make|write)\b.*\b(?:note|folder|skill|memory)\b", text):
         return False

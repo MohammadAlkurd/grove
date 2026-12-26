@@ -113,6 +113,8 @@ class PdfPipelineTest(unittest.TestCase):
         self.assertFalse(_response_preference_request(
             "Remember that I prefer concise answers, but don't save that."))
         self.assertFalse(_response_preference_request("Do you remember whether I prefer detailed answers?"))
+        self.assertFalse(_response_preference_request(
+            "Can you explain why I need to verify my preference for concise responses before you save it?"))
         self.assertFalse(_response_preference_request("Remember that I prefer concise answers. Do not save that."))
         self.assertTrue(_response_preference_request("Can you remember that I prefer concise answers?"))
         self.assertTrue(_response_preference_request("Do you remember my units? Please save that I prefer metric units."))
@@ -1309,6 +1311,8 @@ class PdfPipelineTest(unittest.TestCase):
                 ("Cross-check both sources before saving the result.", True),
                 ("Can you verify the source before you save that I prefer concise answers?", True),
                 ("What must I verify before you save that I prefer concise answers?", False),
+                ("Can you explain why I need to verify my preference before you save it?", False),
+                ("Tell me whether I must verify my preference for metric units before you save it.", False),
                 ("Can you verify what I need to say before you save that I prefer metric units?", False),
                 ("Do I need to verify anything before saving my response preference for short answers?", False),
                 ("Verify this source but don't save the result.", False),
