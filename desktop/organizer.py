@@ -12,6 +12,9 @@ OPEN_PER_MESSAGE = 7
 HISTORY_MESSAGES = 12
 TIMEOUT_MS = 250_000
 CALL_CAP = 30
+# Only the approval handler can confirm a write. Models sometimes describe a
+# proposal as already saved even when the validated operations are correct.
+REVIEW_MESSAGE = "Review the proposed memory changes and choose Apply to save them."
 
 
 _PIN_SCOPES = {node: scope for scope, node in SCOPE_NODES.items()}
@@ -629,7 +632,8 @@ class Organizer(QObject):
                  effect="read", approval=False, retryable=False, result_type="json",
                  available=always, execute=do_plan),
             Tool(name="propose", description=f"Stage one change each for {', '.join(self._current)} only. "
-                                             "Leave later tasks for the next call.",
+                                             "Leave later tasks for the next call. For preferences use op pin "
+                                             "with scope all, normal, teach or guide and full replacement text.",
                  input_schema=schema_propose, roles=frozenset({"organizer.execute"}),
                  effect="stage", approval=False, retryable=False, result_type="json",
                  available=current_ready, execute=do_propose),
@@ -802,7 +806,7 @@ class Organizer(QObject):
             self._pending_opened = list(self._opened.keys())
             self._pending_head = self._send_head
             self._pending_review = list(self._staged_review)
-            self._complete(str(parsed.get("message", "")).strip() or "Proposed memory changes.")
+            self._complete(REVIEW_MESSAGE)
             return
         self._current = ready_batch(self._tasks, batch_size())
         if not self._current:
@@ -955,14 +959,14 @@ class Organizer(QObject):
                 self._validation = {"error": reason, "attempt": changes}
                 self._error = ("Nothing saved. The corrected proposal was still not accepted: "
                                + reason + " Edit your request or rephrase it.")
-                self._append("assistant", message.strip() or "The proposal could not be accepted.", self._trace_titles())
+                self._append("assistant", "The proposal could not be accepted.", self._trace_titles())
                 return
             self._validation = None
             self._pending_ops = changes
             self._pending_opened = list(self._opened.keys())
             self._pending_head = prepared["head"]
             self._pending_review = prepared["review"]
-            self._complete(message.strip() or "Proposed memory changes.")
+            self._complete(REVIEW_MESSAGE)
             return
         if self._final_only:
             return malformed("Unknown action. Use propose or say.")

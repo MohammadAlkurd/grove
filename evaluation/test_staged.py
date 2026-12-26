@@ -128,6 +128,16 @@ class StagedTest(unittest.TestCase):
         self.assertEqual(len(organizer.state["proposal"]), 2)
         self.assertEqual(memory.history(), [])
 
+    def test_proposal_message_cannot_claim_an_unapproved_write(self):
+        proposal = json.loads(PROP2)
+        proposal["message"] = "I've saved the changes."
+        organizer, memory, _ = self.drive([PLAN2, PROP1, json.dumps(proposal)])
+        self.assertEqual(len(organizer.state["proposal"]), 2)
+        self.assertEqual(memory.history(), [])
+        reply = organizer.state["messages"][-1]["text"]
+        self.assertNotIn(proposal["message"], reply)
+        self.assertIn("Apply", reply)
+
     def test_model_mismatch_does_not_reopen_discarded_request(self):
         organizer, memory, written = self.drive([PLAN2, PROP1, PROP2])
         self.assertTrue(organizer.state["proposal"])

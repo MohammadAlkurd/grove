@@ -513,7 +513,11 @@ class PinnedMemory:
         def is_open(ref):
             return ref in known or ref in seen_new.values()
 
-        def check_title(parent, title):
+        def check_destination(parent, title):
+            if parent == PINNED or parent in SCOPE_NODES.values():
+                scope = "all, normal, teach or guide" if parent == PINNED else parent.removeprefix("pin:")
+                raise MemoryError(f"{parent} cannot contain new records. Use the pin operation with scope "
+                                  f"{scope} and the full replacement preference text.")
             if any(nodes[child]["title"] == title for p, child in edge_pairs if p == parent):
                 raise MemoryError("A node with that title already exists there.")
 
@@ -590,7 +594,7 @@ class PinnedMemory:
                 if parent not in nodes:
                     raise MemoryError("A new node's destination does not exist.")
                 title = title.strip()
-                check_title(parent, title)
+                check_destination(parent, title)
                 canonical = str(uuid.uuid4())
                 seen_new[temp] = canonical
                 edge_id = str(uuid.uuid4())
@@ -657,7 +661,7 @@ class PinnedMemory:
                         raise MemoryError("That link already exists.")
                     if target in ancestors(parent, edge_pairs) or parent == target:
                         raise MemoryError("That link would create a cycle.")
-                    check_title(parent, ttitle)
+                    check_destination(parent, ttitle)
                     edge_id = str(uuid.uuid4())
                     edge_deltas.append({"id": edge_id, "parent": parent, "child": target, "added": True})
                     edge_pairs.add(pair)

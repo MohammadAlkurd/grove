@@ -493,6 +493,19 @@ class GraphValidationRegressionTest(unittest.TestCase):
             ]
             self.assertRejected(store, ops, {"root", "pin:all"}, "twice")
 
+    def test_preferences_cannot_be_staged_as_children_of_pins(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store, folder = self._store_with_folder(directory)
+            for parent in ("pinned", "pin:all", "pin:teach"):
+                with self.subTest(parent=parent):
+                    opened = {"root", "pinned", parent, folder}
+                    create = {"op": "create", "id": "new1", "parent": parent, "kind": "note",
+                              "title": "Response Preferences", "text": "Use metric units."}
+                    link = {"op": "link", "parent": parent, "target": folder}
+                    self.assertRejected(store, [create], opened, "pin operation")
+                    self.assertRejected(store, [link], opened, "pin operation")
+            self.assertEqual(store.context("teach"), {})
+
     def test_nonstring_typed_fields_rejected(self):
         with tempfile.TemporaryDirectory() as directory:
             store = self.make(directory)

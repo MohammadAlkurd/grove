@@ -229,7 +229,7 @@ fn memory_create_schema(
         "properties":{
             "op":{"const":"create"},
             "id":{"type":"string","pattern":format!("^new[1-{max_temporary}]$"),"description":id_description},
-            "parent":{"type":"string","description":"Exact opened parent/folder id (root is the Memory root), or an earlier temporary create id; never a title."},
+            "parent":{"type":"string","description":"Exact opened parent/folder id (root is the Memory root), or an earlier temporary create id. Never a title, pinned or pin:*."},
             "kind":{"type":"string","enum":["folder","note","skill"]},
             "title":{"type":"string","maxLength":80,"description":"Short node label; never the fact itself."},
             "text":{"type":"string","maxLength":3000,"description":text_description}
@@ -273,7 +273,7 @@ fn native_propose_schema(current_count: usize) -> Value {
         "type":"object","additionalProperties":false,
         "properties":{
             "op":{"const":"pin"},
-            "scope":{"type":"string","enum":["all","normal","teach","guide"]},
+            "scope":{"type":"string","enum":["all","normal","teach","guide"],"description":"Use all for response preferences in all chats (pin:all)."},
             "text":{"type":"string","maxLength":1200,"description":"Full replacement preference text."}
         },
         "required":["op","scope","text"]
