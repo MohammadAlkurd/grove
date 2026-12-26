@@ -1108,12 +1108,11 @@ class MemoryRequestFilter:
 
 
 def _sanitize(error, cloud):
-    from desktop.provider_errors import status_detail
+    from desktop.provider_errors import append_detail, status_detail
     low = error.lower()
     status, detail = status_detail(error)
     if status:
-        message = "The provider returned HTTP " + status + "."
-        return message if not detail else message + " " + detail
+        return append_detail("The provider returned HTTP " + status + ".", detail)
     if "connection refused" in low or "failed to connect" in low:
         return "Could not reach the provider."
     if "timed out" in low or "timeout" in low:

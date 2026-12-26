@@ -1813,12 +1813,10 @@ class ChatBridge(QObject):
                 failure = "The memory proposal worker failed to start. Nothing was changed."
             elif process.exitCode() != 0:
                 stderr = bytes(process.readAllStandardError()).decode(errors="replace")
-                from desktop.provider_errors import status_detail
+                from desktop.provider_errors import append_detail, status_detail
                 status, detail = status_detail(stderr)
                 if status:
-                    failure = "The cloud provider returned HTTP " + status + "."
-                    if detail:
-                        failure += " " + detail
+                    failure = append_detail("The cloud provider returned HTTP " + status + ".", detail)
                     failure += " Nothing was changed."
                 else:
                     failure = "The memory proposal worker failed. Nothing was changed."

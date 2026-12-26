@@ -448,18 +448,14 @@ class Organizer(QObject):
         self._phase = ""
 
     def _sanitize_stderr(self, stderr, cloud):
-        from desktop.provider_errors import status_detail
+        from desktop.provider_errors import append_detail, status_detail
         low = stderr.lower()
         status, detail = status_detail(stderr)
         if status and cloud:
-            message = "The cloud provider returned HTTP " + status + "."
-            if detail:
-                message += " " + detail
+            message = append_detail("The cloud provider returned HTTP " + status + ".", detail)
             return message + " Check the model, session key and quota, then try again."
         if status:
-            message = "The provider returned HTTP " + status + "."
-            if detail:
-                message += " " + detail
+            message = append_detail("The provider returned HTTP " + status + ".", detail)
             return message + " Check the model and server, then try again."
         if "connection refused" in low or "failed to connect" in low:
             return "Could not reach the provider. Check that the server is running, then try again."

@@ -13,3 +13,11 @@ def status_detail(error):
         return "", ""
     detail = (match.group(2) or "").strip()
     return match.group(1), detail[:180]
+
+
+
+def append_detail(message, detail):
+    """Append provider detail as one readable sentence."""
+    if not detail:
+        return message
+    return message.rstrip(".") + ": " + detail.rstrip(".") + "."
