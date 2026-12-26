@@ -1725,6 +1725,7 @@ class PdfPipelineTest(unittest.TestCase):
     def test_exam_with_a_separate_question_keeps_the_answer_step(self):
         for number, request in enumerate((
                 "Create a PDF exam from pages 1-2 and explain the key points here.",
+                "Create a PDF exam from pages 1-2. In the answer, include the source page for question 1.",
                 "Create a PDF quiz from pages 1–2. In your response, recommend a study plan.",
                 "Create a PDF quiz from pages 1–2 and suggest what to revise.")):
             with self.subTest(request=request):
