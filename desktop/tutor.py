@@ -2115,6 +2115,18 @@ class CourseMemory(QObject):
                 step_tools = flow.tools_context() if flow and flow.discovered else []
                 parsed, raws, parse_error = parse_step_reply(reply, tools=step_tools)
                 length_cut = events[-1].get("done_reason") == "length"
+
+                def use_json_actions(note):
+                    state["native_fallback"] = True
+                    state["native_tools"] = False
+                    state["parse_retries"] = 0
+                    invocation["running"] = False
+                    _close_invocation(invocation)
+                    invocation["summary"] = "Native calling failed; using JSON actions"
+                    step_note(note)
+                    self.changed.emit()
+                    dispatch()
+
                 if parse_error == "bad_escape":
                     # the model broke backslashes inside a JSON string — never
                     # guess at the intended text: ask for the raw-block form
@@ -2133,6 +2145,13 @@ class CourseMemory(QObject):
                     step_note("Your reply was cut off; make it shorter")
                     self.changed.emit()
                     dispatch()
+                    return
+                if ((parse_error or not isinstance(parsed, dict)) and not reply
+                        and state.get("native_tools") and not state.get("native_fallback")):
+                    # An empty native reply is usually a transport/tool-calling
+                    # miss, not a correctable prose mistake. Do not spend another
+                    # model call repeating the same empty response.
+                    use_json_actions("Native function calling returned no usable action. Continue with JSON actions exactly as instructed.")
                     return
                 if (parse_error or not isinstance(parsed, dict)) and state.get("parse_retries", 0) < 1:
                     # small models fumble the object once in a while, especially right
@@ -2157,15 +2176,7 @@ class CourseMemory(QObject):
                         # native call around complex schemas. Native mode gets one
                         # correction above; on the second failure continue the same
                         # turn through the proven prompt-JSON transport.
-                        state["native_fallback"] = True
-                        state["native_tools"] = False
-                        state["parse_retries"] = 0
-                        invocation["running"] = False
-                        _close_invocation(invocation)
-                        invocation["summary"] = "Native calling failed; using JSON actions"
-                        step_note("Native function calling returned no usable action twice. Continue with JSON actions exactly as instructed.")
-                        self.changed.emit()
-                        dispatch()
+                        use_json_actions("Native function calling returned no usable action twice. Continue with JSON actions exactly as instructed.")
                         return
                     # an unroutable reply is a lookup failure — but deterministic
                     # course matches were opened locally before the model ran, so

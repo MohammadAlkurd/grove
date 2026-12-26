@@ -577,6 +577,68 @@ class PdfPipelineTest(unittest.TestCase):
                         activity)
 
 
+    def test_empty_native_reply_falls_back_without_correction_round(self):
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        written = []
+
+        class Mock(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+            def do_GET(self):
+                self.send_response(200); self.end_headers()
+                self.wfile.write(json.dumps({"data": [{"id": "demo"}]}).encode())
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                written.append(body)
+                if not body.get("stream"):
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream")
+                    self.end_headers()
+                    self.wfile.write(b"data: {\"choices\":[{\"delta\":{\"content\":\"yes\"},\"finish_reason\":\"stop\"}]}\n\n")
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                stream_posts = [post for post in written if post.get("stream")]
+                if len(stream_posts) == 1:
+                    chunks = [
+                        {"choices": [{"delta": {"role": "assistant"}, "finish_reason": None}]},
+                        {"choices": [{"delta": {}, "finish_reason": "tool_calls"}]},
+                    ]
+                else:
+                    reply = json.dumps({"action": "ready", "reason": "No lookup is needed."})
+                    chunks = [{"choices": [{"delta": {"content": reply}, "finish_reason": "stop"}]}]
+                self.wfile.write("".join("data: " + json.dumps(part) + "\n\n" for part in chunks).encode())
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Mock)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+
+        from desktop.grove import ChatBridge
+        from desktop.memory import PinnedMemory
+        bridge = ChatBridge(memory=PinnedMemory(self.root / "memory-native-empty.db"))
+        self.addCleanup(bridge.close)
+        outcome = {}
+        activity = []
+        bridge._course.route(0, {"api": "openai", "port": server.server_port}, "demo",
+                             "What is 2+2?",
+                             lambda session, error: outcome.update(session=session, error=error),
+                             course=False, mcp=False, invocations=activity,
+                             native_tools=True)
+        deadline = time.time() + 8
+        while time.time() < deadline and "session" not in outcome and "error" not in outcome:
+            QTest.qWait(30)
+        self.assertIn("session", outcome, outcome)
+        posts = [body for body in written if body.get("stream")]
+        self.assertEqual(len(posts), 2, (posts, activity, outcome))
+        self.assertIn("tools", posts[0])
+        self.assertNotIn("tools", posts[1])
+        self.assertEqual(sum(1 for row in activity if str(row.get("label", "")).startswith("Step ")), 2)
+        self.assertTrue(any("Native calling failed; using JSON actions" in str(row.get("summary", "")) for row in activity),
+                        activity)
+
+
 
     def test_linked_book_pages_survive_empty_ready_keep(self):
         old_env = dict(os.environ)
