@@ -13,7 +13,7 @@ import time
 import re
 from pathlib import Path
 
-from desktop.provider_errors import native_failure_note, native_transport_unsupported
+from desktop.provider_errors import native_failure_note, native_failure_summary, native_transport_unsupported
 from PySide6.QtCore import QObject, QProcess, QTimer, Signal
 
 ROUTE_TIMEOUT_MS = 120_000
@@ -2106,13 +2106,13 @@ class CourseMemory(QObject):
                 parsed, raws, parse_error = parse_step_reply(reply, tools=step_tools)
                 length_cut = events[-1].get("done_reason") == "length"
 
-                def use_json_actions(note):
+                def use_json_actions(note, summary="Native calling failed; using JSON actions"):
                     state["native_fallback"] = True
                     state["native_tools"] = False
                     state["parse_retries"] = 0
                     invocation["running"] = False
                     _close_invocation(invocation)
-                    invocation["summary"] = "Native calling failed; using JSON actions"
+                    invocation["summary"] = summary
                     step_note(note)
                     self.changed.emit()
                     dispatch()
@@ -2141,14 +2141,14 @@ class CourseMemory(QObject):
                     # An empty native reply is usually a transport/tool-calling
                     # miss, not a correctable prose mistake. Do not spend another
                     # model call repeating the same empty response.
-                    use_json_actions(native_failure_note(events))
+                    use_json_actions(native_failure_note(events), native_failure_summary(events))
                     return
                 if ((parse_error or not isinstance(parsed, dict))
                         and state.get("native_tools") and not state.get("native_fallback")
                         and events and events[-1].get("native_error")):
                     # malformed/unknown provider-native payloads are transport
                     # failures; one prose correction would usually repeat them
-                    use_json_actions(native_failure_note(events))
+                    use_json_actions(native_failure_note(events), native_failure_summary(events))
                     return
                 if (parse_error or not isinstance(parsed, dict)) and state.get("parse_retries", 0) < 1:
                     # small models fumble the object once in a while, especially right
