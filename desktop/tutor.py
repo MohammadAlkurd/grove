@@ -2534,7 +2534,9 @@ class CourseMemory(QObject):
                 names = ", ".join(str(info.get("name", ""))[:60] for info in state["files"][:4])
                 state_suffix += ("\n\n[Grove: files already created this turn: " + names[:300] +
                                  ". Do not create them again; choose ready only when every requested output exists.]")
-            if course and opened_now and can_read and not read_only:
+            # An edit reminder on every user message looks like a request
+            # to change memory. Give it only to a retrying writer.
+            if state.get("stage_rejections") and can_stage() and opened_now and can_read:
                 open_action = "grove_open" if state.get("native_tools") else "open"
                 opened_ids = ", ".join(str(node_id) for node_id in opened_now)
                 if len(opened_ids) <= 900:

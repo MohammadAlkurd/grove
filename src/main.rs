@@ -472,7 +472,7 @@ fn native_tool_definitions(turn: &Turn) -> Vec<NativeTool> {
         out.push(NativeTool {
             wire_name: "grove_memory".into(),
             original_name: "grove_memory".into(),
-            description: "Prepare 1-3 small memory operations for learner review. Create each node with its complete text. Edit only existing opened records whose text changes. Move a node by unlinking its old parent and linking its new parent in one batch. Parents and link endpoints must be opened records or earlier temporary creates. Save exact learner statements. For response preferences or larger changes, finish with grove_ready and set memoryRequest for the memory planner.".into(),
+            description: "Only when the learner asks for a change to saved course records or accepts an offer to save. For ordinary exercises and follow-ups, choose grove_ready. Prepare 1-3 operations for review. Create each node with its complete text. Edit only opened records whose text changes. Move by unlinking the old parent and linking the new parent together. Use opened IDs or earlier temporary creates for parents and link endpoints. For response preferences or larger changes, choose grove_ready with memoryRequest.".into(),
             schema: json!({
                 "type":"object",
                 "properties":{
