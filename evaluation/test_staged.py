@@ -279,7 +279,7 @@ class StagedTest(unittest.TestCase):
 
     def test_all_chats_preference_does_not_spread_to_individual_modes(self):
         first = {"id": "T1", "title": "Set all-mode preference", "depends": []}
-        extra = {"id": "T2", "title": "Repeat for Teach", "depends": ["T1"]}
+        extra = {"id": "T2", "title": "Set mode preference", "depends": ["T1"]}
         plan = json.dumps({"action": "plan", "tasks": [first, extra]})
         corrected = json.dumps({"action": "plan", "tasks": [first]})
         shared = json.dumps({"action": "propose", "message": "All modes", "changes": [
@@ -302,6 +302,16 @@ class StagedTest(unittest.TestCase):
         self.assertEqual(len(organizer.state["proposal"]), 2)
         organizer.approve()
         self.assertEqual(memory.note("teach"), "Use concise answers.")
+
+        pins = json.dumps({"action": "open", "ids": ["pin:all", "pin:guide"]})
+        guide = json.dumps({"action": "propose", "message": "Guide", "changes": [
+            {"op": "pin", "scope": "guide", "text": "Give only hints."}]})
+        organizer, memory, _ = self.drive([root, pins, plan, shared, guide],
+            [question + " In guided mode, remember that I prefer only hints."])
+        self.assertEqual(len(organizer.state["proposal"]), 2)
+        organizer.approve()
+        self.assertEqual(memory.note("all"), "Use concise answers.")
+        self.assertEqual(memory.note("guide"), "Give only hints.")
 
     def test_future_task_feedback_reaches_the_next_proposal(self):
         combined = json.loads(PROP1)

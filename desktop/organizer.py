@@ -308,8 +308,12 @@ class Organizer(QObject):
         from desktop.tutor import _response_preference_request
         if self._corrections or not _response_preference_request(self._original):
             return None
-        scopes = set(re.findall(r"\b(all|normal|teach|guide)[ -](?:chats?|modes?)\b",
-                                self._original.casefold()))
+        # Match the same scope whether the learner says Guide or guided mode.
+        # A second explicitly named mode makes an all-chats request multi-scope.
+        names = re.findall(r"\b(all|normal|teach(?:ing)?|guided?)[ -](?:chats?|modes?)\b",
+                           self._original.casefold())
+        aliases = {"teaching": "teach", "guided": "guide"}
+        scopes = {aliases.get(name, name) for name in names}
         return scopes.pop() if len(scopes) == 1 else None
 
     def _open_preference_target(self):
