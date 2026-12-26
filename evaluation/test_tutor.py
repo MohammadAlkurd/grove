@@ -389,13 +389,15 @@ class TutorRouteTest(unittest.TestCase):
             provider = self.provider(server)
             self.enable_course(bridge, 0, provider, "demo")
 
-            def catalog(prompt, history=None):
-                self.send_turn(bridge, 0, provider, "demo", prompt, mode="guide", history=history)
+            def catalog(prompt, history=None, mode="guide"):
+                self.send_turn(bridge, 0, provider, "demo", prompt, mode=mode, history=history)
                 context = json.loads(written[-1]["messages"][0]["content"].split("Local context:\n", 1)[1])
                 return [skill["title"] for skill in context.get("skills", [])]
 
             self.assertEqual(catalog("I solved x² = 25 and got x = 5. Just tell me the answer."), [])
             self.assertEqual(catalog("Can you remind me of the general rule for solving this equation?"), [])
+            bus = [{"role": "user", "content": "A bus travels 90 km in 1.5 hours. What is its average speed?"}]
+            self.assertEqual(catalog("How far in another 30 minutes at that speed?", bus, mode="normal"), [])
             self.assertIn("Read and summarize a PDF", catalog("Summarize the next chapter of my textbook."))
             self.assertEqual(memory.apply([
                 {"op": "create", "id": "new1", "parent": "skills", "kind": "skill", "title": "Geometry",

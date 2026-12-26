@@ -1579,7 +1579,7 @@ class CourseMemory(QObject):
             roles=frozenset({"tutor"}), effect="read", approval=False, retryable=False, result_type="json",
             available=lambda _: bool(_available_skills(state)), execute=read_skill)])
 
-    def _topic_lookup(self, question, messages, *, lesson=False):
+    def _topic_lookup(self, question, messages, *, standalone=False):
         """Deterministic LOCAL lookup over the graph map — titles/edges/content
         are searched on this machine. Returns targets, foreign, matched, knowledge and skills:
         targets are shallow-first ids (with the ancestors needed to reach them),
@@ -1736,7 +1736,7 @@ class CourseMemory(QObject):
         terms = {node["id"]: set(_tokens(node["title"] + " " + node.get("when", ""))) for node in skills}
         skills_only = all(nodes[i]["kind"] == "skill" for i in children.get("skills", ()))
 
-        if lesson and skills:
+        if standalone and skills:
             # A short follow-up ("the formula please") inherits the learner's
             # subject. Skip unrelated source procedures on standalone exercises.
             source_terms = {"page", "pdf", "book", "textbook", "chapter", "section", "document",
@@ -1805,8 +1805,8 @@ class CourseMemory(QObject):
         # An attached diagram can introduce a new subject even for "solve this".
         lookup = {"targets": [], "foreign": set(), "matched": []}
         if course:
-            lesson = mode in ("guide", "teach") and not (images or shelf) and question == _typed_question(question)
-            lookup = self._topic_lookup(question, None if images else messages, lesson=lesson)
+            standalone = not (images or shelf) and question == _typed_question(question)
+            lookup = self._topic_lookup(question, None if images else messages, standalone=standalone)
         foreign = lookup["foreign"]
         opened = {}
         if course and self._memory:
