@@ -409,6 +409,8 @@ fn request(turn: &Turn) -> Value {
                             "clear_thinking": true
                         });
                     }
+                } else if turn.provider.cloud == Some(Cloud::Openrouter) && turn.think.as_bool() == Some(false) {
+                    body["reasoning_effort"] = json!("none");
                 } else {
                     body["reasoning_effort"] = turn.think.clone();
                 }
@@ -1257,6 +1259,12 @@ mod main_tests {
         let body = request(&turn);
         assert_eq!(body["reasoning_effort"], "low");
         assert_eq!(body["chat_template_kwargs"]["enable_thinking"], true);
+
+        turn.provider.cloud = Some(Cloud::Openrouter);
+        turn.provider.account_id = String::new();
+        turn.think = json!(false);
+        let body = request(&turn);
+        assert_eq!(body["reasoning_effort"], "none");
     }
 
     #[test]
