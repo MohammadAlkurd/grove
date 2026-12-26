@@ -736,9 +736,13 @@ class PdfPipelineTest(unittest.TestCase):
     def test_named_pdf_requests_distinguish_input_from_attachments_urls_and_exports(self):
         from desktop.tutor import missing_pdf_source
         for question in ("Summarise History.PDF.", "Read pages 5–7 of Harbor City.pdf as notes.pdf.",
+                         "Create a PDF summary of history.pdf and save it to review.pdf.",
+                         "Read the chapter in the book called history.pdf.",
                          "What happened on page 6 of history.pdf?"):
             self.assertTrue(missing_pdf_source(question, None), question)
         for question in ("Create a PDF named review.pdf.", "Summarize our lesson as notes.pdf.",
+                         "Create a PDF summary of our lesson and save it to review.pdf.",
+                         "Summarize this discussion and export the summary to Course Notes.pdf.",
                          "Summarize https://example.com/history.pdf.", "Search online for a summary of history.pdf.",
                          "Summarize history.pdf.\n\nAttached text:\nHere are the pages."):
             self.assertFalse(missing_pdf_source(question, None), question)

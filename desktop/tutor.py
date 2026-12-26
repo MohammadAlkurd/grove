@@ -1002,8 +1002,13 @@ def missing_pdf_source(question, memory):
     text = (question or "").casefold()
     if ".pdf" not in text or question != _typed_question(question) or web_lookup_requested(question):
         return False
-    # Exclude URLs and output names before checking for a local input.
-    text = re.sub(r"https?://\S+|\b(?:as|into|named|called|save to)\s+[^,;!?\n]*?\.pdf\b", "", text)
+    # Strip destinations separately so "summarize history.pdf and save it
+    # to review.pdf" still requires the input. A name can also label a book.
+    text = re.sub(r"https?://\S+", "", text)
+    destination = r"(?:save|write|export|download)\s+(?:[\w-]+\s+){0,5}to"
+    text = re.sub(rf"\b(?:as|into|{destination})\s+[^,;!?\n]*?\.pdf\b", "", text)
+    if re.search(r"\b(?:create|make|generate|write|prepare|produce|export|save)\b", text):
+        text = re.sub(r"\b(?:named|called)\s+[^,;!?\n]*?\.pdf\b", "", text)
     if not re.search(r"[\w)]\.pdf\b", text):
         return False
     if not (_page_ranges(text) or re.search(r"\b(?:read|summari[sz]e|summary|review|open|chapter|section)\b(?!\.pdf)", text)):
