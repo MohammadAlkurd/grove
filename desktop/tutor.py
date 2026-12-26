@@ -217,7 +217,6 @@ _PREFERENCE_EDIT = r"(?:update|correct|change|replace|edit)"
 _PREFERENCE_LEAD = r"(?:(?:can|could|will|would) you\s+)?(?:please\s+)?"
 _PREFERENCE_CONNECTOR = r"(?:and|but|then|however)"
 _RECORD_CREATE = r"(?:create|make|add)\b"
-_RECORD_WRITE = rf"(?:{_RECORD_CREATE}|{_PREFERENCE_EDIT}|rename|move|remove|delete|link|unlink)\b"
 _DIRECTIVE_JOIN = rf",?\s+(?:{_PREFERENCE_CONNECTOR},?\s+)+"
 _RESET_FOLLOWUP = re.compile(
     rf"^\s*[,.;:]?\s*(?:{_PREFERENCE_CONNECTOR},?\s+)*{_PREFERENCE_LEAD}(?:remember|save|store|record)\b",
@@ -314,16 +313,16 @@ def _separate_record_requests(text):
     instructions, records = [], []
     # Only split a joined preference when the other clause starts a
     # record. Keep connectors between a reset and its replacement intact.
-    boundary = rf"(?<=[.!?;])\s+|{_DIRECTIVE_JOIN}(?={_PREFERENCE_LEAD}{_RECORD_WRITE})"
+    boundary = rf"(?<=[.!?;])\s+|{_DIRECTIVE_JOIN}(?={_PREFERENCE_LEAD}{_RECORD_CREATE})"
     for sentence in re.split(boundary, text, flags=re.I):
-        if re.match(_PREFERENCE_LEAD + _RECORD_WRITE, sentence, re.I):
+        if re.match(_PREFERENCE_LEAD + _RECORD_CREATE, sentence, re.I):
             trailing = re.split(rf"{_DIRECTIVE_JOIN}(?={_PREFERENCE_LEAD}"
                                 rf"(?:{_PREFERENCE_EDIT}|reset|clear|remember|save|store|record)\b)",
                                 sentence, maxsplit=1, flags=re.I)
             if len(trailing) == 2:
                 sentence, preference = trailing
                 instructions.append(preference)
-        if (re.match(_PREFERENCE_LEAD + _RECORD_WRITE, sentence, re.I)
+        if (re.match(_PREFERENCE_LEAD + _RECORD_CREATE, sentence, re.I)
                 and re.search(r"\b(?:folders?|notes?|skills?)\b", sentence, re.I)
                 and not re.search(r"\b(?:preferences?|pins?)\b", sentence, re.I)
                 and not preference_scopes(sentence)):
@@ -2365,13 +2364,13 @@ class CourseMemory(QObject):
                     # Carry only a separate learner instruction into review,
                     # even if the classifier predicted a write for the PDF.
                     if intent.records == "write" and not typed:
-                        export, records = _separate_record_requests(original)
-                        if export and records and len(records) <= MEMORY_REQUEST_LIMIT:
+                        records = intent.record_request
+                        if records and len(records) <= MEMORY_REQUEST_LIMIT:
                             typed = records
                             # The extracted instruction contains only records.
                             # A scope predicted for the full turn cannot grant
                             # the organizer access to a preference on this path.
-                            session["intent"] = replace(intent, scopes=())
+                            session["intent"] = replace(intent, scopes=(), pin_actions=())
                     session["canWrite"] = bool(typed)
                 if typed and (intent or web_requested and not state["ext_records"]
                               or typed != original

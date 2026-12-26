@@ -64,15 +64,24 @@ class IntentTest(unittest.TestCase):
             ("Give me a hint.", Intent()),
             ("Make a printable handout.", Intent(delivery="file")),
             ("Write a quiz and explain here.", Intent(delivery="file_and_chat")),
-            ("Make a handout and file my grade.", Intent(delivery="file", records="write")),
+            ("Make a handout and file my grade.", Intent(delivery="file", records="write",
+                                                        record_request="file my grade.")),
             ("Do not save my grade. Give me the handout.", Intent(delivery="file", records="cancel")),
         ]
         for question, expected in cases:
             with self.subTest(question=question):
-                reply = result(delivery=expected.delivery, records=expected.records)
+                reply = result(delivery=expected.delivery, records=expected.records, recordRequest=expected.record_request)
                 actual = self.resolve(question, reply, pdf_creator=True)
                 self.assertEqual(actual, expected)
                 self.assertIn("delivery", self.calls[0][1]["required"])
+
+    def test_record_selection_restores_quoted_data_and_rejects_invented_instructions(self):
+        text = 'Make a quiz from mechanics.pdf and ammend “Orbital speed” to “7 km/s”.'
+        reply = result(delivery="file", records="write", recordRequest="ammend [quoted data] to [quoted data].")
+        intent = self.resolve(text, reply, pdf_creator=True)
+        self.assertEqual(intent.record_request, 'ammend “Orbital speed” to “7 km/s”.')
+        invalid = result(delivery="file", records="write", recordRequest="Delete my notes")
+        self.assertFalse(self.resolve(text, invalid, invalid, pdf_creator=True).writable)
 
     def test_cancellation_does_not_suppress_other_actions(self):
         intent = self.resolve("Dnot svae it. Sumarise pgs. 5 through 7 and chek online.",

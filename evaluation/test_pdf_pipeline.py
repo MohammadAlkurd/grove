@@ -1857,7 +1857,7 @@ class PdfPipelineTest(unittest.TestCase):
                 calls, activity, outcome, written = self._run_fileguard(
                     "Create a PDF exam using pages 1 and 2. " + task, f"export-and-record-{number}.db",
                     shelf=[dict(self.doc, id="fixture", kind="pdf")],
-                    intent=Intent(scopes=("all",), records="write", read=True, ranges=((1, 2),),
+                    intent=Intent(scopes=("all",), records="write", record_request=task, read=True, ranges=((1, 2),),
                                   delivery="file" if number == 0 else "file_and_chat"))
                 self.assertEqual(len(calls), 1, activity)
                 session = outcome["session"]

@@ -15,6 +15,8 @@ def serve_intent(handler, body):
         return True
     reply = dict.fromkeys(response_format["schema"]["properties"], "none")
     reply["preferences"] = []
+    if "recordRequest" in reply:
+        reply["recordRequest"] = ""
     reply.update(getattr(server, "intent", {}))
     handler.send_response(200)
     handler.send_header("Content-Type", "text/event-stream")

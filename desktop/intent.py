@@ -26,6 +26,7 @@ class Intent:
     delivery: str = "none"
     whole_document: bool = False
     pin_actions: tuple[tuple[str, str], ...] = ()
+    record_request: str = ""
 
     @property
     def writable(self):
@@ -48,6 +49,36 @@ def classification_text(question):
     return _LITERAL.sub(mask, question)
 
 
+def _record_excerpt(question, excerpt):
+    """Map one distinct, model-selected instruction back to the original text."""
+    if not isinstance(excerpt, str):
+        raise ValueError("Use a string for recordRequest.")
+    excerpt = excerpt.strip()
+    if not excerpt:
+        return ""
+    masked = classification_text(question)
+    if masked.count(excerpt) != 1 or excerpt == masked.strip():
+        raise ValueError("Copy only the separate record instruction verbatim, or use an empty string.")
+    start = masked.index(excerpt)
+    end = start + len(excerpt)
+    # Restore literal data only for complete placeholders inside the selection.
+    offset = 0
+    original_start, original_end = start, end
+    for match in _LITERAL.finditer(question):
+        left = match.start() - offset
+        if left >= end:
+            break
+        right = left + len(classification_text(match[0]))
+        if left < start < right or left < end < right:
+            raise ValueError("Include complete placeholders in recordRequest.")
+        delta = len(match[0]) - (right - left)
+        offset += delta
+        if right <= start:
+            original_start += delta
+        original_end += delta
+    return question[original_start:original_end]
+
+
 # Standard physical references are parsed mechanically. For unfamiliar labels
 # let the model select a literal span. Never give it a free numeric field.
 _NUMBER_SPAN = re.compile(
@@ -57,6 +88,8 @@ _NUMBER_SPAN = re.compile(
 
 def _schema(choices):
     fields = {key: {"type": "string", "enum": list(values)} for key, values in choices.items()}
+    if "delivery" in choices:
+        fields["recordRequest"] = {"type": "string"}
     fields["preferences"] = {
         "type": "array",
         "items": {
@@ -110,7 +143,7 @@ def _pin_actions(items, mode):
     return actions
 
 
-def _parse(reply, choices, mode, ranges, spans):
+def _parse(reply, choices, mode, ranges, spans, question):
     text = reply.strip()
     fenced = re.fullmatch(r"\x60{3}(?:json)?\s*(.*?)\s*\x60{3}", text, re.I | re.S)
     try:
@@ -134,7 +167,14 @@ def _parse(reply, choices, mode, ranges, spans):
     read = document != "none"
     if document in spans:
         ranges = (spans[document],)
+    record_request = ""
+    if "delivery" in choices:
+        if data["records"] == "write" and data["delivery"] != "none":
+            record_request = _record_excerpt(question, data["recordRequest"])
+        elif data["recordRequest"] != "":
+            raise ValueError("Use an empty recordRequest outside a combined file and record change.")
     return Intent(scopes=tuple(actions), pin_actions=tuple(actions.items()),
+                  record_request=record_request,
                   records=data["records"], web=data["web"] == "search",
                   read=read, ranges=tuple(ranges) if read else (), clarification=clarification,
                   delivery=data.get("delivery", "none"), whole_document=document == "whole")
@@ -185,7 +225,7 @@ class IntentResolver:
                         done(None, error)
                     return
                 try:
-                    result = _parse(reply, choices, mode, ranges, spans)
+                    result = _parse(reply, choices, mode, ranges, spans, question)
                 except ValueError as exc:
                     if not correction:
                         classify(str(exc))
