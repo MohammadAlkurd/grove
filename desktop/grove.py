@@ -1816,7 +1816,9 @@ class ChatBridge(QObject):
                 from desktop.provider_errors import append_detail, status_detail
                 status, detail = status_detail(stderr)
                 if status:
-                    failure = append_detail("The cloud provider returned HTTP " + status + ".", detail)
+                    label = "cloud provider" if self.pin_cloud else "provider"
+                    failure = append_detail("The " + label + " returned HTTP " + status + ".",
+                                            detail if self.pin_cloud else "")
                     failure += " Nothing was changed."
                 else:
                     failure = "The memory proposal worker failed. Nothing was changed."

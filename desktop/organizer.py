@@ -462,7 +462,7 @@ class Organizer(QObject):
             message = append_detail("The cloud provider returned HTTP " + status + ".", detail)
             return message + " Check the model, session key and quota, then try again."
         if status:
-            message = append_detail("The provider returned HTTP " + status + ".", detail)
+            message = append_detail("The provider returned HTTP " + status + ".", "")
             return message + " Check the model and server, then try again."
         if "connection refused" in low or "failed to connect" in low:
             return "Could not reach the provider. Check that the server is running, then try again."
