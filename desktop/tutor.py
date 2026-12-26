@@ -86,8 +86,8 @@ def _context_dependent_memory_request(text):
     return bool(re.search(
         r"\b(?:this|that|these|those)\s+(?:format|style|tone|way|language|units?|approach|structure|level|detail|length|example)\b"
         r"|\b(?:above|previous|earlier)\b"
-        r"|\b(?:you\s+)?(?:used|showed|shown|discussed|mentioned|gave|wrote)\s+(?:it\s+)?before\b"
-        r"|\b(?:as|like)\s+before\b",
+        r"|\b(?:you\s+)?(?:used|showed|shown|discussed|mentioned|gave|wrote)\s+(?:it\s+)?before\b(?!-)"
+        r"|\b(?:as|like)\s+before\b(?!-)",
         (text or "").lower()))
 
 
