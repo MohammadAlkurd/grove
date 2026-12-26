@@ -109,6 +109,8 @@ def memory_read_only(question):
         r"i(?:'d like| would like| want| need) (?:you )?to)\s+)*")
     directive = re.compile(request + r"(?!remember (?:if|whether|what|which|when|how)\b)" + action)
     verify_directive = re.compile(request + verification)
+    before_write = re.compile(
+        r"\bbefore\s+(?:you\s+(?:save|store|record|update)|saving|storing|recording|updating)\b")
     text = re.sub(r"""“[^”]*”|"[^"]*"|‘[^’]*’|(?<!\w)'(?:[^']|'(?=\w))*'(?!\w)""",
                   lambda m: ". " if m.group()[:-1].rstrip().endswith((".", "!", "?")) else " ",
                   _typed_question(question)).casefold().replace("’", "'")
@@ -122,30 +124,31 @@ def memory_read_only(question):
             start = stop.end()
         if directive.search(clause, start):
             return False
-        # Resolve "verify X before saving it" in the same order as a direct
-        # save. A standing rule for future saves leaves earlier intent intact.
-        before_write = re.search(
-            r"\bbefore\s+(?:you\s+(?:save|store|record|update)|saving|storing|recording|updating)\b", clause)
-        if before_write:
+        # Pair each "before saving" with its own prerequisite. An earlier
+        # mention of saving a draft cannot qualify the final instruction.
+        read_only = bool(start)
+        for write in before_write.finditer(clause, start):
+            verify = verify_directive.search(clause, start, write.start())
+            prerequisite = clause[verify.start() if verify else start:write.start()]
+            start = write.end()
             # A relative clause such as "what I wrote" can be the object of
             # either verb. Look for a question about the prerequisite itself.
-            prerequisite = clause[:before_write.start()]
             if re.search(r"^\s*(?:what|which|why|where|when|how)\b"
                          r"|\b(?:do|must|should|can|could|will|would) (?:i|we)\b"
                          r"|\b(?:what|which|how) (?:i|we) (?:need to|have to|must|should)\b", prerequisite):
-                return True
-            if re.search(verification, clause):
-                verify = verify_directive.search(prerequisite, start)
-                if not verify:
-                    return True
-                # "Next time, verify" is a rule. In "verify next time's
-                # meeting", the time belongs to the fact being checked.
-                standing_rule = re.search(r"\b(?:in (?:the )?future|from now on|going forward|next time|always|"
-                                          r"every time|each time|whenever)\s*$", clause[:verify.start()])
-                future_saves = re.match(r"\s+(?:(?:all|any)\s+)?future\b", clause[before_write.end():])
-                if not standing_rule and not future_saves:
-                    return False
-        if start:
+                read_only = True
+                continue
+            if not verify:
+                read_only = read_only or bool(re.search(verification, prerequisite))
+                continue
+            # "Next time, verify" is a rule. In "verify next time's
+            # meeting", the time belongs to the fact being checked.
+            standing_rule = re.search(r"\b(?:in (?:the )?future|from now on|going forward|next time|always|"
+                                      r"every time|each time|whenever)\s*$", clause[:verify.start()])
+            future_saves = re.match(r"\s+(?:(?:all|any)\s+)?future\b", clause[write.end():])
+            if not standing_rule and not future_saves:
+                return False
+        if read_only:
             return True
     if re.search(r"\b(?:add|edit|change|move|correct|capture|pin|unpin|link|unlink)\b"
                  r"|\b(?:create|make|write)\b.*\b(?:note|folder|skill|memory)\b", text):
