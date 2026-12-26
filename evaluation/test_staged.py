@@ -261,6 +261,34 @@ class StagedTest(unittest.TestCase):
                 self.assertEqual(memory.note("normal"), "Use concise answers.")
                 self.assertEqual(memory.note("teach"), "Start with an example.")
 
+    def test_scoped_reset_preserves_an_addition_to_a_different_pin(self):
+        def seed(memory):
+            self.assertEqual(memory.save("all", "", "Use metric units."), "")
+            self.assertEqual(memory.save("guide", "", "Show the solution."), "")
+
+        plan = json.dumps({"action": "plan", "tasks": [
+            {"id": "T1", "title": "Add a shared preference", "depends": []},
+            {"id": "T2", "title": "Reset Guide", "depends": ["T1"]}]})
+
+        def propose(scope, text):
+            return json.dumps({"action": "propose", "message": "Update " + scope, "changes": [
+                {"op": "pin", "scope": scope, "text": text}]})
+
+        shared = propose("all", "Use concise answers.")
+        copied = propose("guide", "Show the solution. Give only hints.")
+        guide = propose("guide", "Give only hints.")
+        question = ("Remember that I prefer concise answers in all chats, but reset my Guide preferences "
+                    "and remember that I prefer only hints in Guide mode.")
+        organizer, memory, written = self.drive([plan, shared, copied, guide], [question], memory_setup=seed)
+        combined = "Use metric units.\nUse concise answers."
+        self.assertEqual([p["after"] for p in organizer.state["proposal"]], [combined, "Give only hints."])
+        self.assertIn("reset", self.context_of(written[-1])["lastResult"]["error"])
+        self.assertEqual(memory.note("all"), "Use metric units.")
+        self.assertEqual(memory.note("guide"), "Show the solution.")
+        organizer.approve()
+        self.assertEqual(memory.note("all"), combined)
+        self.assertEqual(memory.note("guide"), "Give only hints.")
+
     def test_repeated_pin_proposal_replans_without_losing_the_staged_preference(self):
         first = {"id": "T1", "title": "Set response preference", "depends": []}
         duplicate = {"id": "T2", "title": "Update all-mode pin", "depends": ["T1"]}

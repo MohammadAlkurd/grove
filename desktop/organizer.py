@@ -295,9 +295,9 @@ class Organizer(QObject):
         self._progress()
         self._dispatch(provider, model)
 
-    def _adding_preference(self):
+    def _adding_preference(self, scope=None):
         request = "\n".join([self._original, *self._corrections])
-        if preference_reset_requested(request):
+        if preference_reset_requested(request, scope=scope):
             return False
         if re.search(r"\b(?:change|update|correct|replace|edit|remove|delete|forget|instead|no longer)\b"
                      r"|\bclear\s+(?:my|the|all|preferences?|pins?)\b", preference_directives(request), re.I):
@@ -720,8 +720,8 @@ class Organizer(QObject):
             if self._adding_preference():
                 propose_description += " Keep the opened text first. Add a short instruction in the tutor's voice."
             else:
-                propose_description += (" For an explicit full reset, replace the old preferences"
-                                        " with only the newly requested instructions.")
+                propose_description += (" For a full reset, omit old text only from that pin."
+                                        " Preserve unrelated preferences on other pins.")
         always = lambda context=None: True
         current_ready = lambda context=None: bool(self._current)
         return ToolRegistry([
@@ -798,10 +798,12 @@ class Organizer(QObject):
         if not self._memory:
             return {"error": "Pinned memory is not available."}
         changes = [_canonical_change(change) for change in changes]
-        if self._adding_preference():
-            # Normalize before duplicate detection and validation so the size
-            # limit, review, and Apply all see exactly the same text.
-            changes = [_preserve_pin(change, self._opened) for change in changes]
+        # A reset in one mode can accompany an addition to another. Normalize
+        # each pin before validation so review and Apply see the same text.
+        for index, change in enumerate(changes):
+            if (isinstance(change, dict) and change.get("op") == "pin"
+                    and self._adding_preference(change.get("scope"))):
+                changes[index] = _preserve_pin(change, self._opened)
         if self._ops_filter is not None:
             rejection = self._ops_filter(changes)
             if rejection:
@@ -831,10 +833,11 @@ class Organizer(QObject):
             return {"error": "Each task must make a change. Replan without redundant edits."}
         # A model can copy the whole pin back despite an explicit reset.
         # Ask for a corrected replacement before offering that edit for review.
-        if (len(self._tasks) == 1 and not self._corrections
-                and preference_reset_requested(self._original, full=True)):
-            item = prepared["review"][0]
-            if item["action"] == "pin":
+        if not self._corrections:
+            for change, item in zip(changes, prepared["review"][len(self._staged_ops):]):
+                if item["action"] != "pin" or not preference_reset_requested(
+                        self._original, scope=change["scope"], full=True):
+                    continue
                 before, after = item["before"], item["after"]
                 copied = before and after.startswith(before) and before not in self._original
                 if copied or after == self._original:

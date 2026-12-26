@@ -203,10 +203,12 @@ def memory_read_only(question):
         r"|\b(?:use|apply|follow|read)\b[^.!?]{0,60}\b(?:skills?|procedures?)\b", text))
 
 
-_PREFERENCE_RESET = (r"reset\s+(?:(?:my|the|all|saved|existing|user|response|normal|teach|guide)\s+)*"
-                     r"(preferences?|pins?)\b")
+_PREFERENCE_MODE = r"(?:all|normal|teach(?:ing)?|guided?)"
+_PREFERENCE_RESET = (rf"reset\s+(?:(?:my|the|saved|existing|user|response|{_PREFERENCE_MODE}"
+                     r"(?:[ -](?:modes?|chats?))?)\s+)*(preferences?|pins?)\b"
+                     rf"(?:\s+(?:for|in)\s+(?:the\s+)?{_PREFERENCE_MODE}[ -](?:modes?|chats?)\b)?")
 _PREFERENCE_LEAD = r"(?:(?:can|could|will|would) you\s+)?(?:please\s+)?"
-_PREFERENCE_SCOPE = r"\b(all|normal|teach(?:ing)?|guided?)[ -](?:chats?|modes?)\b"
+_PREFERENCE_SCOPE = rf"\b({_PREFERENCE_MODE})[ -](?:chats?|modes?|preferences?|pins?)\b"
 _PREFERENCE_COMMAND = (r"(?:reset|remember|save|store|record|change|update|correct|replace|edit|"
                        r"remove|delete|forget|clear|add)\b")
 _PREFERENCE_REFUSAL = r"\b(?:do not|don['’]?t|never|stop)\s+" + _PREFERENCE_COMMAND
@@ -245,17 +247,22 @@ def preference_scopes(text):
     return tuple(dict.fromkeys(aliases.get(name, name) for name in names))
 
 
-def preference_reset_requested(text, *, full=False):
+def preference_reset_requested(text, *, scope=None, full=False):
     text = preference_directives(text)
-    reset = re.search(
+    resets = re.finditer(
         r"(?:^|[.!?;:,\n]|\b(?:then|and|but|however|please)\b)\s*" + _PREFERENCE_LEAD + _PREFERENCE_RESET,
         text, re.I)
-    if not full or not reset:
-        return bool(reset)
-    # A reset of one preference can legitimately retain the rest of a pin.
-    return reset[1].lower().endswith("s") and bool(re.match(
-        r"\s*[,.;]?\s*(?:and\s+)?(?:then\s+)?(?:please\s+)?(?:remember|save|store|record)\b",
-        text[reset.end():], re.I))
+    for reset in resets:
+        # Only the reset phrase sets its target. A later addition can name another pin.
+        targets = preference_scopes(reset.group())
+        if scope and targets and scope not in targets:
+            continue
+        # A reset of one preference can legitimately retain the rest of a pin.
+        if not full or (reset[1].lower().endswith("s") and re.match(
+                r"\s*[,.;]?\s*(?:and\s+)?(?:then\s+)?(?:please\s+)?(?:remember|save|store|record)\b",
+                text[reset.end():], re.I)):
+            return True
+    return False
 
 
 def _response_preference_request(question):
