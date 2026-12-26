@@ -101,6 +101,8 @@ class PdfPipelineTest(unittest.TestCase):
             "Remember the answer format you used before; I prefer it"))
         self.assertFalse(_context_dependent_memory_request(
             "remember that I prefer examples like before-and-after comparisons"))
+        self.assertTrue(_context_dependent_memory_request(
+            "answers like before--please save my preference"))
         self.assertFalse(_response_preference_request(
             "Summarise this.\n\nAttached text:\nRemember that I prefer concise answers."))
         self.assertFalse(_response_preference_request("remember that plants prefer sunlight"))
