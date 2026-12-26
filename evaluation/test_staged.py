@@ -233,11 +233,12 @@ class StagedTest(unittest.TestCase):
         reset = "Reset my preferences and remember that I prefer concise answers in all chats."
         copied_pin = "Use metric units. Prefer concise answers in all chats."
         for request, copied in ((reset, None), (reset, copied_pin), (reset, reset),
+                                (reset.replace(" and remember", ", then remember"), ""),
                                 (reset.replace(" and remember", ", then remember"), copied_pin),
                                 (reset.replace(" and remember", " and then remember"), copied_pin)):
             with self.subTest(request=request, copied=copied):
                 steps = [plan]
-                if copied:
+                if copied is not None:
                     steps.append(propose(copied))
                 steps.append(propose("Use concise answers."))
                 organizer, memory, written = self.drive(steps, [request], memory_setup=seed)
@@ -245,7 +246,7 @@ class StagedTest(unittest.TestCase):
                 self.assertEqual(memory.note("all"), "Use metric units.")
                 self.assertEqual(organizer.state["proposal"][0]["before"], "Use metric units.")
                 self.assertEqual(organizer.state["proposal"][0]["after"], "Use concise answers.")
-                if copied:
+                if copied is not None:
                     self.assertIn("reset", self.context_of(written[2])["lastResult"]["error"])
                     organizer.discard()
                     self.assertEqual(memory.note("all"), "Use metric units.")
@@ -280,8 +281,8 @@ class StagedTest(unittest.TestCase):
             self.assertEqual(memory.save("guide", "", "Show the solution."), "")
 
         plan = json.dumps({"action": "plan", "tasks": [
-            {"id": "T1", "title": "Add a shared preference", "depends": []},
-            {"id": "T2", "title": "Reset Guide", "depends": ["T1"]}]})
+            {"id": "T1", "title": "Update pin:all", "depends": []},
+            {"id": "T2", "title": "Replace pin:guide", "depends": ["T1"]}]})
 
         def propose(scope, text):
             return json.dumps({"action": "propose", "message": "Update " + scope, "changes": [
@@ -293,6 +294,12 @@ class StagedTest(unittest.TestCase):
         question = ("Remember that I prefer concise answers in all chats, but reset my Guide preferences "
                     "and remember that I prefer only hints in Guide mode.")
         organizer, memory, written = self.drive([plan, shared, copied, guide], [question], memory_setup=seed)
+        self.assertEqual(self.context_of(written[0])["original"], question)
+        hint = written[0]["messages"][-1]["content"]
+        self.assertIn('"title": "Update pin:all"', hint)
+        self.assertIn('"title": "Replace pin:guide"', hint)
+        self.assertIn("Current pin tasks only: pin:all", written[1]["messages"][-1]["content"])
+        self.assertIn("Current pin tasks only: pin:guide", written[-1]["messages"][-1]["content"])
         combined = "Use metric units.\nUse concise answers."
         self.assertEqual([p["after"] for p in organizer.state["proposal"]], [combined, "Give only hints."])
         self.assertIn("reset", self.context_of(written[-1])["lastResult"]["error"])
@@ -301,6 +308,23 @@ class StagedTest(unittest.TestCase):
         organizer.approve()
         self.assertEqual(memory.note("all"), combined)
         self.assertEqual(memory.note("guide"), "Give only hints.")
+
+    def test_duplicate_final_reset_task_uses_the_validated_replacement_once(self):
+        plan = json.dumps({"action": "plan", "tasks": [
+            {"id": "T1", "title": "Replace pin:all", "depends": []},
+            {"id": "T2", "title": "Set pin:all to concise answers", "depends": ["T1"]}]})
+        proposal = json.dumps({"action": "propose", "message": "Replace pin:all", "changes": [
+            {"op": "pin", "scope": "all", "text": "Use concise answers."}]})
+        request = "Reset my preferences, then remember that I prefer concise answers in all chats."
+        organizer, memory, written = self.drive(
+            [plan, proposal, proposal], [request],
+            memory_setup=lambda memory: memory.save("all", "", "Use metric units."))
+        self.assertEqual(len(written), 3)
+        self.assertEqual(len(organizer.state["tasks"]), 1)
+        self.assertEqual([item["after"] for item in organizer.state["proposal"]], ["Use concise answers."])
+        self.assertEqual(memory.note("all"), "Use metric units.")
+        organizer.approve()
+        self.assertEqual(memory.note("all"), "Use concise answers.")
 
     def test_repeated_pin_proposal_replans_without_losing_the_staged_preference(self):
         first = {"id": "T1", "title": "Set response preference", "depends": []}
