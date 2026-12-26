@@ -199,6 +199,49 @@ class PdfPipelineTest(unittest.TestCase):
 
 
 
+    def test_pdf_skill_native_fallback_keeps_the_catalog_and_all_pages(self):
+        from desktop.grove import ChatBridge
+        from desktop.memory import PinnedMemory
+        from evaluation.test_tutor import make_server
+
+        memory = PinnedMemory(self.root / "procedures.db")
+        bridge = ChatBridge(memory=memory)
+        self.addCleanup(bridge.close)
+        bridge.organizer.reviewStudySkills()
+        bridge.organizer.approve()
+        head = memory.head()
+        for index, reply in enumerate(('{"action":"read_skill","id":"s1"}', '{"action":"ready"}',
+                                       '{"action":"memory","changes":[]}', 'bad reply')):
+            with self.subTest(reply=reply):
+                written = []
+                server = make_server(["", reply], written)
+                self.addCleanup(server.server_close)
+                self.addCleanup(server.shutdown)
+                outcome = {}
+                bridge._course.route(
+                    index, {"api": "openai", "port": server.server_port}, "demo", "Summarise chapter 4",
+                    lambda session, error: outcome.update(session=session, error=error),
+                    course=True, shelf=[dict(self.doc, id="shpipe", kind="pdf")], native_tools=True)
+                deadline = time.time() + 8
+                while time.time() < deadline and not outcome:
+                    QTest.qWait(30)
+                self.assertEqual(outcome.get("error"), "")
+                self.assertEqual(len(written), 2)
+                self.assertEqual({t["function"]["name"] for t in written[0]["tools"]},
+                                 {"grove_ready", "grove_read_skill"})
+                self.assertNotIn("tools", written[1])
+                for body in written:
+                    prompt = body["messages"][0]["content"]
+                    self.assertIn("Read and summarize a PDF", prompt)
+                    self.assertNotIn("Match every requested topic", prompt)
+                    self.assertNotIn("canStage", prompt)
+                session = outcome["session"]
+                self.assertEqual([page["page"] for page in session["bookPages"]], [5, 6, 7])
+                self.assertEqual([n["title"] for n in session["records"].values()],
+                                 ["Read and summarize a PDF"] if index == 0 else [])
+                self.assertNotIn("directChange", session)
+                self.assertEqual(memory.head(), head)
+
     def test_injected_tool_call_preserves_document_evidence(self):
         from desktop.grove import ChatBridge
         from desktop.memory import PinnedMemory
@@ -1590,7 +1633,8 @@ class PdfPipelineTest(unittest.TestCase):
         self.assertTrue(any("malformed tool arguments" in str(item.get("summary")) for item in activity), activity)
 
 
-    def _run_fileguard(self, question, database, shelf=None, titles=("Hello", "Hello")):
+    def _run_fileguard(self, question, database, shelf=None, titles=("Hello", "Hello"), skills=False,
+                       skill_error=False):
         import threading
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
         written = []
@@ -1611,7 +1655,14 @@ class PdfPipelineTest(unittest.TestCase):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 written.append(body)
                 count = len([entry for entry in written if entry.get("stream")])
-                if 0 < count <= len(titles) and titles[count - 1]:
+                if skills:
+                    count -= 1
+                if skills and count == 0:
+                    if skill_error:
+                        self.send_error(503)
+                        return
+                    payload = native_chunks("grove_read_skill", json.dumps({"id": "s1"}))
+                elif 0 < count <= len(titles) and titles[count - 1]:
                     title = titles[count - 1]
                     payload = native_chunks("latex_create_pdf", json.dumps({"source": "hello" + str(count), "title": title}))
                 else:
@@ -1644,17 +1695,49 @@ class PdfPipelineTest(unittest.TestCase):
         from desktop.memory import PinnedMemory
         bridge = ChatBridge(memory=PinnedMemory(self.root / database))
         self.addCleanup(bridge.close)
+        if skills:
+            bridge.organizer.reviewStudySkills()
+            bridge.organizer.approve()
         outcome = {}
         activity = []
         bridge._course.route(0, {"api": "openai", "port": server.server_port}, "demo", question,
                              lambda session, error: outcome.update(session=session, error=error),
-                             course=False, mcp=True, flow=FakeFlow(), invocations=activity,
+                             course=skills, mcp=True, flow=FakeFlow(), invocations=activity,
                              native_tools=True, shelf=shelf)
         deadline = time.time() + 8
         while time.time() < deadline and "session" not in outcome and "error" not in outcome:
             QTest.qWait(30)
         self.assertIn("session", outcome, (outcome, activity))
         return calls, activity, outcome, written
+
+    def test_native_exam_reads_one_skill_then_exports_with_pages_and_receipt(self):
+        question = "Create a PDF exam based only on pages 1 and 2. Include two short questions and a separate answer key."
+        calls, activity, outcome, written = self._run_fileguard(
+            question, "exam-skills.db", shelf=[dict(self.doc, id="fixture", kind="pdf")], skills=True)
+        self.assertEqual(len(calls), 1, activity)
+        select, export = [body for body in written if body.get("stream")]
+        self.assertEqual({t["function"]["name"] for t in select["tools"]}, {"grove_ready", "grove_read_skill"})
+        self.assertEqual({t["function"]["name"] for t in export["tools"]}, {"grove_ready", "latex_create_pdf"})
+        self.assertIn("Map each question", str(export))
+        self.assertNotIn("Match every requested topic", str(export))
+        self.assertIn("fishing village", export["messages"][-1]["content"])
+        self.assertIn("market expanded", export["messages"][-1]["content"])
+        self._check_pdf_receipt(question, outcome["session"], "Created hello.pdf (1 page).")
+
+    def test_failed_skill_selection_keeps_the_requested_export(self):
+        question = "Create a PDF exam based only on pages 1 and 2."
+        calls, activity, outcome, written = self._run_fileguard(
+            question, "exam-skill-error.db", shelf=[dict(self.doc, id="fixture", kind="pdf")],
+            skills=True, skill_error=True)
+        self.assertEqual(len(calls), 1, activity)
+        select, export = [body for body in written if body.get("stream")]
+        self.assertIn("grove_read_skill", str(select))
+        self.assertNotIn("grove_read_skill", str(export))
+        self.assertIn("fishing village", export["messages"][-1]["content"])
+        self.assertIn("market expanded", export["messages"][-1]["content"])
+        self.assertNotIn("Skill selection failed", str(export))
+        self.assertTrue(any(row.get("error") for row in activity))
+        self._check_pdf_receipt(question, outcome["session"], "Created hello.pdf (1 page).")
 
     def test_native_exam_receives_the_requested_pages_before_creation(self):
         question = ("Create a PDF exam based only on pages 1 and 2. "

@@ -134,6 +134,15 @@ Item {
                         }
                     }
                 }
+                Btn {
+                    objectName: "reviewStudySkills"
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    text: "Review study skills"
+                    tip: "Preview skills for reading PDFs, creating exams and checking sources."
+                    size: 13; ink: app.green; over: app.hover
+                    enabled: !!chat.organizer && !chat.sessionState.busy
+                    onClicked: chat.organizer.reviewStudySkills()
+                }
                 Note {
                     visible: !store.prefs.shared && !store.prefs.memory
                     anchors.horizontalCenter: parent.horizontalCenter

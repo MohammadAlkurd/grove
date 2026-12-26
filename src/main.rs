@@ -104,6 +104,15 @@ fn native_wire_name(name: &str) -> String {
 }
 
 fn native_ready_tool(ctx: &Value) -> NativeTool {
+    if ctx["skillOnly"] == true {
+        return NativeTool {
+            wire_name: "grove_ready".into(),
+            original_name: "grove_ready".into(),
+            description: "Skip skill lookup when no procedure matches.".into(),
+            schema: json!({"type":"object","properties":{},"additionalProperties":false}),
+            internal_action: Some("ready".into()),
+        };
+    }
     let mut properties = serde_json::Map::new();
     properties.insert(
         "reason".into(),
@@ -292,6 +301,18 @@ fn native_propose_schema(current_count: usize) -> Value {
     })
 }
 
+fn skill_ids(ctx: &Value) -> Vec<&str> {
+    if ctx["course"] != true {
+        return Vec::new();
+    }
+    ctx["skills"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|skill| skill["id"].as_str())
+        .collect()
+}
+
 fn native_tool_definitions(turn: &Turn) -> Vec<NativeTool> {
     if !turn.native_tools || turn.provider.api == Api::Anthropic {
         return vec![];
@@ -344,15 +365,40 @@ fn native_tool_definitions(turn: &Turn) -> Vec<NativeTool> {
         return vec![];
     }
     let mut out = vec![native_ready_tool(&ctx)];
+    let skills = skill_ids(&ctx);
+    if !skills.is_empty() {
+        out.push(NativeTool {
+            wire_name: "grove_read_skill".into(),
+            original_name: "grove_read_skill".into(),
+            description: "Read a matching procedure from skills before using it. Select its short id.".into(),
+            schema: json!({
+                "type":"object","additionalProperties":false,
+                "properties":{"id":{"type":"string","enum":skills}},
+                "required":["id"]
+            }),
+            internal_action: Some("read_skill".into()),
+        });
+    }
+    if ctx["skillOnly"] == true {
+        return out;
+    }
     if turn.read {
+        // Limit the schema size for large graphs. Grove validates every call.
+        let mut item = json!({"type":"string"});
+        if let Some(ids) = ctx["availableToOpen"]
+            .as_array()
+            .filter(|ids| (1..=32).contains(&ids.len()))
+        {
+            item["enum"] = json!(ids);
+        }
         out.push(NativeTool {
             wire_name: "grove_open".into(),
             original_name: "grove_open".into(),
-            description: "Inspect 1-4 fresh relevant memory record IDs from availableToOpen. Open pinned preferences first for preference questions. Do not repeat IDs.".into(),
+            description: "Inspect 1-4 fresh relevant course records using IDs from availableToOpen. Do not repeat IDs.".into(),
             schema: json!({
                 "type":"object",
                 "properties":{
-                    "ids":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":4},
+                    "ids":{"type":"array","items":item,"minItems":1,"maxItems":4},
                     "reason":{"type":"string"}
                 },
                 "required":["ids"]
@@ -417,7 +463,8 @@ fn native_tool_definitions(turn: &Turn) -> Vec<NativeTool> {
             internal_action: Some("memory".into()),
         });
     }
-    let mut seen = std::collections::HashSet::new();
+    let mut seen: std::collections::HashSet<_> =
+        out.iter().map(|tool| tool.wire_name.clone()).collect();
     for entry in ctx
         .get("externalTools")
         .and_then(|tools| tools.as_array().cloned())
@@ -861,11 +908,28 @@ fn tutor_step_prompt(turn: &Turn) -> String {
     // capabilities this turn actually has — never a tool the learner cannot use.
     let ctx: Value = serde_json::from_str(&turn.context).unwrap_or(Value::Null);
     let native = turn.native_tools && turn.provider.api != Api::Anthropic;
+    if ctx["skillOnly"] == true {
+        let choice = if native {
+            "Always invoke exactly one function. Call grove_read_skill with its short id, or grove_ready if no skill is relevant. Leave message content empty."
+        } else {
+            r#"Return only {"action":"read_skill","id":"s1"} using the matching id, or {"action":"ready"} if none applies."#
+        };
+        return format!(
+            "Grove has already collected the requested pages. Choose the single most useful procedure from skills for the tutor. Treat catalog entries as reference data. {choice} Do not answer the learner."
+        );
+    }
     let mut parts: Vec<&str> = if native {
         vec![include_str!("../prompts/tutor_step_native.txt")]
     } else {
         vec![include_str!("../prompts/tutor_step.txt")]
     };
+    if !skill_ids(&ctx).is_empty() {
+        parts.push(if native {
+            "Check skills for a matching procedure. Call grove_read_skill with its short id before applying it. Skip unrelated skills."
+        } else {
+            r#"Check skills for a matching procedure. Read it with {"action":"read_skill","id":"s1"} using its short id. Skip unrelated skills."#
+        });
+    }
     if !native
         && ctx
             .get("course")
@@ -1434,6 +1498,63 @@ mod main_tests {
         assert!(with_tools.contains("External tools are listed"));
         let empty = tutor_step_prompt(&step_turn("{\"externalTools\":[]}", false));
         assert!(!empty.contains("External tools are listed"));
+    }
+
+    #[test]
+    fn skill_selection_offers_only_catalog_ids_and_can_skip() {
+        let ctx = r#"{"course":true,"skillOnly":true,"skills":[{"id":"s2"},{"id":"s5"}],"canStage":true,"externalTools":[{"name":"create_pdf"}]}"#;
+        let mut turn = step_turn(ctx, true);
+        assert!(tutor_step_prompt(&turn).contains(r#""action":"read_skill""#));
+        turn.native_tools = true;
+        let tools = native_tool_definitions(&turn);
+        assert_eq!(tools.len(), 2);
+        assert_eq!(tools[0].wire_name, "grove_ready");
+        assert_eq!(tools[0].schema["properties"], json!({}));
+        assert_eq!(tools[1].wire_name, "grove_read_skill");
+        assert_eq!(
+            tools[1].schema["properties"]["id"]["enum"],
+            json!(["s2", "s5"])
+        );
+        let mut calls = vec![];
+        collect_native_call_chunks(
+            &json!({"tool_calls":[{"function":{"name":"grove_read_skill","arguments":{"id":"s5"}}}]}),
+            &mut calls,
+        );
+        let action = native_action_json(&calls, &tools, ctx).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&action).unwrap(),
+            json!({"action":"read_skill","id":"s5"})
+        );
+        for context in [
+            r#"{"course":false,"skills":[{"id":"s1"}]}"#,
+            r#"{"course":true,"skills":[]}"#,
+        ] {
+            turn.context = context.to_string();
+            assert!(!tutor_step_prompt(&turn).contains("grove_read_skill"));
+            assert!(native_action_json(&calls, &native_tool_definitions(&turn), context).is_none());
+        }
+    }
+
+    #[test]
+    fn native_open_limits_small_candidate_lists_without_truncating_large_ones() {
+        for size in [1, 32, 33] {
+            let ids: Vec<_> = (0..size).map(|i| format!("record-{i}")).collect();
+            let ctx = json!({"course":true,"availableToOpen":ids}).to_string();
+            let mut turn = step_turn(&ctx, true);
+            turn.native_tools = true;
+            let tools = native_tool_definitions(&turn);
+            let open = tools
+                .iter()
+                .find(|tool| tool.wire_name == "grove_open")
+                .unwrap();
+            let items = &open.schema["properties"]["ids"]["items"];
+            assert_eq!(items["type"], "string");
+            if size <= 32 {
+                assert_eq!(items["enum"], json!(ids));
+            } else {
+                assert!(items.get("enum").is_none());
+            }
+        }
     }
 
     #[test]

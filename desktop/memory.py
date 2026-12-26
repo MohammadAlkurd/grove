@@ -460,8 +460,8 @@ class PinnedMemory:
         except (OSError, sqlite3.Error):
             return None
 
-    def graph_map(self):
-        """Reachable nodes from root only; UI-only overview, never fed to the agent."""
+    def graph_map(self, *, skill_hints=False):
+        """Local graph of reachable nodes. Only explicit skill headers can become catalog hints."""
         if self._broken():
             return {"nodes": [], "edges": []}
         try:
@@ -471,14 +471,23 @@ class PinnedMemory:
                     """WITH RECURSIVE reach(id) AS (
                          SELECT 'root' UNION
                          SELECT e.child FROM edges e JOIN reach r ON e.parent=r.id)
-                       SELECT n.id, n.title, n.kind FROM nodes n JOIN reach r ON n.id=r.id""").fetchall()
+                       SELECT n.id, n.title, n.kind,
+                              CASE WHEN ? AND n.kind='skill' AND n.content LIKE 'Use when:%'
+                                   THEN substr(n.content, 10, 140) END
+                       FROM nodes n JOIN reach r ON n.id=r.id""", (skill_hints,)).fetchall()
                 edges = db.execute(
                     """WITH RECURSIVE reach(id) AS (
                          SELECT 'root' UNION
                          SELECT e.child FROM edges e JOIN reach r ON e.parent=r.id)
                        SELECT e.parent, e.child FROM edges e
                        WHERE e.parent IN (SELECT id FROM reach) AND e.child IN (SELECT id FROM reach)""").fetchall()
-                return {"nodes": [{"id": r[0], "title": r[1], "kind": r[2]} for r in rows],
+                nodes = []
+                for node_id, title, kind, hint in rows:
+                    node = {"id": node_id, "title": title, "kind": kind}
+                    if hint:
+                        node["when"] = hint.splitlines()[0].strip()
+                    nodes.append(node)
+                return {"nodes": nodes,
                         "edges": [{"parent": e[0], "child": e[1]} for e in edges]}
             finally:
                 db.close()

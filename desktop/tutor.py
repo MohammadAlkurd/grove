@@ -38,6 +38,7 @@ def _is_context_overflow(error):
 
 ROUTE_OPEN_ROUNDS = 4
 ROUTE_OPEN_PER_ROUND = 4
+SKILL_CATALOG_LIMIT = 8
 
 # Mechanical document coverage: extraction and compression batch sizes are
 # deliberately conservative because the local runtime may only have an 8k
@@ -116,7 +117,14 @@ def memory_read_only(question):
             return not directive.search(clause, lookup.end())
         if directive.search(clause):
             return False
-    return False
+    # A request to apply a saved procedure or verify evidence gives no
+    # instruction to write back the result. Keep compound edits available.
+    if re.search(r"\b(?:add|edit|change|move|correct|capture|pin|unpin|link|unlink)\b"
+                 r"|\b(?:create|make|write)\b.*\b(?:note|folder|skill|memory)\b", text):
+        return False
+    return _file_only_pdf_request(text) or bool(re.search(
+        r"\b(?:verify|cross[ -]check|fact[ -]check)\b"
+        r"|\b(?:use|apply|follow|read)\b[^.!?]{0,60}\b(?:skills?|procedures?)\b", text))
 
 
 def _response_preference_request(question):
@@ -902,7 +910,8 @@ def _exam_instruction(question, pdf_count, exam_source):
             r"\b(?:include|with|and|add|plus)\s+(?:a\s+)?separate answer[ -]key\b",
             _typed_question(question), re.I) and not re.search(
                 r"\b(?:no|not|never|without|avoid|skip|omit|don't|don’t)\b", _typed_question(question), re.I):
-        layout = ("Create ONE complete PDF in this call. Put ALL questions together in one list. "
+        layout = ("Create ONE complete PDF in this call. The first list must contain questions only. "
+                  "Never put answers beside the questions. "
                   "Unless the learner specifies another layout, after the last question use \\newpage once "
                   "and put the numbered answer key in the SAME document. "
                   "Source page numbers identify evidence, not output pages.")
@@ -1294,6 +1303,13 @@ def _filter_node(node, foreign):
     return visible
 
 
+def _available_skills(state):
+    """Offer one procedure per turn, with stable IDs across native fallback."""
+    if not state["course"] or state.get("read_skill") or state.get("skill_skipped"):
+        return {}
+    return {key: node for key, node in state["skills"].items() if node["id"] not in state["opened"]}
+
+
 def course_ops_allowed(ops):
     """The missing-rule capture path may only ever add new course content:
     create operations for notes or folders (optionally nested). No pins,
@@ -1415,36 +1431,48 @@ class CourseMemory(QObject):
         return json.dumps([injected.get("api"), injected.get("port"), injected.get("cloud"),
                            injected.get("account_id", ""), model]), injected
 
-    def _visible_ids(self, opened):
+    def _visible_ids(self, state):
+        """Open navigates knowledge. Explicit course codes retain the existing
+        deterministic preflight for their matching procedures."""
         visible = set()
-        for node in opened.values():
+        for node in state["opened"].values():
             for child in node["children"]:
                 if child["id"] == "pinned" or child["id"].startswith("pin:"):
                     continue  # course routing never enters the preference branch
+                if child.get("kind") == "skill" and (state.get("mcp") or child["id"] not in state.get("course_targets", ())):
+                    continue
                 visible.add(child["id"])
-        return visible
+        return visible - state.get("foreign", set())
+
+    def _fresh_ids(self, state):
+        visible = self._visible_ids(state)
+        if state.get("mcp"):
+            # Direct matches can also open their ancestors in the same round.
+            visible.update(state.get("candidate_ids", ()))
+        return visible - set(state["opened"])
 
     def _registry(self, state):
-        """Bounded read-only tool surface for the preflight: the only tool is a
-        visibility-checked open that can never reach the pinned branch."""
+        """Read visible records or a procedure from this turn's skill catalog."""
         from desktop.tools import Tool, ToolRegistry
 
-        def opened_ids():
-            return set(state["opened"])
-
-        def visible_ids():
-            visible = set()
-            for node in state["opened"].values():
-                for child in node["children"]:
-                    visible.add(child["id"])
-            return visible
-
         def available(context=None):
-            return bool(visible_ids() - opened_ids()) and state["rounds"] < ROUTE_OPEN_ROUNDS
+            return (not state.get("skill_only") and bool(self._fresh_ids(state))
+                    and state["rounds"] < ROUTE_OPEN_ROUNDS)
+
+        def read_skill(args, context=None):
+            entry = _available_skills(state).get(args["id"])
+            if not entry:
+                return {"error": "Choose an unread id from skills."}
+            node = self._memory.inspect_node(entry["id"])
+            if not node or node["kind"] != "skill" or self._memory.head() != state["head"]:
+                return {"error": "This skill is no longer available."}
+            state["opened"][node["id"]] = _filter_node(_visible_node(node), state["foreign"])
+            state["read_skill"] = node["id"]
+            return {"opened": [node["title"]]}
 
         def do_open(args, context=None):
             foreign = state.get("foreign") or set()
-            visible = visible_ids() - foreign
+            visible = self._visible_ids(state)
             fresh = []
             targets = []
             candidates = state.get("candidate_ids") or set()
@@ -1498,19 +1526,26 @@ class CourseMemory(QObject):
             name="open", description="Read 1-4 fresh visible course records.",
             input_schema=schema, roles=frozenset({"tutor"}),
             effect="read", approval=False, retryable=False, result_type="json",
-            available=available, execute=do_open)])
+            available=available, execute=do_open), Tool(
+            name="read_skill", description="Read one reusable procedure from skills by its short id.",
+            input_schema={"type": "object", "required": ["id"], "properties": {
+                "id": {"type": "string", "enum": list(state["skills"])}}},
+            roles=frozenset({"tutor"}), effect="read", approval=False, retryable=False, result_type="json",
+            available=lambda _: bool(_available_skills(state)), execute=read_skill)])
 
     def _topic_lookup(self, question, messages):
         """Deterministic LOCAL lookup over the graph map — titles/edges/content
-        never leave the machine. Returns {"targets", "foreign", "matched"}:
+        are searched on this machine. Returns targets, foreign, matched, knowledge and skills:
         targets are shallow-first ids (with the ancestors needed to reach them),
         foreign is the set of unrelated coded-branch ids to hide from routing
         when the learner explicitly changed subject, matched are the directly
-        matched record ids (strongest first) for topicMatches and fallback."""
+        matched record ids (strongest first) for topicMatches and fallback.
+        Knowledge excludes procedures when the model chooses its own sources.
+        Only skill titles and optional Use when headers go in the catalog."""
         empty = {"targets": [], "foreign": set(), "matched": []}
         if not self._memory:
             return empty
-        graph = self._memory.graph_map()
+        graph = self._memory.graph_map(skill_hints=True)
         nodes = {n["id"]: n for n in graph["nodes"]}
 
         def pinnedish(node_id):
@@ -1562,7 +1597,7 @@ class CourseMemory(QObject):
             if node_id == "root":
                 continue
             node = nodes.get(node_id)
-            if not node:
+            if not node or node["kind"] == "skill":
                 continue
             leading = _leading_code(node["title"])
             own_code = set(leading) if leading else set()
@@ -1577,7 +1612,7 @@ class CourseMemory(QObject):
                 if node_id == "root" or scanned >= 150:
                     continue
                 node = nodes.get(node_id)
-                if not node or node.get("kind") not in ("note", "skill"):
+                if not node or node.get("kind") != "note":
                     continue
                 scanned += 1
                 full = self._memory.inspect_node(node_id)
@@ -1647,7 +1682,18 @@ class CourseMemory(QObject):
                 cursor = parent_of.get(cursor)
         with_ancestors.sort(key=lambda n: depth.get(n, 99))
         matched = [n for n in topic_matches + code_matches if n in set(with_ancestors)]
-        return {"targets": with_ancestors, "foreign": foreign, "matched": matched}
+        skills = [nodes[i] for i in depth if i not in foreign and nodes[i]["kind"] == "skill"
+                  and (not codes or not _leading_code(nodes[i]["title"]) or i in code_matches)]
+
+        def relevance(node):
+            terms = _tokens(node["title"] + " " + node.get("when", ""))
+            return (node["id"] in code_matches, len(q_tokens.intersection(terms)))
+
+        skills.sort(key=relevance, reverse=True)
+        catalog = {f"s{number}": node for number, node in enumerate(skills[:SKILL_CATALOG_LIMIT], 1)}
+        return {"targets": with_ancestors, "foreign": foreign, "matched": matched, "skills": catalog,
+                "skills_only_folder": all(nodes[i]["kind"] == "skill" for i in children.get("skills", ())),
+                "knowledge": [i for i in matched if nodes[i]["kind"] != "skill"]}
 
     def _course_targets(self, question, messages):
         return self._topic_lookup(question, messages)["targets"]
@@ -1663,10 +1709,7 @@ class CourseMemory(QObject):
         while True:
             if state["rounds"] >= ROUTE_OPEN_ROUNDS:
                 return
-            visible = set()
-            for node in state["opened"].values():
-                for child in node["children"]:
-                    visible.add(child["id"])
+            visible = self._visible_ids(state)
             batch = sorted((visible & needed) - set(state["opened"]))
             if not batch:
                 return
@@ -1711,7 +1754,7 @@ class CourseMemory(QObject):
         cached_reused = set()
         if course and not mcp and chat.head and chat.head == head and chat.records:
             for node_id, node in chat.records.items():
-                if node_id != "root" and node_id not in foreign:
+                if node_id != "root" and node_id not in foreign and node.get("kind") != "skill":
                     opened[node_id] = _filter_node(node, foreign)
                     cached_reused.add(node_id)
         # course shelf: per-chat temporary material, listed like book records
@@ -1733,6 +1776,7 @@ class CourseMemory(QObject):
         state = {"shelf": shelf_items, 
             "viewing": viewing if isinstance(viewing, dict) else None,
             "process": None, "timer": None, "opened": opened, "rounds": 0,
+            "skills": lookup.get("skills", {}), "head": head, "foreign": foreign,
             "injected_call": injected_call if isinstance(injected_call, dict) else None,
             "keep_thinking": bool(keep_thinking),
             "interrupted_thinking": str(interrupted_thinking or "")[:THINKING_INTERRUPT_CHARS],
@@ -1775,17 +1819,28 @@ class CourseMemory(QObject):
         def finish(session, error="", decision=None):
             if self._routes.get(index) is not state:
                 return  # superseded, cancelled or invalidated while in flight
-            self._routes.pop(index, None)
             state["generation"] += 1  # invalidate every pending closure
             timer.stop()
-            timer.deleteLater()
-            state["timer"] = None
             proc = state.get("process")
             if proc:
                 state["process"] = None
                 if proc.state() != QProcess.NotRunning:
                     proc.kill()
                 proc.deleteLater()
+            if state.get("skill_only"):
+                # A failed optional choice must not skip a requested export or
+                # turn a complete extraction into a partial-coverage warning.
+                invocation = state.get("invocation")
+                if invocation and invocation.get("running"):
+                    _close_invocation(invocation)
+                    invocation["error"] = error
+                    invocation["summary"] = "Skill selection failed"
+                state["skill_skipped"] = True
+                pipe_continue_or_finish(state.pop("skill_only"))
+                return
+            self._routes.pop(index, None)
+            timer.deleteLater()
+            state["timer"] = None
             # whatever was genuinely consulted at this revision survives even a
             # failed or malformed lookup: the active set never falls back to
             # stale content, but deterministic finds are not thrown away either
@@ -1794,8 +1849,12 @@ class CourseMemory(QObject):
             # Keep inspected candidates in the router cache, not in the tutor prompt.
             keep = (decision or {}).get("keep")
             explicit = isinstance(keep, list) and all(isinstance(i, str) for i in keep)
-            if not explicit:
-                keep = state.get("course_targets", []) if not error else []
+            if explicit:
+                keep = [state["skills"][i]["id"] if i in state["skills"] else i for i in keep]
+            else:
+                keep = list(state.get("course_targets", [])) if not error else []
+                if not error and state.get("read_skill"):
+                    keep.append(state["read_skill"])
                 # with MCP on the deterministic fallback applies only among
                 # records actually opened this turn
                 if mcp:
@@ -1936,7 +1995,7 @@ class CourseMemory(QObject):
         read_only = memory_read_only(question)
 
         def can_handoff():
-            if not course or not self._memory or read_only:
+            if not course or not self._memory or read_only or state.get("skill_only"):
                 return False
             capture = self._bridge._captures.get(index)
             if capture is not None and capture.state().get("status") in ("requested", "planning", "pending_approval"):
@@ -1966,15 +2025,16 @@ class CourseMemory(QObject):
                 finish({"records": dict(state["opened"]), "lookupExhausted": True})
                 return
             opened_now = state["opened"]
-            visible = set()
-            for node in opened_now.values():
-                for child in node["children"]:
-                    visible.add(child["id"])
-            visible -= state.get("foreign") or set()
-            fresh = sorted(visible - set(opened_now))
-            can_read = bool(fresh) and state["rounds"] < ROUTE_OPEN_ROUNDS
+            fresh = sorted(self._fresh_ids(state))
+            # Don't offer a second route into the same skill-only folder after
+            # reading a procedure. Folders with ordinary records stay browsable.
+            if read_only and state.get("read_skill") and lookup.get("skills_only_folder") and "skills" in fresh:
+                fresh.remove("skills")
+            export_only = bool(state.get("pdf_count") and _file_only_pdf_request(question))
+            can_read = (bool(fresh) and state["rounds"] < ROUTE_OPEN_ROUNDS
+                        and not state.get("skill_only") and not export_only)
             context = {
-                "course": bool(course),
+                "course": bool(course and not export_only),
                 "opened": list(opened_now.values()),
                 "question": question,
                 "tutorMode": state["mode"],
@@ -1989,7 +2049,10 @@ class CourseMemory(QObject):
             if state.get("pipeline_notes"):
                 context["pipelineEvidence"] = "\n\n".join(state["pipeline_notes"])[:PIPELINE_FINAL_CHARS]
             books = []
-            if course:
+            if course and not export_only:
+                available_skills = _available_skills(state)
+                if available_skills:
+                    context["skills"] = [dict(node, id=key) for key, node in available_skills.items()]
                 if chat.misses:
                     context["missingRule"] = chat.misses[-1]["rule"]
                     context["misses"] = [{"rule": m["rule"], "inspected": m["inspected"]}
@@ -2025,7 +2088,7 @@ class CourseMemory(QObject):
                 # model picks sources — their text stays out until opened
                 if mcp and chat.records and chat.head == head:
                     for cand, node in chat.records.items():
-                        if cand == "root" or cand in foreign or cand in opened_now:
+                        if cand == "root" or cand in foreign or cand in opened_now or node.get("kind") == "skill":
                             continue
                         if cand not in [c["id"] for c in candidates]:
                             candidates.append({"id": cand, "title": node["title"], "kind": node.get("kind", "")})
@@ -2116,12 +2179,11 @@ class CourseMemory(QObject):
                 context["canStage"] = True
             if can_handoff():
                 context["canMemoryRequest"] = True
-            if course:
-                registry_tools = state["registry"].describe("tutor")
-                if can_read and registry_tools:
-                    context["availableToOpen"] = fresh
-                    context["tools"] = registry_tools
-                elif registry_tools:
+            if can_read:
+                registry_tools = [entry for entry in state["registry"].describe("tutor")
+                                  if entry["name"] != "read_skill"]
+                context["availableToOpen"] = fresh
+                if registry_tools:
                     context["tools"] = registry_tools
             wire_messages = [{"role": "user", "content": question}]
             if images:
@@ -2143,7 +2205,7 @@ class CourseMemory(QObject):
                 names = ", ".join(str(info.get("name", ""))[:60] for info in state["files"][:4])
                 state_suffix += ("\n\n[Grove: files already created this turn: " + names[:300] +
                                  ". Do not create them again; choose ready only when every requested output exists.]")
-            if course and opened_now and can_read:
+            if course and opened_now and can_read and not read_only:
                 open_action = "grove_open" if state.get("native_tools") else "open"
                 opened_ids = ", ".join(str(node_id) for node_id in opened_now)
                 if len(opened_ids) <= 900:
@@ -2196,6 +2258,10 @@ class CourseMemory(QObject):
                 latest = dict(wire_messages[-1])
                 latest["content"] += instruction
                 wire_messages = list(wire_messages[:-1]) + [latest]
+            if state.get("skill_only"):
+                # Choose the procedure before supplying evidence and export tools.
+                context = {"course": True, "skillOnly": True, "skills": context.get("skills", [])}
+                wire_messages = [{"role": "user", "content": _typed_question(question)}]
             turn = {
                 "provider": injected,
                 "model": model,
@@ -2286,6 +2352,16 @@ class CourseMemory(QObject):
                     self.changed.emit()
                     dispatch()
 
+                if state.get("skill_only") and (parse_error or not isinstance(parsed, dict)):
+                    if state.get("native_tools"):
+                        use_json_actions(native_failure_note(events), native_failure_summary(events))
+                    else:
+                        _close_invocation(invocation)
+                        invocation["summary"] = "Unusable skill selection. Continuing with the supplied pages."
+                        state["skill_skipped"] = True
+                        pipe_continue_or_finish(state.pop("skill_only"))
+                    return
+
                 if parse_error == "bad_escape":
                     # the model broke backslashes inside a JSON string — never
                     # guess at the intended text: ask for the raw-block form
@@ -2361,6 +2437,31 @@ class CourseMemory(QObject):
                 action = parsed.get("action")
                 step_reason = parsed.get("reason")
                 reason_text = step_reason.strip()[:120] if isinstance(step_reason, str) and step_reason.strip() else ""
+                if action == "read_skill":
+                    args = {key: value for key, value in parsed.items() if key not in ("action", "reason")}
+                    ok, result = state["registry"].call("read_skill", args, "tutor")
+                    _close_invocation(invocation)
+                    if ok and result.get("opened"):
+                        invocation["summary"] = "Read skill — " + result["opened"][0]
+                        step_note(invocation["summary"])
+                    else:
+                        invocation["summary"] = "Skill unavailable"
+                        state["skill_skipped"] = True
+                        step_note("Skill unavailable. Continue with the available evidence.")
+                    if state.get("skill_only"):
+                        pipe_continue_or_finish(state.pop("skill_only"))
+                    elif not ok and not mcp:
+                        finish({"records": dict(opened_now), "lookupExhausted": True})
+                    else:
+                        self.changed.emit()
+                        dispatch()
+                    return
+                if state.get("skill_only"):
+                    _close_invocation(invocation)
+                    invocation["summary"] = "Using the supplied pages without a skill"
+                    state["skill_skipped"] = True
+                    pipe_continue_or_finish(state.pop("skill_only"))
+                    return
                 if action == "open":
                     ids = parsed.get("ids")
                     if not course:
@@ -2750,6 +2851,14 @@ class CourseMemory(QObject):
                     dispatch()
                     return
                 if action == "ready":
+                    if (state.get("pdf_count") and not state["files"] and external_tools()
+                            and not state.get("export_nudged") and not state["calls_used"]):
+                        state["export_nudged"] = True
+                        _close_invocation(invocation)
+                        invocation["summary"] = "Chose ready before creating the requested PDF"
+                        step_note("No PDF exists yet. Use the PDF creator with the supplied pages.")
+                        dispatch()
+                        return
                     if (state.get("pdf_count") == 2 and state["files"] and external_tools()
                             and not state.get("key_nudged")):
                         state["key_nudged"] = True
@@ -3028,6 +3137,10 @@ class CourseMemory(QObject):
             state prevents the tool correction/finish steps from losing it.
             """
             if state.get("injected_call") is None:
+                if _available_skills(state):
+                    state["skill_only"] = session
+                    dispatch()
+                    return
                 tools = external_tools()
                 pdf_tool = next((t["name"] for t in tools
                                  if t.get("name", "").rpartition(".")[-1] == "create_pdf"), None)
@@ -3035,7 +3148,7 @@ class CourseMemory(QObject):
                     pipe_finish(session)
                     return
                 # Automatic completion applies only to the sole local PDF tool.
-                if not course and len(tools) == 1 and flow.is_local_tool(pdf_tool):
+                if (not course or _file_only_pdf_request(question)) and len(tools) == 1 and flow.is_local_tool(pdf_tool):
                     state["pdf_count"] = _scoped_pdf_count(question)
             pages = [dict(page) for page in session.get("bookPages") or [] if isinstance(page, dict)]
             notes = [str(note) for note in session.get("stepNotes") or [] if str(note).strip()]
@@ -3402,12 +3515,12 @@ class CourseMemory(QObject):
                 # is not picking sources itself: with MCP on, matches are listed as
                 # candidates and the model decides what to open
                 state["course_targets"] = lookup["targets"]
-                state["matched"] = lookup["matched"]
+                state["matched"] = lookup.get("knowledge", []) if mcp else lookup["matched"]
                 state["foreign"] = foreign
-                candidate_ids = set(lookup["matched"])
+                candidate_ids = set(state["matched"])
                 if mcp and chat.records and chat.head == head:
-                    candidate_ids |= {i for i in chat.records if i != "root"}
-                state["candidate_ids"] = candidate_ids
+                    candidate_ids |= {i for i, n in chat.records.items() if i != "root" and n.get("kind") != "skill"}
+                state["candidate_ids"] = candidate_ids - foreign
                 if mcp and self._memory:
                     parent_of = {}
                     for edge in self._memory.graph_map()["edges"]:

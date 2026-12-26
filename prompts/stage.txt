@@ -1,4 +1,4 @@
-{"action":"propose","message":"Update teaching preference.","changes":[{"op":"pin","scope":"teach","text":"Explain intuition first."}]}
+{"action":"propose","message":"<brief description of this change>","changes":[{"op":"pin","scope":"<scope>","text":"<full replacement including every requested preference for this scope>"}]}
 For existing pin:all, pin:normal, pin:teach and pin:guide use pin with scope all, normal, teach or guide. Preserve unrelated text in the full replacement (1200 characters maximum). Clear only on explicit request. Never edit pins or create substitute notes. Do not paste the request into a pin.
 {"op":"create","id":"new1","parent":"root","kind":"folder","title":"Course","text":""}
 {"op":"create","id":"new2","parent":"new1","kind":"note","title":"Topic","text":"Reference material"}

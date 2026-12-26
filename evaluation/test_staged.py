@@ -73,6 +73,44 @@ class StagedTest(unittest.TestCase):
         memory = PinnedMemory(Path(directory) / "memory.db")
         return ChatBridge(memory=memory), memory  # production default: staged
 
+    def test_study_skills_preview_is_optional_and_preserves_edits(self):
+        from desktop.skills import STUDY_SKILLS
+
+        with tempfile.TemporaryDirectory() as directory:
+            bridge, memory = self.make_bridge(directory)
+            self.addCleanup(bridge.close)
+            organizer = bridge.organizer
+            existing = next(iter(STUDY_SKILLS)).upper()
+            self.assertEqual(memory.apply([
+                {"op": "create", "id": "new1", "parent": "skills", "kind": "skill",
+                 "title": existing, "text": "My own method."}
+            ], {"skills"}, memory.head()), "")
+            head = memory.head()
+            organizer.reviewStudySkills()
+            self.assertEqual(len(organizer.state["proposal"]), 2)
+            organizer.discard()
+            self.assertEqual(memory.head(), head)
+            organizer.reset()
+            organizer.reviewStudySkills()
+            self.assertEqual(memory.head(), head)
+            organizer.approve()
+            saved = {n["title"]: memory.inspect_node(n["id"])["text"] for n in memory.children("skills")}
+            self.assertEqual(saved.pop(existing), "My own method.")
+            self.assertEqual(saved, dict(list(STUDY_SKILLS.items())[1:]))
+            organizer.reset()
+            organizer.reviewStudySkills()
+            self.assertFalse(organizer.state["proposal"])
+
+    def test_study_skills_draft_cannot_overwrite_a_newer_revision(self):
+        with tempfile.TemporaryDirectory() as directory:
+            bridge, memory = self.make_bridge(directory)
+            self.addCleanup(bridge.close)
+            bridge.organizer.reviewStudySkills()
+            self.assertEqual(memory.save("all", "", "New preference"), "")
+            bridge.organizer.approve()
+            self.assertTrue(bridge.organizer.state["error"])
+            self.assertFalse(memory.children("skills"))
+
     def wait_idle(self, organizer, timeout=10):
         from PySide6.QtTest import QTest
         deadline = time.time() + timeout
@@ -109,6 +147,25 @@ class StagedTest(unittest.TestCase):
             self.wait_idle(organizer)
         return organizer, memory, written
 
+
+    def test_explicit_all_chat_preference_opens_only_its_target_before_planning(self):
+        plan = json.dumps({"action": "plan", "tasks": [{"id": "T1", "title": "Preference", "depends": []}]})
+        proposal = json.dumps({"action": "propose", "message": "Update response style", "changes": [
+            {"op": "pin", "scope": "all", "text": "Use concise answers and metric units."}]})
+
+        def seed(memory):
+            self.assertEqual(memory.save("all", "", "Use concise answers."), "")
+            self.assertEqual(memory.save("teach", "", "Private teaching preference."), "")
+
+        organizer, memory, written = self.drive([plan, proposal],
+            ["Remember that I prefer metric units in all chats."], memory_setup=seed)
+        self.assertEqual(len(written), 2)
+        self.assertEqual([n["id"] for n in self.context_of(written[0])["opened"]], ["root", "pinned", "pin:all"])
+        self.assertNotIn("Private teaching preference.", str(written))
+        self.assertEqual(len(organizer.state["proposal"]), 1)
+        self.assertEqual(memory.note("all"), "Use concise answers.")
+        organizer.approve()
+        self.assertEqual(memory.note("all"), "Use concise answers and metric units.")
 
     def test_plain_prose_is_never_a_memory_write_success(self):
         organizer, memory, written = self.drive(["Note added to memory."])

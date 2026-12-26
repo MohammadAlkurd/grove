@@ -160,6 +160,40 @@ class Organizer(QObject):
             injected.get("account_id", ""), model,
         ]), injected
 
+    @Slot()
+    def reviewStudySkills(self):
+        """Preview only missing starter skills through the ordinary Apply/Discard flow."""
+        if self._busy or self._messages or not self._memory or self._ops_filter:
+            return
+        from desktop.skills import STUDY_SKILLS
+        head = self._memory.head()
+        folder = self._memory.inspect_node("skills")
+        if not folder:
+            self._error = "The Skills folder is unavailable."
+            self._emit()
+            return
+        existing = {child["title"].casefold() for child in folder["children"]}
+        changes = [
+            {"op": "create", "parent": "skills", "kind": "skill", "id": f"new{number}",
+             "title": title, "text": text}
+            for number, (title, text) in enumerate(STUDY_SKILLS.items(), 1)
+            if title.casefold() not in existing
+        ]
+        self._error = ""
+        if not changes:
+            self._append("status", "The Skills folder already contains all three study skill titles.")
+        else:
+            preview = self._memory.prepare(changes, ["skills"], head)
+            if preview.get("error"):
+                self._error = preview["error"]
+            else:
+                self._pending_ops = changes
+                self._pending_opened = ["skills"]
+                self._pending_head = head
+                self._pending_review = preview["review"]
+                self._append("status", "Apply to make these skills available in chats with course memory enabled.")
+        self._emit()
+
     @Slot("QVariantMap", str, str)
     @Slot("QVariantMap", str, str, "QVariant")
     @Slot("QVariantMap", str, str, "QVariant", bool)
@@ -243,6 +277,23 @@ class Organizer(QObject):
         self._progress()
         self._dispatch(provider, model)
 
+    def _open_preference_target(self):
+        """Resolve an explicitly scoped response preference through the usual read checks."""
+        if not self._staged_mode or self._exclude_pins or self._ops_filter:
+            return
+        from desktop.tutor import _response_preference_request
+        if not _response_preference_request(self._original):
+            return
+        scopes = set(re.findall(r"\b(all|normal|teach|guide)[ -](?:chats?|modes?)\b",
+                                self._original.casefold()))
+        if len(scopes) != 1:
+            return
+        registry = self._registry()
+        for target in ("pinned", SCOPE_NODES[scopes.pop()]):
+            ok, result = registry.call("open", {"ids": [target]}, "organizer.plan")
+            if not ok or "error" in result:
+                break
+
     def _dispatch(self, provider, model, repeated=None, format_error=None):
         # the previous call ended when its reply was handled; close it before
         # opening the next so no intermediate entry stays forever running
@@ -266,6 +317,7 @@ class Organizer(QObject):
             root = self._memory.inspect_node("root")
             if root:
                 self._opened["root"] = _without_pins(root) if self._exclude_pins else root
+                self._open_preference_target()
         available = sorted({child["id"]
                             for node in self._opened.values()
                             for child in node["children"]
