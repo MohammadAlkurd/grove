@@ -2280,6 +2280,11 @@ class CourseMemory(QObject):
                 if names:
                     state_suffix = ("\n\n[Grove: tools connected right now: " + names +
                                     ". Earlier replies about missing tools may be out of date.]")
+            if web_requested and any(record.get("sources") for record in state["ext_records"]):
+                ready = "grove_ready" if state["native_tools"] else "ready"
+                state_suffix += ("\n\n[Grove: the web lookup already returned sources in externalRecords. "
+                                 "If they cover the request, choose " + ready + " now. "
+                                 "Search again only for missing information.]")
             if state["files"]:
                 names = ", ".join(str(info.get("name", ""))[:60] for info in state["files"][:4])
                 state_suffix += ("\n\n[Grove: files already created this turn: " + names[:300] +

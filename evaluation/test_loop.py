@@ -212,6 +212,11 @@ class LoopTest(unittest.TestCase):
         self.assertEqual(self.wait_terminal(), "finished")
         first = self.context_of(self.step_posts(written)[0])
         self.assertIn("externalTools", first)
+        steps = self.step_posts(written)
+        self.assertNotIn("already returned sources", steps[0]["messages"][-1]["content"])
+        self.assertIn("already returned sources", steps[1]["messages"][-1]["content"])
+        self.assertEqual(self.tutor_posts(written)[0]["messages"][-1]["content"],
+                         "search online for amber readings")
         # nothing was pre-opened: at most the root node is in context
         self.assertLessEqual(len(first.get("opened") or []), 1)
 
