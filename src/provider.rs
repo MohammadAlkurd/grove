@@ -245,7 +245,6 @@ fn cloud_efforts(cloud: Cloud, id: &str) -> Vec<Value> {
     levels.iter().map(|level| json!(level)).collect()
 }
 
-
 fn provider_error_detail(body: &str) -> String {
     let Ok(value) = serde_json::from_str::<Value>(body) else {
         return String::new();
@@ -375,7 +374,7 @@ impl Provider {
                     Some(cloud) => cloud_model_id(cloud, raw)?,
                     None => raw.to_string(),
                 };
-                Some(self.describe(&name, entry))
+                Some(self.describe(&name, entry, false))
             })
             .collect();
         if self.cloud == Some(Cloud::Cloudflare) {
@@ -405,7 +404,21 @@ impl Provider {
                 .find(|model| model.id == id)
                 .ok_or("Selected model is no longer listed".into());
         }
-        self.details(id)
+        let mut model = self.details(id)?;
+        if self.cloud.is_none() && self.api == Api::OpenAi && model.vision.is_none() {
+            // Selection UI needs a real answer, but generation must not pay a
+            // probe on every worker process. Probe only this explicit lookup.
+            model.vision = self.probe_vision(&model.id);
+        }
+        Ok(model)
+    }
+
+    pub fn details_for_generation(&self, id: &str, images: bool) -> Result<Model> {
+        let mut model = self.details(id)?;
+        if images && self.cloud.is_none() && self.api == Api::OpenAi && model.vision.is_none() {
+            model.vision = self.probe_vision(&model.id);
+        }
+        Ok(model)
     }
 
     pub fn details(&self, id: &str) -> Result<Model> {
@@ -429,7 +442,7 @@ impl Provider {
                     .send_json(json!({"model":id}))?
                     .body_mut()
                     .read_json()?;
-                self.describe(id, &data)
+                self.describe(id, &data, false)
             }
             Api::OpenAi | Api::Anthropic => self
                 .models()?
@@ -461,7 +474,7 @@ impl Provider {
         }
     }
 
-    fn describe(&self, id: &str, data: &Value) -> Model {
+    fn describe(&self, id: &str, data: &Value, probe_vision: bool) -> Model {
         let caps = data["capabilities"].as_array();
         let remote = self.cloud.is_none()
             && (data["remote_host"].as_str().is_some_and(|s| !s.is_empty())
@@ -507,13 +520,13 @@ impl Provider {
         };
         let vision = if let Some(cloud) = self.cloud {
             cloud_vision(cloud, id)
-        } else if self.api == Api::OpenAi {
+        } else if self.api == Api::OpenAi && probe_vision {
             // OpenAI-compatible servers publish no capability metadata, and the
             // failure is asymmetric: image parts sent to a text-only model
             // hard-error the whole turn (vLLM and TensorRT-LLM answer HTTP 400
             // for every such request), while a vision model treated as
-            // text-only merely degrades to extracted text. Probe with a 1-pixel
-            // image; any rejection or timeout means text-only, the safe side.
+            // text-only merely degrades to extracted text. Probe only during
+            // explicit picker lookup; catalog parsing and worker startup stay cheap.
             self.probe_vision(id)
         } else {
             caps.map(|c| c.contains(&json!("vision")))
@@ -636,6 +649,7 @@ pub(crate) mod tests {
         let catalog = gemini.describe(
             "gemini-4-hydrogen",
             &json!({"id":"models/gemini-4-hydrogen"}),
+            false,
         );
         assert_eq!(details.options, catalog.options);
         assert_eq!(
@@ -802,7 +816,10 @@ pub(crate) mod tests {
             socket.write_all(response.as_bytes()).unwrap();
             socket.flush().unwrap();
         });
-        std::env::set_var("GROVE_TEST_OPENAI_BASE", format!("http://127.0.0.1:{port}/v1"));
+        std::env::set_var(
+            "GROVE_TEST_OPENAI_BASE",
+            format!("http://127.0.0.1:{port}/v1"),
+        );
         let openai = provider(json!({"api":"openai","cloud":"openai","port":0,"token":"secret"}));
         let error = match openai.send(&json!({"model":"gpt-4o","messages":[]})) {
             Ok(_) => panic!("429 response must fail"),
@@ -817,10 +834,7 @@ pub(crate) mod tests {
     #[test]
     fn provider_error_detail_prefers_structured_messages() {
         let cloudflare = r#"{"errors":[{"message":"  first error\nnext line  "}]}"#;
-        assert_eq!(
-            provider_error_detail(cloudflare),
-            ": first error next line"
-        );
+        assert_eq!(provider_error_detail(cloudflare), ": first error next line");
         let openrouter = r#"{"error":{"message":"rate limited upstream"}}"#;
         assert_eq!(provider_error_detail(openrouter), ": rate limited upstream");
         assert_eq!(provider_error_detail("not json"), "");

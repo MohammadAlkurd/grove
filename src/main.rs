@@ -1152,11 +1152,11 @@ fn chat(mut turn: Turn) -> Result<()> {
             images: vec![],
         },
     );
-    let model = turn.provider.details(&turn.model)?;
-    model.validate(
-        &turn.think,
-        turn.messages.iter().any(|m| !m.images.is_empty()),
-    )?;
+    let has_images = turn.messages.iter().any(|m| !m.images.is_empty());
+    let model = turn
+        .provider
+        .details_for_generation(&turn.model, has_images)?;
+    model.validate(&turn.think, has_images)?;
     turn.model = model.id().to_string();
     let cloud = turn.provider.is_cloud();
     let start = Instant::now();

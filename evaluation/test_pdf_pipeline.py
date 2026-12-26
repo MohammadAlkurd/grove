@@ -402,7 +402,7 @@ class PdfPipelineTest(unittest.TestCase):
 
         import threading
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-        replies = [("probe", "stop"), ("partial digest [Page 1]", "length"), ("complete digest [Page 7] [Page 12]", "stop")]
+        replies = [("partial digest [Page 1]", "length"), ("complete digest [Page 7] [Page 12]", "stop")]
         class Mock(BaseHTTPRequestHandler):
             def log_message(self, *args):
                 pass
@@ -869,6 +869,8 @@ class PdfPipelineTest(unittest.TestCase):
         self.assertEqual(state["status"], "pending_approval", (state, written))
         self.assertEqual(len(state["proposal"]), 2, state)
         posts = [body for body in written if body.get("stream")]
+        probe_posts = [body for body in written if not body.get("stream")]
+        self.assertEqual(probe_posts, [])
         self.assertGreaterEqual(len(posts), 3)
         first_post = posts[0]
         self.assertIn("tools", first_post)
