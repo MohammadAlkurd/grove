@@ -811,6 +811,26 @@ class TutorRouteTest(unittest.TestCase):
             self.assertEqual(records, [])
 
 
+    def test_supplied_rule_resolves_a_miss_without_a_memory_write(self):
+        rule = "drift equals three times pulse"
+        server = make_server([json.dumps({"action": "ready", "rule": rule})], [])
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        with tempfile.TemporaryDirectory() as directory:
+            bridge, memory = self.make_env(directory)
+            self.addCleanup(bridge.close)
+            provider = self.provider(server)
+            self.enable_course(bridge, 0, provider, "demo")
+            chat = bridge._course.chat(0)
+            chat.misses.append({"rule": "drift", "revision": memory.head(), "inspected": []})
+            head = memory.head()
+            turn = self.send_turn(bridge, 0, provider, "demo", "For this exercise, " + rule)
+            self.assertEqual(json.loads(turn["context"])["session"]["rule"], rule)
+            self.assertEqual(chat.misses, [])
+            self.assertEqual(chat.supplied_rules, [rule])
+            self.assertNotIn(0, bridge._captures)
+            self.assertEqual(memory.head(), head)
+
     def test_non_verbatim_or_unmissed_rule_dropped(self):
         with tempfile.TemporaryDirectory() as directory:
             bridge, memory = self.make_env(directory)

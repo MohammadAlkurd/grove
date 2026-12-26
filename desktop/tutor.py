@@ -3503,8 +3503,9 @@ class CourseMemory(QObject):
                         session["lesson"] = list(chat.lesson)
                         session["step"] = chat.step or 1
                     rule = parsed.get("rule")
-                    if isinstance(rule, str) and rule.strip() and chat.misses and not export_only and can_handoff():
+                    if course and isinstance(rule, str) and rule.strip() and chat.misses and not export_only:
                         session["rule"] = rule.strip()[:1200]
+                        session["canCaptureRule"] = can_handoff()
                     # an explicitly directed learner-typed formula/convention can
                     # be offered for saving even without a prior miss — but only
                     # exact verbatim text they typed, never document contents,

@@ -163,11 +163,11 @@ fn native_ready_tool(ctx: &Value) -> NativeTool {
         }
         properties.insert("assume".into(), json!({"type":"boolean"}));
         description.push_str(" Use keep for exact opened IDs that remain relevant. Optional course fields include missing, observation, question, lesson and step. assume is true only for a learner-chosen best guess.");
+        if has_missing_rule(ctx) {
+            properties.insert("rule".into(), json!({"type":"string"}));
+        }
         if can_request_memory(ctx) {
             properties.insert("suggestRule".into(), json!({"type":"string"}));
-            if has_missing_rule(ctx) {
-                properties.insert("rule".into(), json!({"type":"string"}));
-            }
             properties.insert(
                 "memoryRequest".into(),
                 json!({"type":"string","maxLength":2000,"description":"Self-contained request for Grove's memory planner when the learner asks for response preferences or larger memory reorganization."}),
@@ -1244,9 +1244,9 @@ fn tutor_step_prompt(turn: &Turn) -> String {
     }
     if can_request_memory(&ctx) {
         parts.push("In the finish action, suggestRule can offer to save a course convention the learner explicitly typed. Use their exact text. Never suggest guesses, negated requests or one-off calculations.");
-        if has_missing_rule(&ctx) {
-            parts.push("When the learner supplies a previously missing rule, use rule for the exact text instead of suggestRule.");
-        }
+    }
+    if ctx["course"] == true && has_missing_rule(&ctx) {
+        parts.push("When the learner supplies a previously missing rule, put their exact text in rule in the finish action for use in this conversation.");
     }
     if ctx["canStage"] == true {
         parts.push(if native {
@@ -2042,7 +2042,8 @@ mod main_tests {
         assert_eq!(tools.len(), 1);
         let ready = &tools[0].schema["properties"];
         assert!(ready["pages"].is_object());
-        for key in ["memoryRequest", "rule", "suggestRule"] {
+        assert!(ready["rule"].is_object());
+        for key in ["memoryRequest", "suggestRule"] {
             assert!(ready.get(key).is_none());
         }
         turn.context =

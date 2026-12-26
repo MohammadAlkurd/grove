@@ -2558,7 +2558,7 @@ class ChatBridge(QObject):
                     if rule.strip() not in chat.supplied_rules:
                         chat.supplied_rules.append(rule.strip())
                         chat.supplied_rules = chat.supplied_rules[-4:]
-                    if index >= 0:
+                    if index >= 0 and session.get("canCaptureRule", session.get("canWrite", True)):
                         self.captureRule(index, turn["provider"], turn.get("model", ""),
                                          resolved["rule"], rule.strip())
             # capture lifecycle is part of future tutor context so the tutor can
