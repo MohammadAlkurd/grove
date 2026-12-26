@@ -208,14 +208,27 @@ class StagedTest(unittest.TestCase):
                     organizer.discard()
                     self.assertEqual(memory.note("all"), "Use metric units.")
 
-        organizer, memory, written = self.drive(
-            [plan, propose("Use imperial units.")],
-            ["Change my saved preference for metric units to imperial units in all chats."],
+        rule = "List assumptions, then update the answer if the learner corrects one."
+        open_pins = json.dumps({"action": "open", "ids": ["pinned"]})
+        open_all = json.dumps({"action": "open", "ids": ["pin:all"]})
+        organizer, memory, _ = self.drive(
+            [open_pins, open_all, plan, propose(rule)],
+            ["Remember my preference is to list assumptions, then update the answer if I correct one."],
             memory_setup=seed)
-        self.assertEqual(len(written), 2)
-        self.assertEqual(organizer.state["proposal"][0]["after"], "Use imperial units.")
-        organizer.discard()
-        self.assertEqual(memory.note("all"), "Use metric units.")
+        self.assertEqual(organizer.state["proposal"][0]["after"], "Use metric units.\n" + rule)
+        organizer.approve()
+        self.assertEqual(memory.note("all"), "Use metric units.\n" + rule)
+
+        for request in ("Change my saved preference for metric units to imperial units in all chats.",
+                        "Update my saved preference to say I prefer imperial units in all chats.",
+                        "Correct that I prefer imperial units in all chats."):
+            with self.subTest(request=request):
+                organizer, memory, written = self.drive(
+                    [plan, propose("Use imperial units.")], [request], memory_setup=seed)
+                self.assertEqual(len(written), 2)
+                self.assertEqual(organizer.state["proposal"][0]["after"], "Use imperial units.")
+                organizer.discard()
+                self.assertEqual(memory.note("all"), "Use metric units.")
 
         reset = "Reset my preferences and remember that I prefer concise answers in all chats."
         copied_pin = "Use metric units. Prefer concise answers in all chats."

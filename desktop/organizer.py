@@ -6,7 +6,7 @@ from PySide6.QtCore import QObject, QProcess, QTimer, Signal, Slot, Property
 from desktop.memory import SCOPE_NODES
 from desktop.staged import validate_plan, ready_batch, plan_finished, apply_replan, batch_size
 from desktop.tools import Tool, ToolRegistry
-from desktop.tutor import preference_directives, preference_reset_requested, preference_scopes
+from desktop.tutor import preference_directives, preference_edit_match, preference_reset_requested, preference_scopes
 
 OPEN_PER_ROUND = 4
 OPEN_PER_MESSAGE = 7
@@ -299,8 +299,10 @@ class Organizer(QObject):
         request = "\n".join([self._original, *self._corrections])
         if preference_reset_requested(request, scope=scope):
             return False
-        if re.search(r"\b(?:change|update|correct|replace|edit|remove|delete|forget|instead|no longer)\b"
-                     r"|\bclear\s+(?:my|the|all|preferences?|pins?)\b", preference_directives(request), re.I):
+        directives = preference_directives(request)
+        if preference_edit_match(directives) or re.search(
+                r"\b(?:change|replace|edit|remove|delete|forget|instead|no longer)\b"
+                r"|\bclear\s+(?:my|the|all|preferences?|pins?)\b", directives, re.I):
             return False
         return bool(re.search(r"\b(?:remember|add|save|store|record|prefers?)\b", request, re.I))
 

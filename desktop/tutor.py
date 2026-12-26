@@ -265,6 +265,15 @@ def preference_reset_requested(text, *, scope=None, full=False):
     return False
 
 
+def preference_edit_match(text):
+    """Match the object of an edit, since a response rule can itself say 'update the answer'."""
+    return re.search(
+        r"\b(?:update|correct|change|remove|delete|forget)\s+"
+        rf"(?:(?:(?:my|the|your|saved|response|{_PREFERENCE_MODE})\s+)*(?:preferences?|pins?)"
+        r"|(?:that\s+)?(?:i|the learner|the user)\s+(?:prefer|like|want|need))\b",
+        text, re.I)
+
+
 def _response_preference_request(question):
     if memory_read_only(question):
         return False
@@ -284,11 +293,7 @@ def _response_preference_request(question):
         affirmative_forget = re.search(
             r"\b(?:never|do not|don't|dont)\s+forget[\s,:;—–-]+(?:that\s+)?(?:i|the learner|the user)\s+(?:prefer|like|want|need)\b",
             clause)
-        preference_edit = re.search(
-            r"\b(?:update|correct|change|remove|delete|forget)\s+(?:my\s+|the\s+|your\s+)?(?:saved\s+)?(?:response\s+)?preference\b",
-            clause) or re.search(
-            r"\b(?:update|correct|change|remove|delete|forget)\s+(?:that\s+)?(?:i|the learner|the user)\s+(?:prefer|like|want|need)\b",
-            clause)
+        preference_edit = preference_edit_match(clause)
         refused = re.search(
             r"\b(?:do not|don't|dont|never|stop)\s+(?:remember|save|store|record|correct|update|change|remove|delete)\b",
             clause)
