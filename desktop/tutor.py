@@ -797,6 +797,15 @@ def _pdf_output_requested(question):
         question, re.I))
 
 
+def _file_only_pdf_request(question):
+    """Use a receipt only for a direct export without a separate chat task."""
+    text = _typed_question(question).strip()
+    return bool(re.match(r"(?:please\s+)?(?:create|make|generate|write|prepare|produce)\s+"
+                         r"(?:an?|one|single)\s+(?:(?:exam|quiz|worksheet)\s+)?pdf\b", text, re.I)
+                and not re.search(r"\?|\b(?:also|then|here|chat|reply|explain|describe|summari[sz]e|"
+                                  r"show|tell|list|compare|discuss|why|how)\b", text, re.I))
+
+
 def coverage_intent(question):
     """Recognize document summaries and creation from a specific source scope."""
     qlow = question.lower()
@@ -2551,7 +2560,8 @@ class CourseMemory(QObject):
                             # pipeline. An extra model step can time out and lose
                             # the pages before the tutor acknowledges the file.
                             if outcome.get("files") and local_tool and tool == state.get("single_pdf_tool"):
-                                finish({"records": dict(state["opened"]), "lookupExhausted": True})
+                                finish({"records": dict(state["opened"]), "lookupExhausted": True,
+                                        "fileOnly": _file_only_pdf_request(question)})
                                 return
                         elif record is not None:
                             state["ext_counter"] += 1

@@ -1621,8 +1621,13 @@ class PdfPipelineTest(unittest.TestCase):
         return calls, activity, outcome, written
 
     def test_native_exam_receives_the_requested_pages_before_creation(self):
+        from PySide6.QtCore import QProcess
+        from desktop.grove import ChatBridge
+        from desktop.memory import PinnedMemory
+        question = ("Create a PDF exam based only on pages 1 and 2. "
+                    "Include two short questions and a separate answer key. Use the PDF creator.")
         calls, activity, outcome, written = self._run_fileguard(
-            "Create a PDF exam based only on pages 1 and 2.", "exam.db",
+            question, "exam.db",
             shelf=[dict(self.doc, id="fixture", kind="pdf")])
         self.assertEqual(len(calls), 1, activity)
         self.assertEqual(len([body for body in written if body.get("stream")]), 1, activity)
@@ -1634,6 +1639,30 @@ class PdfPipelineTest(unittest.TestCase):
         self.assertIn("market expanded", evidence)
         self.assertNotIn("railway arrived", evidence)
         self.assertNotIn("grove_page", [t["function"]["name"] for t in first["tools"]])
+
+        bridge = ChatBridge(memory=PinnedMemory(self.root / "confirm.db"))
+        self.addCleanup(bridge.close)
+        turn = {"provider": {"api": "ollama", "port": 11435}, "model": "demo",
+                "context": "{}", "messages": [{"role": "user", "content": question}]}
+        bridge._course_turn = turn
+        bridge.noteFile(outcome["session"]["files"][0])
+        replies = []
+        completed = []
+        bridge.delta.connect(replies.append)
+        bridge.finished.connect(lambda usage, parts: completed.append(usage))
+        bridge._course_routed(turn, outcome["session"], "")
+        self.assertEqual(replies, ["Created hello.pdf (1 page)."])
+        self.assertEqual(len(completed), 1)
+        self.assertEqual(bridge.worker.state(), QProcess.NotRunning)
+        self.assertEqual([r["id"] for r in bridge.turnRecords() if r["id"].startswith("bookpage:")],
+                         ["bookpage:1", "bookpage:2"])
+
+    def test_exam_with_a_separate_question_keeps_the_answer_step(self):
+        calls, activity, outcome, _ = self._run_fileguard(
+            "Create a PDF exam from pages 1-2 and explain the key points here.", "exam-plus.db",
+            shelf=[dict(self.doc, id="fixture", kind="pdf")])
+        self.assertEqual(len(calls), 1, activity)
+        self.assertFalse(outcome["session"].get("fileOnly"))
 
     def test_unreadable_exam_source_requests_pages_before_creating_a_file(self):
         scanned = self.root / "scanned.pdf"

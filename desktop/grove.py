@@ -2523,6 +2523,9 @@ class ChatBridge(QObject):
             self._close_turn_invocation("", error)
             self.failed.emit(error)
             return
+        if session and session.get("fileOnly") and not error and len(self._turn_files) == 1:
+            self._start_turn(turn, created_pdf=self._turn_files[0])
+            return
         self._start_turn(turn)
 
     def cancel_course_route(self):
@@ -2903,7 +2906,7 @@ class ChatBridge(QObject):
     def mcpInstallHint(self):
         return "python3 -m venv .venv-mcp && .venv-mcp/bin/pip install mcp"
 
-    def _start_turn(self, turn):
+    def _start_turn(self, turn, *, created_pdf=None):
         self._turn_t0 = time.monotonic()
         self._turn_ttft = None
         self.result = None
@@ -2965,6 +2968,16 @@ class ChatBridge(QObject):
         except (ValueError, TypeError):
             records = []
         self._turn_records = records
+        if created_pdf:
+            # The local tool already supplied the answer. A second generation
+            # can invent different questions or describe a finished file as pending.
+            pages = created_pdf.get("pages")
+            count = f" ({pages} {'page' if pages == 1 else 'pages'})" if pages else ""
+            self.answer = f"Created {created_pdf['name']}{count}."
+            self.result = {"done": True, "done_reason": "stop"}
+            self.delta.emit(self.answer)
+            self.finished.emit(self.result, [])
+            return
         # rendered textbook pages join only the final answer's user message —
         # popped here, after retrieval planning, so MCP never receives them
         book_images = turn.pop("bookImages", None) or []
