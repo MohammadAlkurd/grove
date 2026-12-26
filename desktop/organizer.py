@@ -850,8 +850,7 @@ class Organizer(QObject):
                 # Staged memory editing is an action protocol from the first
                 # planning call onward. Accepting prose here lets a small model
                 # claim "note added" without any operation or approval.
-                return self._staged_soft_fail(
-                    provider, model, "Plain text is not an action. Return one JSON object for the current step.")
+                return malformed("Plain text is not an action. Return one JSON object for the current step.")
             # plain conversational prose is fine as a chat-only reply
             self._complete(reply)
             return

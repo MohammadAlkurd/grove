@@ -919,6 +919,26 @@ class PdfPipelineTest(unittest.TestCase):
                          "Provider sent malformed tool arguments; using JSON actions")
 
 
+    def test_native_memory_prose_falls_back_to_json_protocol(self):
+        from PySide6.QtCore import QProcess
+        from desktop.memory import PinnedMemory
+        from desktop.organizer import Organizer
+
+        class FakeProcess:
+            def error(self):
+                return QProcess.UnknownError
+            def exitCode(self):
+                return 0
+
+        organizer = Organizer(None, PinnedMemory(self.root / "memory-prose-native.db"), "worker")
+        organizer._send_native_tools = True
+        dispatched = []
+        organizer._dispatch = lambda provider, model, *args, **kwargs: dispatched.append((provider, model))
+        organizer._handle_reply(FakeProcess(), {"api": "openai", "port": 1}, "demo",
+                                [{"done": True, "text": "I will save that note."}])
+        self.assertTrue(organizer._native_fallback)
+        self.assertEqual(len(dispatched), 1)
+
     def test_memory_batch_count_error_explains_task_split(self):
         from desktop.memory import PinnedMemory
         from desktop.organizer import Organizer
