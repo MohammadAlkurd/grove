@@ -813,13 +813,23 @@ def _pdf_output_requested(question):
         question, re.I))
 
 
+def _single_pdf_request(question):
+    """Only finish early when one PDF clearly accounts for all requested files."""
+    text = _typed_question(question).casefold()
+    # Count a second PDF even with a descriptive title such as "an answer key PDF".
+    outputs = re.findall(r"\bpdf\b(?!\s+(?:creator|tool|generator)\b)", text)
+    return (len(outputs) == 1
+            and re.search(r"\b(?:an?|one|single)\s+(?:(?:exam|quiz|worksheet)\s+)?pdf\b", text)
+            and not re.search(r"\b(?:another|second|each|pdfs|files|documents|separate (?:file|document))\b", text))
+
+
 def _file_only_pdf_request(question):
     """Use a receipt only for a direct export without a separate chat task."""
     text = _typed_question(question).strip()
     return bool(re.match(r"(?:please\s+)?(?:create|make|generate|write|prepare|produce)\s+"
                          r"(?:an?|one|single)\s+(?:(?:exam|quiz|worksheet)\s+)?pdf\b", text, re.I)
                 and not re.search(r"\?|\b(?:also|then|here|chat|reply|explain|describe|summari[sz]e|"
-                                  r"show|tell|list|compare|discuss|why|how)\b", text, re.I))
+                                  r"show|tell|give|provide|list|compare|discuss|why|how)\b", text, re.I))
 
 
 def coverage_intent(question):
@@ -2926,10 +2936,7 @@ class CourseMemory(QObject):
                     pipe_finish(session)
                     return
                 # Preserve the ordinary loop for multiple outputs or additional tools.
-                if (not course and len(tools) == 1
-                        and len(re.findall(r"\b(?:an?|one|single)\s+(?:(?:exam|quiz|worksheet)\s+)?pdf\b",
-                                           question, re.I)) == 1
-                        and not re.search(r"\b(?:another|second|each|pdfs)\b", question, re.I)):
+                if not course and len(tools) == 1 and _single_pdf_request(question):
                     state["single_pdf_tool"] = pdf_tool
             pages = [dict(page) for page in session.get("bookPages") or [] if isinstance(page, dict)]
             notes = [str(note) for note in session.get("stepNotes") or [] if str(note).strip()]

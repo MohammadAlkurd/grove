@@ -1580,7 +1580,7 @@ class PdfPipelineTest(unittest.TestCase):
                 written.append(body)
                 count = len([entry for entry in written if entry.get("stream")])
                 if count <= 2:
-                    plural = "two PDFs" in json.dumps(body)
+                    plural = any(phrase in json.dumps(body) for phrase in ("two PDFs", "answer key PDF"))
                     title = "Goodbye" if count == 2 and plural else "Hello"
                     payload = native_chunks("latex_create_pdf", json.dumps({"source": "hello" + str(count), "title": title}))
                 else:
@@ -1717,14 +1717,18 @@ class PdfPipelineTest(unittest.TestCase):
         self.assertIn("outside the document", outcome["session"]["stepNotes"][0])
 
     def test_two_scoped_pdfs_can_use_the_same_evidence(self):
-        calls, activity, outcome, written = self._run_fileguard(
-            "Create two PDFs from pages 1-2, one for questions and one for answers.", "exam-pair.db",
-            shelf=[dict(self.doc, id="fixture", kind="pdf")])
-        self.assertEqual(len(calls), 2, activity)
-        self.assertEqual([page["page"] for page in outcome["session"]["bookPages"]], [1, 2])
-        for body in written:
-            if body.get("stream"):
-                self.assertIn("market expanded", body["messages"][-1]["content"])
+        for number, question in enumerate((
+                "Create two PDFs from pages 1-2, one for questions and one for answers.",
+                "Create a PDF exam and an answer key PDF from pages 1-2.")):
+            with self.subTest(question=question):
+                calls, activity, outcome, written = self._run_fileguard(
+                    question, f"exam-pair-{number}.db", shelf=[dict(self.doc, id="fixture", kind="pdf")])
+                self.assertEqual(len(calls), 2, activity)
+                self.assertEqual(len(outcome["session"]["files"]), 2)
+                self.assertEqual([page["page"] for page in outcome["session"]["bookPages"]], [1, 2])
+                for body in written:
+                    if body.get("stream"):
+                        self.assertIn("market expanded", body["messages"][-1]["content"])
 
     def test_file_creating_tool_is_not_reexecuted_in_same_turn(self):
         calls, activity, _, written = self._run_fileguard("Create a PDF", "memory-fileguard.db")
