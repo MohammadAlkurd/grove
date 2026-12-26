@@ -25,10 +25,11 @@ def append_detail(message, detail):
 
 def native_transport_unsupported(stderr):
     """True when an HTTP provider rejected native tool-calling itself."""
-    text = (stderr or "").lower()
-    if "http" not in text or not any(code in text for code in ("400", "404", "422", "501")):
+    status, detail = status_detail(stderr)
+    if status not in {"400", "404", "422", "501"}:
         return False
-    return any(word in text for word in ("tool", "function", "parallel_tool_calls", "tool_choice"))
+    return bool(re.search(r"\b(?:tools?|functions?|parallel_tool_calls|tool_choice|tool_calls?|function_call)\b",
+                          detail, re.IGNORECASE))
 
 
 def native_empty_note(events):

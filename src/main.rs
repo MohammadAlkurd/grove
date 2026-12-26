@@ -262,7 +262,7 @@ fn memory_edge_schema(op: &str) -> Value {
     })
 }
 
-fn native_propose_schema() -> Value {
+fn native_propose_schema(current_count: usize) -> Value {
     let create_schema = memory_create_schema(
         8,
         "Fresh temporary id new1 through new8, not used by staged work.",
@@ -284,7 +284,7 @@ fn native_propose_schema() -> Value {
         "properties":{
             "message":{"type":"string","maxLength":400,"description":"Short user-facing summary of the staged change."},
             "changes":{
-                "type":"array","minItems":1,"maxItems":8,
+                "type":"array","minItems":current_count,"maxItems":current_count,
                 "items":{"oneOf":[create_schema,edit_schema,pin_schema,edge_schema("link"),edge_schema("unlink")]}
             }
         },
@@ -326,7 +326,7 @@ fn native_tool_definitions(turn: &Turn) -> Vec<NativeTool> {
                     .take(1000)
                     .collect(),
                 schema: if name == "propose" {
-                    native_propose_schema()
+                    native_propose_schema(ctx["current"].as_array().map_or(1, Vec::len).clamp(1, 8))
                 } else if name == "plan" {
                     native_plan_schema()
                 } else {
@@ -1695,7 +1695,7 @@ mod main_tests {
             "provider": {"api": "ollama", "port": 11434},
             "model": "demo",
             "mode": "agentexecute",
-            "context": r#"{"tools":[{"name":"propose","description":"Stage one change per current task for review.","input_schema":{"type":"object","properties":{}}}]}"#,
+            "context": r#"{"current":["T1","T2"],"tools":[{"name":"propose","description":"Stage one change per current task for review.","input_schema":{"type":"object","properties":{}}}]}"#,
             "messages": [{"role": "user", "content": "remember this"}],
             "native_tools": true
         }))
@@ -1705,7 +1705,10 @@ mod main_tests {
             .iter()
             .find(|tool| tool.wire_name == "propose")
             .expect("propose");
-        let variants = propose.schema["properties"]["changes"]["items"]["oneOf"]
+        let changes = &propose.schema["properties"]["changes"];
+        assert_eq!(changes["minItems"], 2);
+        assert_eq!(changes["maxItems"], 2);
+        let variants = changes["items"]["oneOf"]
             .as_array()
             .expect("conditional propose operation schemas");
         assert_eq!(variants.len(), 5);

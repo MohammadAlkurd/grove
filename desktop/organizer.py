@@ -606,9 +606,10 @@ class Organizer(QObject):
                     "items": {"type": "string", "maxLength": 120}}}}
         schema_plan = {"type": "object", "required": ["tasks"], "properties": {
             "tasks": {"type": "array", "minItems": 1, "maxItems": 8, "items": {"type": "object"}}}}
+        count = len(self._current)
         schema_propose = {"type": "object", "required": ["message", "changes"], "properties": {
             "message": {"type": "string", "maxLength": 400},
-            "changes": {"type": "array", "minItems": 1, "maxItems": 8, "items": {"type": "object"}}}}
+            "changes": {"type": "array", "minItems": count, "maxItems": count, "items": {"type": "object"}}}}
         schema_replan = {"type": "object", "required": ["reason"], "properties": {
             "reason": {"type": "string", "minLength": 1, "maxLength": 400}}}
         schema_say = {"type": "object", "required": ["message"], "properties": {
@@ -625,7 +626,8 @@ class Organizer(QObject):
                  input_schema=schema_plan, roles=frozenset({"organizer.plan"}),
                  effect="read", approval=False, retryable=False, result_type="json",
                  available=always, execute=do_plan),
-            Tool(name="propose", description="Stage one change per current task for review.",
+            Tool(name="propose", description=f"Stage one change each for {', '.join(self._current)} only. "
+                                             "Leave later tasks for the next call.",
                  input_schema=schema_propose, roles=frozenset({"organizer.execute"}),
                  effect="stage", approval=False, retryable=False, result_type="json",
                  available=current_ready, execute=do_propose),

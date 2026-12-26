@@ -238,6 +238,30 @@ fn cloud_efforts(cloud: Cloud, id: &str) -> Vec<Value> {
     levels.iter().map(|level| json!(level)).collect()
 }
 
+fn rejected_tool_parameter(error: &Value) -> Option<&str> {
+    // OpenAI reports error.param. FastAPI lists invalid fields under detail[].loc.
+    // Keep only known request fields, never the submitted values or the full body.
+    let fields = error["detail"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|item| item["loc"].as_array())
+        .filter_map(|path| {
+            let index = usize::from(path.first()?.as_str()? == "body");
+            path.get(index)?.as_str()
+        });
+    error["error"]["param"]
+        .as_str()
+        .into_iter()
+        .chain(fields)
+        .find(|field| {
+            matches!(
+                *field,
+                "tools" | "tool_choice" | "parallel_tool_calls" | "functions" | "function_call"
+            )
+        })
+}
+
 fn provider_error_detail(body: &str) -> String {
     let Ok(value) = serde_json::from_str::<Value>(body) else {
         return String::new();
@@ -274,6 +298,13 @@ fn provider_error_detail(body: &str) -> String {
         .join(" ");
     if !without_urls.is_empty() {
         compact = without_urls.trim_end_matches(':').to_string();
+    }
+    if let Some(field) = rejected_tool_parameter(&value) {
+        if compact.is_empty() {
+            compact = format!("Unsupported parameter: {field}");
+        } else if !compact.contains(field) {
+            compact = format!("{field}: {compact}");
+        }
     }
     if compact.is_empty() {
         return String::new();

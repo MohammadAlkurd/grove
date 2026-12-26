@@ -522,6 +522,28 @@ class PdfPipelineTest(unittest.TestCase):
 
 
     def test_native_transport_rejection_falls_back_to_json_actions(self):
+        rejections = [
+            (400, {"error": {"message": "parallel_tool_calls is not supported for this model"}}),
+            (400, {"error": {"param": "parallel_tool_calls", "message": "Unsupported parameter"}}),
+            (422, {"detail": [{"loc": ["body", "parallel_tool_calls"], "type": "extra_forbidden"}]}),
+        ]
+        for status, error in rejections:
+            with self.subTest(status=status, error=error):
+                posts, activity = self._native_transport_failure(status, error)
+                self.assertEqual(len(posts), 2, activity)
+                self.assertIn("tools", posts[0])
+                self.assertNotIn("tools", posts[1])
+                self.assertIn("JSON object", posts[1]["messages"][0]["content"])
+                self.assertTrue(any("Native calling unsupported" in row.get("summary", "") for row in activity),
+                                activity)
+
+    def test_native_quota_message_does_not_retry_without_tools(self):
+        posts, activity = self._native_transport_failure(
+            429, {"error": {"message": "Daily quota of 400 tool requests exceeded."}})
+        self.assertEqual(len(posts), 1, activity)
+        self.assertIn("tools", posts[0])
+
+    def _native_transport_failure(self, status, error):
         import threading
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
         written = []
@@ -536,8 +558,8 @@ class PdfPipelineTest(unittest.TestCase):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 written.append(body)
                 if body.get("stream") and len([post for post in written if post.get("stream")]) == 1:
-                    payload = json.dumps({"error": {"message": "parallel_tool_calls is not supported for this model"}}).encode()
-                    self.send_response(400)
+                    payload = json.dumps(error).encode()
+                    self.send_response(status)
                     self.send_header("Content-Type", "application/json")
                     self.end_headers()
                     self.wfile.write(payload)
@@ -551,11 +573,12 @@ class PdfPipelineTest(unittest.TestCase):
 
         server = ThreadingHTTPServer(("127.0.0.1", 0), Mock)
         threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
 
         from desktop.grove import ChatBridge
         from desktop.memory import PinnedMemory
-        bridge = ChatBridge(memory=PinnedMemory(self.root / "memory-native-400.db"))
+        bridge = ChatBridge(memory=PinnedMemory(self.root / f"memory-native-{server.server_port}.db"))
         self.addCleanup(bridge.close)
         outcome = {}
         activity = []
@@ -569,12 +592,7 @@ class PdfPipelineTest(unittest.TestCase):
             QTest.qWait(30)
         self.assertIn("session", outcome, outcome)
         posts = [body for body in written if body.get("stream")]
-        self.assertGreaterEqual(len(posts), 2, (posts, activity, outcome))
-        self.assertIn("tools", posts[0])
-        self.assertNotIn("tools", posts[1])
-        self.assertIn("JSON object", posts[1]["messages"][0]["content"])
-        self.assertTrue(any("Native calling unsupported" in str(row.get("summary", "")) for row in activity),
-                        activity)
+        return posts, activity
 
 
     def test_empty_native_reply_falls_back_without_correction_round(self):
@@ -899,6 +917,11 @@ class PdfPipelineTest(unittest.TestCase):
         self.assertNotIn("Return one raw JSON object", first_post["messages"][0]["content"])
         names = [entry["function"]["name"] for entry in first_post["tools"]]
         self.assertIn("plan", names)
+        for post, task in zip(posts[1:], ("T1", "T2")):
+            proposal = next(tool["function"] for tool in post["tools"] if tool["function"]["name"] == "propose")
+            changes = proposal["parameters"]["properties"]["changes"]
+            self.assertEqual((changes["minItems"], changes["maxItems"]), (1, 1))
+            self.assertIn(task, proposal["description"])
         err = capture.approve()
         self.assertEqual(err, "")
         folder = next(item for item in memory.children("root") if item["title"] == "Physics")
