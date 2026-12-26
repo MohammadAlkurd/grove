@@ -3055,9 +3055,9 @@ class ChatBridge(QObject):
             if book_images:
                 final["images"] = list(final.get("images") or []) + list(book_images)
             if read_only:
-                final["content"] += ("\n\n[Grove: Memory is read-only this turn. Ignore any withdrawn edits. "
-                                     "Answer directly using the supplied facts. If asked to summarize them, "
-                                     "give only the summary. No note was changed. Omit memory requests.]")
+                final["content"] += ("\n\n[Grove: Memory is read-only this turn. No note was changed. "
+                                     "Ignore withdrawn edits and omit memory requests or save confirmations. "
+                                     "Answer every remaining part of the learner's request directly.]")
             turn = dict(turn, messages=[*turn["messages"][:-1], final])
         self._turn_invocations.append({"label": "Answer", "running": True, "kind": "answer",
                                        "thinking": "", "summary": "Answering…", "error": ""})

@@ -506,6 +506,21 @@ class LoopTest(unittest.TestCase):
         self.assertIn("Memory is read-only", body["messages"][-1]["content"])
         self.assertEqual(self.step_posts(written)[0]["messages"][-1]["content"], question)
 
+    def test_read_only_answer_keeps_all_tutoring_requests(self):
+        written = []
+        question = "Don't save this. Summarize the passage, then give me three practice questions."
+        server = make_loop_server(written, steps=[READY])
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.send(server, question=question, mcp=False, consent=True)
+        self.assertEqual(self.wait_terminal(), "finished")
+        body = self.tutor_posts(written)[0]
+        self.assertIs(self.context_of(body)["memoryAgent"]["available"], False)
+        final = body["messages"][-1]["content"]
+        self.assertTrue(final.startswith(question))
+        self.assertIn("Memory is read-only", final)
+        self.assertNotIn("only the summary", final)
+
     def test_preference_help_stays_with_the_tutor_during_an_addition(self):
         from unittest.mock import patch
         written = []
