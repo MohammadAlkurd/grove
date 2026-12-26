@@ -521,6 +521,62 @@ class PdfPipelineTest(unittest.TestCase):
         self.assertNotIn("<raw name=", system)
 
 
+    def test_native_transport_rejection_falls_back_to_json_actions(self):
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        written = []
+
+        class Mock(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+            def do_GET(self):
+                self.send_response(200); self.end_headers()
+                self.wfile.write(json.dumps({"data": [{"id": "demo"}]}).encode())
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                written.append(body)
+                if body.get("stream") and len([post for post in written if post.get("stream")]) == 1:
+                    payload = json.dumps({"error": {"message": "parallel_tool_calls is not supported for this model"}}).encode()
+                    self.send_response(400)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(payload)
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                reply = json.dumps({"action": "ready", "reason": "No lookup is needed."})
+                chunk = json.dumps({"choices": [{"delta": {"content": reply}, "finish_reason": "stop"}]})
+                self.wfile.write(("data: " + chunk + "\n\n").encode())
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Mock)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+
+        from desktop.grove import ChatBridge
+        from desktop.memory import PinnedMemory
+        bridge = ChatBridge(memory=PinnedMemory(self.root / "memory-native-400.db"))
+        self.addCleanup(bridge.close)
+        outcome = {}
+        activity = []
+        bridge._course.route(0, {"api": "openai", "port": server.server_port}, "demo",
+                             "What is 2+2?",
+                             lambda session, error: outcome.update(session=session, error=error),
+                             course=False, mcp=False, invocations=activity,
+                             native_tools=True)
+        deadline = time.time() + 8
+        while time.time() < deadline and "session" not in outcome and "error" not in outcome:
+            QTest.qWait(30)
+        self.assertIn("session", outcome, outcome)
+        posts = [body for body in written if body.get("stream")]
+        self.assertGreaterEqual(len(posts), 2, (posts, activity, outcome))
+        self.assertIn("tools", posts[0])
+        self.assertNotIn("tools", posts[1])
+        self.assertIn("JSON object", posts[1]["messages"][0]["content"])
+        self.assertTrue(any("Native calling unsupported" in str(row.get("summary", "")) for row in activity),
+                        activity)
+
+
 
     def test_linked_book_pages_survive_empty_ready_keep(self):
         old_env = dict(os.environ)

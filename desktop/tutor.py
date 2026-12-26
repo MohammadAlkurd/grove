@@ -1107,6 +1107,17 @@ class MemoryRequestFilter:
         return "", request
 
 
+def _native_transport_unsupported(stderr):
+    """True when the provider rejected native tool-calling itself, not merely
+    one malformed action. Falling back to Grove's JSON transport preserves the
+    same permissions and step loop for OpenAI-shaped servers with partial tool
+    support."""
+    text = (stderr or "").lower()
+    if "http" not in text or not any(code in text for code in ("400", "404", "422", "501")):
+        return False
+    return any(word in text for word in ("tool", "function", "parallel_tool_calls", "tool_choice"))
+
+
 def _sanitize(error, cloud):
     from desktop.provider_errors import append_detail, status_detail
     low = error.lower()
@@ -2722,6 +2733,22 @@ class CourseMemory(QObject):
                 delete_later(process)
                 if failed_start or exit_code != 0:
                     failure = _sanitize(stderr, bool(injected.get("cloud")))
+                    if (state.get("native_tools") and not state.get("native_fallback")
+                            and _native_transport_unsupported(stderr)):
+                        # A server can accept chat completions while rejecting
+                        # tools/tool_choice/parallel_tool_calls. That transport
+                        # failure produced no model action, so continue the same
+                        # step once through the proven prompt-JSON protocol.
+                        state["native_fallback"] = True
+                        state["native_tools"] = False
+                        state["parse_retries"] = 0
+                        invocation["running"] = False
+                        _close_invocation(invocation)
+                        invocation["summary"] = "Native calling unsupported; using JSON actions"
+                        step_note("Native function calling is not available on this provider. Continue with JSON actions exactly as instructed.")
+                        self.changed.emit()
+                        dispatch()
+                        return
                     if (_is_context_overflow(stderr) and state.get("keep_thinking")
                             and not state.get("overflow_retried")
                             and (state.get("interrupted_thinking") or any(
