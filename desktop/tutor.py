@@ -205,6 +205,7 @@ def memory_read_only(question):
 
 _PREFERENCE_RESET = (r"reset\s+(?:(?:my|the|all|saved|existing|user|response|normal|teach|guide)\s+)*"
                      r"(preferences?|pins?)\b")
+_PREFERENCE_LEAD = r"(?:(?:can|could|will|would) you\s+)?(?:please\s+)?"
 
 
 def _without_preference_help(text):
@@ -219,15 +220,23 @@ def _without_preference_help(text):
         "", text, flags=re.I).strip()
 
 
+def _separate_preference_directives(text):
+    # A fresh command ends an earlier refusal. Keep coordinated verbs
+    # ("don't change or reset") and descriptions ("short but clear") together.
+    return re.sub(rf"\b(?:but|then|however)\s+(?={_PREFERENCE_LEAD}"
+                  r"(?:reset|remember|save|store|record|change|update|correct|replace|edit|remove|delete|forget)\b)",
+                  ". ", text, flags=re.I)
+
+
 def preference_directives(text):
-    return re.sub(r"\b(?:do not|don['’]t|never)\b[^.!?;,\n]*", "", _without_preference_help(text), flags=re.I)
+    text = _separate_preference_directives(_without_preference_help(text))
+    return re.sub(r"\b(?:do not|don['’]?t|never)\b[^.!?;,\n]*", "", text, flags=re.I)
 
 
 def preference_reset_requested(text, *, full=False):
     text = preference_directives(text)
     reset = re.search(
-        r"(?:^|[.!?;:,\n]|\b(?:then|and|please)\b)\s*"
-        r"(?:(?:can|could|will|would) you\s+)?(?:please\s+)?" + _PREFERENCE_RESET,
+        r"(?:^|[.!?;:,\n]|\b(?:then|and|please)\b)\s*" + _PREFERENCE_LEAD + _PREFERENCE_RESET,
         text, re.I)
     if not full or not reset:
         return bool(reset)
@@ -240,7 +249,7 @@ def preference_reset_requested(text, *, full=False):
 def _response_preference_request(question):
     if memory_read_only(question):
         return False
-    text = _typed_question(question).lower()
+    text = _separate_preference_directives(_typed_question(question).lower().replace("’", "'"))
     # Single newlines are often input wrapping rather than sentence boundaries;
     # blank lines separate instructions. Common abbreviations are not sentence ends.
     clause_text = text.replace("e.g.", "eg").replace("i.e.", "ie")

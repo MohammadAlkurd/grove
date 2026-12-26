@@ -237,6 +237,27 @@ class StagedTest(unittest.TestCase):
                     organizer.approve()
                     self.assertEqual(memory.note("all"), "Use concise answers.")
 
+    def test_reset_after_a_protected_preference_replaces_only_the_requested_pin(self):
+        def seed(memory):
+            self.assertEqual(memory.save("normal", "", "Use metric units."), "")
+            self.assertEqual(memory.save("teach", "", "Start with an example."), "")
+
+        plan = json.dumps({"action": "plan", "tasks": [
+            {"id": "T1", "title": "Set Normal preference", "depends": []}]})
+        propose = json.dumps({"action": "propose", "message": "Update Normal", "changes": [
+            {"op": "pin", "scope": "normal", "text": "Use concise answers."}]})
+        for transition, separator in (("but please", ". Remember"), ("but", " and remember"),
+                                      ("but can you", " and remember")):
+            request = (f"Don't change Teach preferences {transition} reset my Normal preferences"
+                       f"{separator} that I prefer concise answers in Normal mode.")
+            with self.subTest(transition=transition):
+                organizer, memory, _ = self.drive([plan, propose], [request], memory_setup=seed)
+                self.assertEqual([p["after"] for p in organizer.state["proposal"]], ["Use concise answers."])
+                self.assertEqual(memory.note("normal"), "Use metric units.")
+                organizer.approve()
+                self.assertEqual(memory.note("normal"), "Use concise answers.")
+                self.assertEqual(memory.note("teach"), "Start with an example.")
+
     def test_repeated_pin_proposal_replans_without_losing_the_staged_preference(self):
         first = {"id": "T1", "title": "Set response preference", "depends": []}
         duplicate = {"id": "T2", "title": "Update all-mode pin", "depends": ["T1"]}
