@@ -101,6 +101,7 @@ def memory_read_only(question):
     withdrawal = (r"\b(?:do not|don't|dont|never|stop)\s+(?:save|remember|record|store)\b"
                   r"(?:(?:\s*,\s*(?:(?:and|or|nor)\s+)?|\s+(?:and|or|nor)\s+)" + action + r")*")
     verification = r"\b(?:verify|cross[ -]check|fact[ -]check)\b"
+    time_scope = r"\b(?:in (?:the )?future|from now on|going forward|next time|always|every time|each time|whenever)\b"
     # Only a fresh directive can supersede a lookup or withdrawal. A later
     # mention of an earlier request ("I asked you to save ...") cannot.
     request = (
@@ -139,14 +140,16 @@ def memory_read_only(question):
                 read_only = True
                 continue
             if not verify:
-                read_only = read_only or bool(re.search(verification, prerequisite))
+                # A general rule like "always verify before saving" is
+                # neutral here. With no current directive, the verification
+                # fallback below still makes the whole turn read-only.
                 continue
             # "Next time, verify" is a rule. In "verify next time's
             # meeting", the time belongs to the fact being checked.
-            standing_rule = re.search(r"\b(?:in (?:the )?future|from now on|going forward|next time|always|"
-                                      r"every time|each time|whenever)\s*$", clause[:verify.start()])
-            future_saves = re.match(r"\s+(?:(?:all|any)\s+)?future\b", clause[write.end():])
-            if not standing_rule and not future_saves:
+            standing_rule = re.search(time_scope + r"\s*$", clause[:verify.start()])
+            target = clause[write.end():]
+            future_saves = re.match(r"\s+(?:(?:all|any)\s+)?future\b", target)
+            if not standing_rule and not future_saves and not re.search(time_scope + r"\s*$", target):
                 return False
         if read_only:
             return True
