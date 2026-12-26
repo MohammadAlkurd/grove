@@ -660,10 +660,9 @@ fn collect_native_call_chunks(message: &Value, calls: &mut Vec<NativeCallAccum>)
         }
         match &function["arguments"] {
             Value::String(part) => accum.arguments.push_str(part),
-            Value::Object(_) => {
-                accum.arguments = serde_json::to_string(&function["arguments"]).unwrap_or_default()
-            }
-            _ => {}
+            Value::Null => {} // name-only stream delta
+            // Preserve invalid values so the action parser can reject them.
+            arguments => accum.arguments = arguments.to_string(),
         }
     }
 }
@@ -1611,6 +1610,25 @@ mod main_tests {
             native_failure_reason(&unknown, &tools),
             Some("unknown-tool")
         );
+    }
+
+    #[test]
+    fn non_object_native_arguments_cannot_become_empty_ready_actions() {
+        let mut turn = step_turn(r#"{"course":true}"#, false);
+        turn.native_tools = true;
+        let tools = native_tool_definitions(&turn);
+        for arguments in [json!([]), json!(false), json!(42), json!("[]")] {
+            let mut calls = Vec::new();
+            collect_native_call_chunks(
+                &json!({"tool_calls":[{"function":{"name":"grove_ready","arguments":arguments}}]}),
+                &mut calls,
+            );
+            assert!(native_action_json(&calls, &tools, &turn.context).is_none());
+            assert_eq!(
+                native_failure_reason(&calls, &tools),
+                Some("non-object-tool-arguments")
+            );
+        }
     }
 
     #[test]

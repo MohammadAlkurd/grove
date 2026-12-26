@@ -48,7 +48,7 @@ def native_failure_note(events):
     kind = ""
     if events and isinstance(events[-1], dict):
         kind = str(events[-1].get("native_error") or "")
-    if kind == "malformed-tool-arguments":
+    if kind in ("malformed-tool-arguments", "non-object-tool-arguments"):
         return ("The provider sent malformed tool-call arguments. "
                 "Continue with JSON actions exactly as instructed.")
     if kind == "unknown-tool":
@@ -62,7 +62,7 @@ def native_failure_summary(events):
     kind = ""
     if events and isinstance(events[-1], dict):
         kind = str(events[-1].get("native_error") or "")
-    if kind == "malformed-tool-arguments":
+    if kind in ("malformed-tool-arguments", "non-object-tool-arguments"):
         return "Provider sent malformed tool arguments; using JSON actions"
     if kind == "unknown-tool":
         return "Provider called an unknown tool; using JSON actions"
