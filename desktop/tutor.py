@@ -2545,9 +2545,15 @@ class CourseMemory(QObject):
                 if action == "ready":
                     memory_request = parsed.get("memoryRequest")
                     request_text = memory_request.strip() if isinstance(memory_request, str) else ""
-                    oversized_request = len(request_text) > MEMORY_REQUEST_LIMIT
-                    if (course and can_handoff() and oversized_request
-                            and not state.get("memory_request_nudged")):
+                    typed_request = _typed_question(question).strip()
+                    preference_request = _response_preference_request(question)
+                    use_typed_request = (course and can_handoff() and not state.get("stage")
+                                         and preference_request
+                                         and 0 < len(typed_request) <= MEMORY_REQUEST_LIMIT)
+                    oversized_request = (course and can_handoff() and not use_typed_request
+                                         and not state.get("stage")
+                                         and len(request_text) > MEMORY_REQUEST_LIMIT)
+                    if oversized_request and not state.get("memory_request_nudged"):
                         state["memory_request_nudged"] = True
                         invocation["running"] = False
                         _close_invocation(invocation)
@@ -2632,14 +2638,11 @@ class CourseMemory(QObject):
                             session["suggestion"] = candidate_text
                     if parsed.get("assume") is True:
                         session["assume"] = True
-                    if (course and can_handoff() and request_text
+                    if use_typed_request:
+                        session["memoryRequest"] = typed_request
+                    elif (course and can_handoff() and request_text
                             and not state.get("stage")):
                         session["memoryRequest"] = request_text
-                    elif (course and can_handoff() and not state.get("stage")
-                            and _response_preference_request(question)):
-                        typed_request = _typed_question(question).strip()
-                        if len(typed_request) <= MEMORY_REQUEST_LIMIT:
-                            session["memoryRequest"] = typed_request
                     unavailable = parsed.get("unavailable")
                     if (isinstance(unavailable, str) and unavailable.strip()
                             and len(unavailable.strip()) <= 80):

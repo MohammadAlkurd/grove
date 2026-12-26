@@ -543,7 +543,7 @@ class PdfPipelineTest(unittest.TestCase):
             QTest.qWait(30)
         self.assertIn("session", outcome, outcome)
         self.assertEqual(outcome["session"].get("memoryRequest"),
-                         "Remember that the learner prefers metric units. (Response preferences)")
+                         "remember that I prefer metric units")
         request = next(body for body in written if body.get("stream"))
         ready = next(tool["function"] for tool in request["tools"]
                      if tool["function"]["name"] == "grove_ready")
@@ -594,7 +594,7 @@ class PdfPipelineTest(unittest.TestCase):
         outcome = {}
         activity = []
         bridge._course.route(0, {"api": "openai", "port": server.server_port}, "demo",
-                             "remember that I prefer concise answers",
+                             "organize my course notes by chapter",
                              lambda session, error: outcome.update(session=session, error=error),
                              course=True, mcp=False, native_tools=True, invocations=activity)
         deadline = time.time() + 8
@@ -607,7 +607,7 @@ class PdfPipelineTest(unittest.TestCase):
         self.assertEqual(len(stream_requests), 2, (requests, activity))
         self.assertEqual(bridge._course.chat(0).observations, ["Repeated tutoring note."])
 
-    def test_repeated_oversized_memory_request_uses_short_typed_fallback(self):
+    def test_oversized_memory_request_is_ignored_for_typed_preference(self):
         import threading
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
         requests = []
@@ -655,7 +655,7 @@ class PdfPipelineTest(unittest.TestCase):
         self.assertIn("session", outcome, outcome)
         self.assertEqual(outcome["session"].get("memoryRequest"), question)
         stream_requests = [body for body in requests if body.get("stream")]
-        self.assertEqual(len(stream_requests), 2, requests)
+        self.assertEqual(len(stream_requests), 1, requests)
 
 
     def test_route_memory_request_survives_missing_final_block(self):
