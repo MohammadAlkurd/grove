@@ -885,6 +885,14 @@ class PdfPipelineTest(unittest.TestCase):
         self.assertEqual(memory.children(folder["id"])[0]["title"], "Exam deadline")
 
 
+    def test_provider_error_detail_survives_http_reason_phrase(self):
+        from desktop.provider_errors import status_detail
+        status, detail = status_detail(
+            "Cloud provider returned HTTP 429 Too Many Requests: daily free allocation exhausted")
+        self.assertEqual(status, "429")
+        self.assertEqual(detail, "daily free allocation exhausted")
+
+
     def test_memory_batch_count_error_explains_task_split(self):
         from desktop.memory import PinnedMemory
         from desktop.organizer import Organizer

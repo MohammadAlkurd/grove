@@ -1,7 +1,7 @@
 import re
 
 _STATUS = re.compile(
-    r"(?:cloud provider returned\s+)?http(?:\s+status)?:?\s*(\d{3})(?::\s*([^\n]+))?",
+    r"(?:cloud provider returned\s+)?http(?:\s+status)?:?\s*(\d{3})(?:\s+[A-Za-z][A-Za-z ]*)?(?::\s*([^\n]+))?",
     re.IGNORECASE,
 )
 
