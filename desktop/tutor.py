@@ -1570,7 +1570,7 @@ class CourseMemory(QObject):
             roles=frozenset({"tutor"}), effect="read", approval=False, retryable=False, result_type="json",
             available=lambda _: bool(_available_skills(state)), execute=read_skill)])
 
-    def _topic_lookup(self, question, messages):
+    def _topic_lookup(self, question, messages, *, lesson=False):
         """Deterministic LOCAL lookup over the graph map — titles/edges/content
         are searched on this machine. Returns targets, foreign, matched, knowledge and skills:
         targets are shallow-first ids (with the ancestors needed to reach them),
@@ -1724,14 +1724,30 @@ class CourseMemory(QObject):
         skills = [nodes[i] for i in depth if i not in foreign and nodes[i]["kind"] == "skill"
                   and (not codes or not _leading_code(nodes[i]["title"]) or i in code_matches)]
 
+        terms = {node["id"]: set(_tokens(node["title"] + " " + node.get("when", ""))) for node in skills}
+        skills_only = all(nodes[i]["kind"] == "skill" for i in children.get("skills", ()))
+
+        if lesson and skills:
+            # A short follow-up ("the formula please") inherits the learner's
+            # subject. Skip unrelated source procedures on standalone exercises.
+            source_terms = {"page", "pdf", "book", "textbook", "chapter", "section", "document",
+                            "source", "web", "article", "reference"}
+            learner_text = " ".join(str(m.get("content") or "") for m in messages or [] if m.get("role") == "user")
+            words = set(_tokens(learner_text)) | set(_tokens(question))
+            if not words.intersection(source_terms | {"skill", "procedure", "verify", "compare", "online"}):
+                topic = set(_significant(words)) - {"answer", "from"}
+                skills = [node for node in skills if node["id"] in code_matches
+                          or not source_terms.intersection(terms[node["id"]]) or topic.intersection(terms[node["id"]])]
+                if skills_only and not skills and "skills" not in with_ancestors:
+                    foreign.add("skills")
+
         def relevance(node):
-            terms = _tokens(node["title"] + " " + node.get("when", ""))
-            return (node["id"] in code_matches, len(q_tokens.intersection(terms)))
+            return (node["id"] in code_matches, len(q_tokens.intersection(terms[node["id"]])))
 
         skills.sort(key=relevance, reverse=True)
         catalog = {f"s{number}": node for number, node in enumerate(skills[:SKILL_CATALOG_LIMIT], 1)}
         return {"targets": with_ancestors, "foreign": foreign, "matched": matched, "skills": catalog,
-                "skills_only_folder": all(nodes[i]["kind"] == "skill" for i in children.get("skills", ())),
+                "skills_only_folder": skills_only,
                 "knowledge": [i for i in matched if nodes[i]["kind"] != "skill"]}
 
     def _course_targets(self, question, messages):
@@ -1778,7 +1794,10 @@ class CourseMemory(QObject):
             done({}, "Connect the cloud provider before using course memory.")
             return
         # An attached diagram can introduce a new subject even for "solve this".
-        lookup = self._topic_lookup(question, None if images else messages) if course else {"targets": [], "foreign": set(), "matched": []}
+        lookup = {"targets": [], "foreign": set(), "matched": []}
+        if course:
+            lesson = mode in ("guide", "teach") and not (images or shelf) and question == _typed_question(question)
+            lookup = self._topic_lookup(question, None if images else messages, lesson=lesson)
         foreign = lookup["foreign"]
         opened = {}
         if course and self._memory:
@@ -2478,6 +2497,11 @@ class CourseMemory(QObject):
                     return  # finish already emitted for the busy-state clear
                 state["parse_retries"] = 0  # the budget covers consecutive fumbles only
                 action = parsed.get("action")
+                # Lesson activity and selection notes share this free-form
+                # field. A router may solve the exercise in it before the tutor
+                # can guide the learner. Show the actual action and sources.
+                if mode in ("teach", "guide"):
+                    parsed.pop("reason", None)
                 step_reason = parsed.get("reason")
                 reason_text = step_reason.strip()[:120] if isinstance(step_reason, str) and step_reason.strip() else ""
                 if action == "read_skill":

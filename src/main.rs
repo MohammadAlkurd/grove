@@ -119,7 +119,7 @@ fn native_ready_tool(ctx: &Value) -> NativeTool {
         json!({"type":"string","description":"Brief user-facing explanation."}),
     );
     properties.insert("unavailable".into(), json!({"type":"string"}));
-    let mut description = "Finish lookup when enough evidence exists or nothing available would help. Use unavailable for a missing requested capability.".to_string();
+    let mut description = "Finish lookup when enough evidence exists or nothing available would help. Choose this immediately for self-contained exercises, formula reminders and follow-up answers that need no lookup. Use unavailable for a missing requested capability.".to_string();
     let course = ctx
         .get("course")
         .and_then(|value| value.as_bool())
@@ -390,7 +390,7 @@ fn native_tool_definitions(turn: &Turn) -> Vec<NativeTool> {
         out.push(NativeTool {
             wire_name: "grove_read_skill".into(),
             original_name: "grove_read_skill".into(),
-            description: "Read a matching procedure from skills before using it. Select its short id.".into(),
+            description: "Read a procedure only when its title or usage hint matches the task. Select its short id. Skip document skills for ordinary tutoring without a document.".into(),
             schema: json!({
                 "type":"object","additionalProperties":false,
                 "properties":{"id":{"type":"string","enum":skills}},
@@ -937,9 +937,9 @@ fn tutor_step_prompt(turn: &Turn) -> String {
     };
     if !skill_ids(&ctx).is_empty() {
         parts.push(if native {
-            "Check skills for a matching procedure. Call grove_read_skill with its short id before applying it. Skip unrelated skills."
+            "Call grove_read_skill only for a matching procedure. If no skill or other lookup is needed, call grove_ready immediately. A request for a formula is a tutoring question, not a memory change."
         } else {
-            r#"Check skills for a matching procedure. Read it with {"action":"read_skill","id":"s1"} using its short id. Skip unrelated skills."#
+            r#"Read a matching procedure with {"action":"read_skill","id":"s1"} using its short id. If no skill or other lookup is needed, return {"action":"ready"}. A request for a formula is a tutoring question, not a memory change."#
         });
     }
     if !native

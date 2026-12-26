@@ -356,6 +356,54 @@ class TutorRouteTest(unittest.TestCase):
             self.assertNotIn("read_skill", str(written))
             self.assertFalse(json.loads(turn["context"]).get("session", {}).get("records"))
 
+    def test_lesson_lookup_notes_hide_the_solution(self):
+        solution = "The missing root is -5"
+        replies = [json.dumps({"action": "ready", "keep": [], "reason": solution})]
+        server = make_server(replies, [])
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        with tempfile.TemporaryDirectory() as directory:
+            bridge, _ = self.make_env(directory)
+            self.addCleanup(bridge.close)
+            provider = self.provider(server)
+            for index, mode in enumerate(("guide", "teach", "normal")):
+                with self.subTest(mode=mode):
+                    self.enable_course(bridge, index, provider, "demo")
+                    self.send_turn(bridge, index, provider, "demo", "I got x = 5 for x² = 25.", mode=mode)
+                    notes = bridge._course.chat(index).selection_note
+                    steps = [entry["summary"] for entry in bridge.turnInvocations()]
+                    self.assertTrue(any("Chose ready" in step for step in steps))
+                    self.assertEqual(solution in notes, mode == "normal")
+                    self.assertEqual(any(solution in step for step in steps), mode == "normal")
+
+    def test_lesson_skill_choice_uses_the_learners_topic_and_source_material(self):
+        written = []
+        server = make_server([json.dumps({"action": "ready"})], written)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        with tempfile.TemporaryDirectory() as directory:
+            bridge, memory = self.make_env(directory)
+            self.addCleanup(bridge.close)
+            bridge.organizer.reviewStudySkills()
+            bridge.organizer.approve()
+            provider = self.provider(server)
+            self.enable_course(bridge, 0, provider, "demo")
+
+            def catalog(prompt, history=None):
+                self.send_turn(bridge, 0, provider, "demo", prompt, mode="guide", history=history)
+                context = json.loads(written[-1]["messages"][0]["content"].split("Local context:\n", 1)[1])
+                return [skill["title"] for skill in context.get("skills", [])]
+
+            self.assertEqual(catalog("I solved x² = 25 and got x = 5. Just tell me the answer."), [])
+            self.assertEqual(catalog("Can you remind me of the general rule for solving this equation?"), [])
+            self.assertIn("Read and summarize a PDF", catalog("Summarize the next chapter of my textbook."))
+            self.assertEqual(memory.apply([
+                {"op": "create", "id": "new1", "parent": "skills", "kind": "skill", "title": "Geometry",
+                 "text": "Use when: finding the area of a triangle.\nAsk about the base and height."}
+            ], {"skills"}, memory.head()), "")
+            history = [{"role": "user", "content": "Find the area of a triangle."}]
+            self.assertEqual(catalog("Tell me the formula please.", history), ["Geometry"])
+
     def test_skill_catalog_exposes_only_headers_then_reads_exact_selection(self):
         written = []
         server = make_server([
