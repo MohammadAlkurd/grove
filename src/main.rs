@@ -271,14 +271,16 @@ fn memory_edge_schema(op: &str) -> Value {
     })
 }
 
-fn native_propose_schema(current_count: usize) -> Value {
+fn native_propose_schema(ctx: &Value) -> Value {
+    let current = ctx["current"].as_array();
+    let current_count = current.map_or(1, Vec::len).clamp(1, 8);
     let create_schema = memory_create_schema(
         8,
         "Fresh temporary id new1 through new8, not used by staged work.",
         "Complete note or skill content; the exact fact belongs here. Folders use an empty string.",
     );
     let edit_schema = memory_edit_schema();
-    let pin_schema = json!({
+    let mut pin_schema = json!({
         "type":"object","additionalProperties":false,
         "properties":{
             "op":{"const":"pin"},
@@ -288,13 +290,25 @@ fn native_propose_schema(current_count: usize) -> Value {
         "required":["op","scope","text"]
     });
     let edge_schema = memory_edge_schema;
+    let scopes: Vec<_> = current
+        .into_iter()
+        .flatten()
+        .filter_map(|task| ctx["currentPins"][task.as_str()?].as_str())
+        .filter(|scope| matches!(*scope, "all" | "normal" | "teach" | "guide"))
+        .collect();
+    let items = if scopes.len() == current_count {
+        pin_schema["properties"]["scope"] = json!({"type":"string","enum":scopes});
+        pin_schema
+    } else {
+        json!({"oneOf":[create_schema,edit_schema,pin_schema,edge_schema("link"),edge_schema("unlink")]})
+    };
     json!({
         "type":"object","additionalProperties":false,
         "properties":{
             "message":{"type":"string","maxLength":400,"description":"Short user-facing summary of the staged change."},
             "changes":{
                 "type":"array","minItems":current_count,"maxItems":current_count,
-                "items":{"oneOf":[create_schema,edit_schema,pin_schema,edge_schema("link"),edge_schema("unlink")]}
+                "items":items
             }
         },
         "required":["message","changes"]
@@ -358,9 +372,7 @@ fn native_tool_definitions(turn: &Turn) -> Vec<NativeTool> {
                     .unwrap_or_else(|| json!({"type":"object","properties":{}}))
             };
             let schema = match name {
-                "propose" => {
-                    native_propose_schema(ctx["current"].as_array().map_or(1, Vec::len).clamp(1, 8))
-                }
+                "propose" => native_propose_schema(&ctx),
                 "plan" => native_plan_schema(),
                 "open" => native_open_schema(&ctx, input_schema()),
                 _ => input_schema(),
@@ -1823,6 +1835,22 @@ mod main_tests {
         assert_eq!(parsed["changes"][0]["id"], "new1");
         assert_eq!(parsed["changes"][1]["id"], "new2");
         assert_eq!(parsed["changes"][1]["parent"], "new1");
+    }
+
+    #[test]
+    fn pin_only_tasks_expose_only_their_bound_scopes() {
+        let mut ctx = json!({
+            "current":["T2"],
+            "currentPins":{"T1":"all","T2":"guide"}
+        });
+        let schema = native_propose_schema(&ctx);
+        let item = &schema["properties"]["changes"]["items"];
+        assert_eq!(item["properties"]["scope"]["enum"], json!(["guide"]));
+        assert_eq!(item["properties"]["op"]["const"], "pin");
+        assert!(item.get("oneOf").is_none());
+        ctx["current"] = json!(["T2", "T3"]);
+        let mixed = native_propose_schema(&ctx);
+        assert!(mixed["properties"]["changes"]["items"]["oneOf"].is_array());
     }
 
     #[test]

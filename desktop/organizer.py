@@ -6,7 +6,8 @@ from PySide6.QtCore import QObject, QProcess, QTimer, Signal, Slot, Property
 from desktop.memory import SCOPE_NODES
 from desktop.staged import validate_plan, ready_batch, plan_finished, apply_replan, batch_size
 from desktop.tools import Tool, ToolRegistry
-from desktop.tutor import preference_directives, preference_edit_match, preference_reset_requested, preference_scopes
+from desktop.tutor import (preference_directives, preference_edit_match, preference_reset_match,
+                           preference_reset_rules, preference_reset_tasks, preference_scopes)
 
 OPEN_PER_ROUND = 4
 OPEN_PER_MESSAGE = 7
@@ -297,7 +298,7 @@ class Organizer(QObject):
 
     def _adding_preference(self, scope=None):
         request = "\n".join([self._original, *self._corrections])
-        if preference_reset_requested(request, scope=scope):
+        if preference_reset_match(request, scope=scope):
             return False
         directives = preference_directives(request)
         if preference_edit_match(directives, scope=scope) or re.search(
@@ -316,14 +317,39 @@ class Organizer(QObject):
         """Resolve explicitly scoped response preferences through the usual read checks."""
         if not self._staged_mode or self._exclude_pins or self._ops_filter:
             return
-        targets = [SCOPE_NODES[scope] for scope in self._preference_scopes()]
+        scopes = self._preference_scopes()
+        targets = [SCOPE_NODES[scope] for scope in scopes]
         if not targets:
             return
         registry = self._registry()
         for ids in (["pinned"], targets):
             ok, result = registry.call("open", {"ids": ids}, "organizer.plan")
             if not ok or "error" in result:
-                break
+                return
+
+        # The learner has already identified every write. Keep titles purely
+        # descriptive and bind each task to its actual pin before generation.
+        resets = preference_reset_tasks(self._original, scopes)
+        rules = preference_reset_rules(self._original, scopes, resets)
+        if rules is None:
+            return
+        for scope in scopes:
+            node = SCOPE_NODES[scope]
+            if resets.get(scope) == "Clear" and not self._opened[node]["text"]:
+                continue
+            self._tasks.append({
+                "id": f"T{len(self._tasks) + 1}", "title": resets.get(scope, "Update") + " " + node,
+                "depends": [], "status": "pending", "changes": None,
+                "pin_scope": scope, "instruction": rules.get(scope, ""),
+            })
+        self._current = ready_batch(self._tasks, batch_size())
+        self._agent_phase = "execute"
+
+    def _current_pins(self):
+        if self._corrections:
+            return {}
+        return {task["id"]: task["pin_scope"] for task in self._tasks
+                if task["id"] in self._current and "pin_scope" in task}
 
     def _preference_hint(self, scopes, resets):
         """Keep the scope of a reset visible beside the request on each model call."""
@@ -334,35 +360,46 @@ class Organizer(QObject):
                 return "Revise only the tasks list. Keep completed tasks unchanged."
             # A complete-looking JSON plan encourages the model to copy only
             # the pin tasks, dropping independent writes such as a new folder.
-            changes = [("Replace " if scope in resets else "Update ") + SCOPE_NODES[scope]
-                       for scope in scopes]
-            return ("Use only the following pin tasks, one per listed target: " + json.dumps(changes) + ". "
-                    "A reset and its new text are a single task. "
-                    "Include all other requested writes as separate tasks in the same plan.")
-        # Never prime a different task with the reset target. Only repeat
-        # requested pin IDs explicitly named by the current plan entry.
-        current = [task["title"].lower() for task in self._tasks if task["id"] in self._current]
-        targets = [scope for scope in scopes if any(SCOPE_NODES[scope] in title for title in current)]
+            changes = {SCOPE_NODES[scope]: resets.get(scope, "Update") for scope in scopes}
+            return ("Plan one write per preference target: " + json.dumps(changes) + ". "
+                    "Each pin task includes its new text. Include all other requested writes as separate tasks. "
+                    "Each create includes its parent link. Each task has only id, title and depends.")
+        current = [task for task in self._tasks if task["id"] in self._current]
+        targets = self._current_pins()
         if not targets:
             staged = {op["scope"] for op in self._staged_ops if op["op"] == "pin"}
             if staged.issuperset(scopes):
-                return ('The requested pins are already staged. Use parent "root" for a top-level '
-                        'record or the requested folder ID for a nested record. Pins cannot be parents.')
-            return ""
-        hint = "Current pin targets: " + ", ".join(SCOPE_NODES[scope] for scope in targets) + "."
-        hint += ' Use op "pin" with scope and text.'
-        for scope in targets:
+                return ('All requested pins are already staged. Propose only the current tasks: '
+                        + json.dumps([task["title"] for task in current]) + '. Use parent "root" for a top-level record or '
+                        'the requested folder ID for a nested record. Pins cannot be parents.')
+            remaining = [SCOPE_NODES[scope] for scope in scopes if scope not in staged]
+            return ("For preference tasks only, the remaining pin targets are " + ", ".join(remaining)
+                    + ". Write only the new rule for a reset. Keep independent records separate.")
+        hint = "Current pin targets: " + ", ".join(SCOPE_NODES[scope] for scope in targets.values()) + "."
+        for task in current:
+            scope = targets[task["id"]]
+            if resets.get(scope) == "Clear":
+                hint += (f' The new rule is for a different pin. Clear {SCOPE_NODES[scope]} with '
+                         f'{{"op":"pin","scope":"{scope}","text":""}}.')
+                continue
+            hint += f' Propose {{"op":"pin","scope":"{scope}","text":"<tutor instruction>"}}.'
+            if self._adding_preference(scope):
+                hint += " Add the new preference for this scope to the opened text."
             if scope in resets:
                 hint += (f" Start {SCOPE_NODES[scope]} empty. Discard its old text and write only "
-                         "the new instruction for this pin.")
-                if len(scopes) > 1:
-                    hint += ' If the new instruction belongs to a different pin, clear this one with text "".'
+                         "the new instruction for this pin. Omit the reset command.")
+            hint += f" Learner's instruction for {SCOPE_NODES[scope]}: " + json.dumps(task["instruction"])
         return hint
 
     def _dispatch(self, provider, model, repeated=None, format_error=None):
         # the previous call ended when its reply was handled; close it before
         # opening the next so no intermediate entry stays forever running
         self._close_invocation(self._result_text() or "Done")
+        if self._memory and "root" not in self._opened:
+            root = self._memory.inspect_node("root")
+            if root:
+                self._opened["root"] = _without_pins(root) if self._exclude_pins else root
+                self._open_preference_targets()
         if self._staged_mode:
             role = "Plan" if self._staged_phase() == "plan" else "Execute"
         else:
@@ -378,22 +415,16 @@ class Organizer(QObject):
                            "Start a new session to continue.")
             self._emit()
             return
-        if self._memory and "root" not in self._opened:
-            root = self._memory.inspect_node("root")
-            if root:
-                self._opened["root"] = _without_pins(root) if self._exclude_pins else root
-                self._open_preference_targets()
         available = sorted({child["id"]
                             for node in self._opened.values()
                             for child in node["children"]
                             if child["id"] not in self._opened})
-        read_available = (bool(available) and self._open_calls < OPEN_PER_MESSAGE
+        read_available = (bool(available) and not self._current_pins() and self._open_calls < OPEN_PER_MESSAGE
                           and not (self._staged_mode and self._reads_exhausted))
         if self._staged_mode:
             phase = self._staged_phase()
             scopes = () if self._exclude_pins or self._ops_filter else self._preference_scopes()
-            resets = {scope for scope in scopes if preference_reset_requested(
-                self._original, scope=scope, full=True)}
+            resets = preference_reset_tasks(self._original, scopes)
             # A model can paraphrase the old rule even when told to remove it.
             # Start full replacements blank on the wire only. Review and
             # validation still use the original record and its revision.
@@ -410,6 +441,8 @@ class Organizer(QObject):
                 context["tasks"] = [{k: t[k] for k in ("id", "title", "depends", "status")}
                                     for t in self._tasks]
                 context["current"] = list(self._current)
+                if self._current_pins():
+                    context["currentPins"] = self._current_pins()
                 # the model needs the actual staged operations — including
                 # temporary new1-style IDs — to reference them in dependent work
                 context["staged"] = {t["id"]: list(t["changes"] or [])
@@ -670,7 +703,7 @@ class Organizer(QObject):
         commits — propose only ever stages through memory.prepare."""
 
         def open_available(context=None):
-            if not self._memory or self._open_calls >= OPEN_PER_MESSAGE or self._reads_exhausted:
+            if not self._memory or self._open_calls >= OPEN_PER_MESSAGE or self._reads_exhausted or self._current_pins():
                 return False
             visible = {child["id"] for node in self._opened.values() for child in node["children"]}
             return bool(visible - set(self._opened))
@@ -787,7 +820,7 @@ class Organizer(QObject):
             Tool(name="replan", description="Abandon the current plan and plan again.",
                  input_schema=schema_replan, roles=frozenset({"organizer.execute"}),
                  effect="read", approval=False, retryable=False, result_type="json",
-                 available=always, execute=do_replan),
+                 available=lambda context=None: not self._current_pins(), execute=do_replan),
             Tool(name="say", description="Reply or ask one focused question.",
                  input_schema=schema_say, roles=frozenset({"organizer.plan", "organizer.execute"}),
                  effect="read", approval=False, retryable=False, result_type="json",
@@ -845,6 +878,12 @@ class Organizer(QObject):
         if not self._memory:
             return {"error": "Pinned memory is not available."}
         changes = [_canonical_change(change) for change in changes]
+        bound = self._current_pins()
+        for task, change in zip(self._current, changes):
+            target = bound.get(task)
+            if target and (not isinstance(change, dict) or change.get("op") != "pin"
+                           or change.get("scope") != target):
+                return {"error": f'{task} requires op "pin" with scope "{target}".'}
         # A reset in one mode can accompany an addition to another. Normalize
         # each pin before validation so review and Apply see the same text.
         for index, change in enumerate(changes):
@@ -855,34 +894,27 @@ class Organizer(QObject):
             rejection = self._ops_filter(changes)
             if rejection:
                 return {"error": rejection}
-        # A model may plan the preference and the pin update as two writes.
-        # Let the planner remove a redundant task while retaining validated work.
+        # The write target identifies a duplicate even when the model
+        # paraphrases the rule. Check both staged and same-batch changes.
         requested = self._preference_scopes()
+        pin_tasks = {t["changes"][0]["scope"]: t["id"] for t in self._tasks
+                     if t["changes"] and t["changes"][0]["op"] == "pin"}
         for tid, change in zip(self._current, changes):
             if not isinstance(change, dict) or change.get("op") != "pin":
                 continue
             scope = change.get("scope")
-            if (scope in ("normal", "teach", "guide") and "all" in requested and scope not in requested
-                    and not re.search(rf"\b{scope}\b", preference_directives(self._original), re.I)):
+            if not isinstance(scope, str) or scope not in SCOPE_NODES:
+                return {"error": "Use a valid pin scope: all, normal, teach or guide."}
+            if requested and scope not in requested:
                 return {"replanRequired": True,
-                        "error": f"{tid} targets an unrequested mode. Keep the pin:all update and any "
-                                 "separately requested modes. Remove the extra copies."}
-            prior = next((t["id"] for t in self._tasks if t["status"] == "done" and t["changes"] == [change]), None)
+                        "error": f"{tid} targets an unrequested mode. Limit preference writes to "
+                                 + ", ".join(requested) + ". Keep independent records."}
+            prior = pin_tasks.get(scope)
             if prior:
-                # Some planners split a reset from its replacement, then
-                # submit the same final text twice. Fold only an identical,
-                # explicitly targeted last step with no dependent work.
-                last = self._tasks[-1]
-                if (self._current == [last["id"]] and requested == (scope,)
-                        and preference_reset_requested(self._original, scope=scope, full=True)
-                        and re.findall(r"\bpin:\w+\b", last["title"].lower()) == [SCOPE_NODES[scope]]
-                        and self._memory.head() == self._send_head):
-                    self._tasks.pop()
-                    self._current = []
-                    return {"staged": len(self._staged_ops)}
                 return {"replanRequired": True,
-                        "error": f"{tid} repeats the pin update staged by {prior}. Keep {prior} unchanged. "
-                                 f"Remove {tid} if it only repeats {prior}. Keep any other requested writes."}
+                        "error": f"{tid} and {prior} both target pin:{scope}. Plan one task for that pin. "
+                                 "Keep completed tasks and all independent writes."}
+            pin_tasks[scope] = tid
         cumulative = self._staged_ops + changes
         prepared = self._memory.prepare(cumulative, list(self._opened.keys()), self._send_head)
         if "error" in prepared:
@@ -892,16 +924,21 @@ class Organizer(QObject):
         # A model can copy the whole pin back despite an explicit reset.
         # Ask for a corrected replacement before offering that edit for review.
         if not self._corrections:
+            resets = preference_reset_tasks(self._original, requested)
             for change, item in zip(changes, prepared["review"][len(self._staged_ops):]):
-                if item["action"] != "pin" or not preference_reset_requested(
+                if item["action"] != "pin" or not preference_reset_match(
                         self._original, scope=change["scope"], full=True):
                     continue
                 before, after = item["before"], change["text"].strip()
+                if after and resets.get(change["scope"]) == "Clear":
+                    return {"error": "The new preference belongs to a different pin. "
+                                     'Clear this pin with text "".'}
                 copied = before and after.startswith(before) and before not in self._original
                 # A single pin must be replaced in one operation. In a mixed
                 # request the new instruction can belong to a different pin.
-                echoed_reset = after == self._original or preference_reset_requested(after)
-                if copied or echoed_reset or (not after and len(requested) == 1):
+                echoed_reset = after == self._original or preference_reset_match(after)
+                required = resets.get(change["scope"]) == "Replace"
+                if copied or echoed_reset or (not after and required):
                     return {"error": "The learner requested a reset. Write just the new tutor instruction. "
                                      "Omit the old pin text and the request to reset or remember."}
         task_ids = list(self._current)
@@ -912,6 +949,22 @@ class Organizer(QObject):
         self._staged_ops = cumulative
         self._staged_review = prepared["review"]
         return {"staged": len(self._staged_ops)}
+
+    def _review_staged(self, provider, model):
+        """Check the effective reset targets even if a replan removed pending tasks."""
+        resets = preference_reset_tasks(self._original, self._preference_scopes())
+        staged = {op["scope"] for op in self._staged_ops if op["op"] == "pin"}
+        missing = [SCOPE_NODES[scope] for scope, action in resets.items()
+                   if scope not in staged and (action != "Clear" or self._opened.get(SCOPE_NODES[scope], {}).get("text"))]
+        if missing:
+            return self._staged_soft_fail(
+                provider, model, "Keep completed work and add the missing reset for " + ", ".join(missing),
+                replan=True)
+        self._pending_ops = list(self._staged_ops)
+        self._pending_opened = list(self._opened)
+        self._pending_head = self._send_head
+        self._pending_review = list(self._staged_review)
+        self._complete(REVIEW_MESSAGE)
 
     def _pause(self, reason):
         self._generation += 1
@@ -933,7 +986,7 @@ class Organizer(QObject):
             self._last_result = {"error": reason}
             self._dispatch(provider, model)
             return
-        if self._staged_phase() == "execute" and not self._replan_used:
+        if self._staged_phase() == "execute" and not self._replan_used and not self._current_pins():
             self._replan_used = True
             self._task_retried = False
             self._last_result = {"error": reason, "replanRequired": True}
@@ -982,13 +1035,7 @@ class Organizer(QObject):
             self._task_retried = False
             if plan_finished(self._tasks):
                 # a replan can leave only retained completed work: review it now
-                self._pending_ops = list(self._staged_ops)
-                self._pending_opened = list(self._opened.keys())
-                self._pending_head = self._send_head
-                self._pending_review = list(self._staged_review)
-                if self._pending_ops:
-                    self._complete("The corrected plan is already fully staged; review it.")
-                    return
+                return self._review_staged(provider, model)
             self._dispatch(provider, model)
             return
         if action == "replan":
@@ -999,12 +1046,7 @@ class Organizer(QObject):
         # propose: tasks advanced inside _stage
         self._task_retried = False
         if plan_finished(self._tasks):
-            self._pending_ops = list(self._staged_ops)
-            self._pending_opened = list(self._opened.keys())
-            self._pending_head = self._send_head
-            self._pending_review = list(self._staged_review)
-            self._complete(REVIEW_MESSAGE)
-            return
+            return self._review_staged(provider, model)
         self._current = ready_batch(self._tasks, batch_size())
         if not self._current:
             self._pause("The plan's remaining tasks cannot start.")

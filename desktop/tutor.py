@@ -211,6 +211,12 @@ _PREFERENCE_TARGET = (rf"(?:(?:my|the|your|saved|existing|user|response|{_PREFER
 _PREFERENCE_RESET = rf"reset\s+{_PREFERENCE_TARGET}"
 _PREFERENCE_LEAD = r"(?:(?:can|could|will|would) you\s+)?(?:please\s+)?"
 _PREFERENCE_CONNECTOR = r"(?:and|but|then|however)"
+_RESET_FOLLOWUP = re.compile(
+    rf"^\s*[,.;:]?\s*(?:{_PREFERENCE_CONNECTOR},?\s+)*{_PREFERENCE_LEAD}(?:remember|save|store|record)\b",
+    re.I)
+_PREFERENCE_BOUNDARY = re.compile(
+    rf"[.!?;]|,?\s+(?:{_PREFERENCE_CONNECTOR},?\s+)+(?={_PREFERENCE_LEAD}(?:reset|remember|save|store|record)\b)",
+    re.I)
 # "All preferences in Guide mode" quantifies the preferences within Guide.
 # A shared scope quantifies the chats or modes instead, as in "every mode".
 _PREFERENCE_SCOPE = (rf"\b(?:({_PREFERENCE_MODE})[ -](?:chats?|modes?)"
@@ -257,7 +263,7 @@ def preference_scopes(text):
     return tuple(dict.fromkeys(aliases.get(name, name) for name in names))
 
 
-def preference_reset_requested(text, *, scope=None, full=False):
+def preference_reset_match(text, *, scope=None, full=False):
     text = preference_directives(text)
     resets = re.finditer(
         rf"(?:^|[.!?;:,\n]|\b(?:{_PREFERENCE_CONNECTOR}|please)\b)\s*" + _PREFERENCE_LEAD + _PREFERENCE_RESET,
@@ -268,11 +274,53 @@ def preference_reset_requested(text, *, scope=None, full=False):
         if scope and targets and scope not in targets:
             continue
         # A reset of one preference can legitimately retain the rest of a pin.
-        if not full or (reset[1].lower().endswith("s") and re.match(
-                rf"\s*[,.;:]?\s*(?:{_PREFERENCE_CONNECTOR},?\s+)*{_PREFERENCE_LEAD}(?:remember|save|store|record)\b",
-                text[reset.end():], re.I)):
-            return True
-    return False
+        if not full or (reset[1].lower().endswith("s") and _RESET_FOLLOWUP.match(text[reset.end():])):
+            return reset
+    return None
+
+
+def preference_reset_tasks(text, scopes):
+    """Distinguish a replacement from a clear followed by a rule for another pin."""
+    tasks = {}
+    for scope in scopes:
+        reset = preference_reset_match(text, scope=scope, full=True)
+        if not reset:
+            continue
+        # Only suggest a clear when both targets are explicit. An unqualified
+        # instruction immediately after a reset can be its replacement.
+        following = _RESET_FOLLOWUP.sub("", reset.string[reset.end():])
+        instruction = _PREFERENCE_BOUNDARY.split(following, maxsplit=1)[0]
+        targets = preference_scopes(instruction)
+        other_pin = (scope in preference_scopes(reset.group()) and targets
+                     and scope not in preference_scopes(following))
+        tasks[scope] = "Clear" if other_pin else "Replace"
+    return tasks
+
+
+def preference_reset_rules(text, scopes, resets):
+    """Plan locally only when every clause belongs to an unambiguous pin reset or addition."""
+    if not resets or preference_directives(text) != text:
+        return None
+    rules = {}
+    for part in _PREFERENCE_BOUNDARY.split(text):
+        part = part.strip()
+        if not part or re.fullmatch(_PREFERENCE_LEAD + _PREFERENCE_RESET, part, re.I):
+            continue
+        command = _RESET_FOLLOWUP.match(part)
+        if not command:
+            return None
+        rule = re.sub(r"^that\s+", "", part[command.end():].strip(), flags=re.I)
+        # A second operation, qualification or record reference needs the full planner.
+        if (not re.match(r"i\s+(?:prefer|like|want|need)\b", rule, re.I)
+                or re.search(rf"[,;:\n]|\b(?:{_PREFERENCE_CONNECTOR}|folders?|notes?|skills?|"
+                             rf"create|link|move|unlink|{_PREFERENCE_COMMAND})\b", rule, re.I)):
+            return None
+        targets = preference_scopes(rule) or scopes
+        if len(targets) != 1 or targets[0] in rules:
+            return None
+        rules[targets[0]] = rule
+    expected = {scope for scope in scopes if resets.get(scope) != "Clear"}
+    return rules if rules and rules.keys() == expected else None
 
 
 def preference_edit_match(text, *, scope=None):
@@ -3268,7 +3316,7 @@ class CourseMemory(QObject):
                     if parsed.get("assume") is True:
                         session["assume"] = True
                     if typed_fallback and (separate_preference or typed_request != original
-                                           or preference_reset_requested(typed_request)
+                                           or preference_reset_match(typed_request)
                                            or preference_edit_match(preference_directives(typed_request))
                                            or _PREFERENCE_DECLARATION.search(typed_request)
                                            or len(preference_scopes(typed_request)) > 1):
