@@ -1232,6 +1232,10 @@ def parse_step_reply(reply, tools=None):
         converted = _normalize_call_shape(parsed, tools)
         if converted is not None:
             return converted, raws, ""
+    # Small models omit the MCP server prefix in JSON actions too. Resolve
+    # only unambiguous short names before checking decline and approval.
+    if parsed.get("action") == "call" and isinstance(parsed.get("tool"), str) and "." not in parsed["tool"]:
+        parsed["tool"] = _resolve_tool_name(parsed["tool"], tools)
     return parsed, raws, ""
 
 
@@ -1982,8 +1986,10 @@ class CourseMemory(QObject):
             # and staged memory changes it carries no stale-graph risk.
             if state["ext_records"]:
                 session["externalRecords"] = list(state["ext_records"])
-            if mcp and not state["ext_records"] and state.get("mcp_note"):
-                session["mcpUnavailable"] = state["mcp_note"][:200]
+            # Rejected arguments and unknown tools count as attempts but never
+            # reach the MCP callback that normally supplies the failure note.
+            if mcp and not state["ext_records"] and (state["mcp_note"] or (web_requested and state["calls_used"])):
+                session["mcpUnavailable"] = state["mcp_note"][:200] or "No usable web result."
                 # Leave mixed requests with other evidence to the tutor. With
                 # no source, generating an answer can fabricate a live result.
                 local_evidence = (has_attachment or session.get("bookPages") or session.get("stepNotes")

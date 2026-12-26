@@ -407,6 +407,37 @@ class LoopTest(unittest.TestCase):
         self.assertIn("no usable", self.bridge.answer.lower())
         self.assertFalse(self.bridge.turnRecords())
 
+    def test_short_search_name_still_requires_approval_and_honors_decline(self):
+        written = []
+        server = make_loop_server(written, steps=[call_step("search"), READY])
+        self.addCleanup(server.shutdown)
+        self.send(server, question="Search the web for amber readings.")
+        review = self.wait_for(lambda: self.bridge.mcpReview() or self.terminal, "web search approval")
+        self.assertIsInstance(review, dict)
+        self.assertEqual(review["tool"], "web.search")
+        self.assertFalse(self.log_calls())
+        self.bridge.decideMcp("skip")
+        self.assertEqual(self.wait_terminal(), "finished")
+        self.assertFalse(self.log_calls())
+        self.assertIn("declined", self.bridge.answer.lower())
+
+    def test_ambiguous_tool_name_is_not_resolved(self):
+        from desktop.tutor import parse_step_reply
+        tools = [{"name": "web.search"}, {"name": "other.search"}]
+        parsed, _, _ = parse_step_reply(call_step("search"), tools)
+        self.assertEqual(parsed["tool"], "search")
+
+    def test_invalid_search_cannot_fall_through_to_an_invented_url(self):
+        written = []
+        server = make_loop_server(written, steps=[call_step("missing.search"), READY],
+                                  answer="I found https://invented.example/")
+        self.addCleanup(server.shutdown)
+        self.send(server, question="Search the web for amber readings and cite the URL.")
+        self.assertEqual(self.wait_terminal(), "finished")
+        self.assertFalse(self.log_calls())
+        self.assertFalse(self.tutor_posts(written))
+        self.assertIn("no usable", self.bridge.answer.lower())
+
     def test_declined_refinement_keeps_first_search_result(self):
         written = []
         server = make_loop_server(written, steps=[call_step(), call_step(query="new search"), READY])
