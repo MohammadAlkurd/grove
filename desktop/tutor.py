@@ -85,12 +85,17 @@ def _typed_question(question):
 
 
 def _web_lookup_requested(question):
-    """A requested web lookup needs evidence even when the model knows the answer."""
+    """Require live evidence for a lookup directive, not a discussion of search."""
+    text = _typed_question(question).strip()
+    if re.fullmatch(r"can you (?:search|browse|use) (?:the )?(?:web|internet|online)\??", text, re.I):
+        return False
     return bool(re.search(
-        r"\b(?:search|check|browse|use|consult|look up|verify)\s+(?:the\s+)?(?:live\s+)?(?:web|internet|online)\b"
-        r"|\b(?:web|internet|online)\s+(?:search|lookup|results?|sources?)\b"
-        r"|\b(?:search|look up|verify|check)\b[^.!?\n]*\b(?:online|on the web)\b",
-        _typed_question(question), re.I))
+        r"(?:^|[.!?;:,\n]|\b(?:then|and|please)\b)\s*"
+        r"(?:(?:(?:can|could|will|would) you|i (?:need|want) you to)\s+)?(?:please\s+)?(?:only\s+)?"
+        r"(?:(?:search|check|browse|use|consult|look up|verify)\s+(?:only\s+)?(?:(?:the|a|an)\s+)?(?:live\s+)?(?:web|internet|online)\b"
+        r"|(?:search|look up|verify|check|find)\b[^.!?\n]*\b(?:online|on the web|on the internet)\b"
+        r"|(?:(?:do|run)\s+an?\s+)?(?:web|internet|online)\s+(?:search|lookup)\s*(?:for\b|:))",
+        text, re.I))
 
 
 def _context_dependent_memory_request(text):
@@ -1986,9 +1991,9 @@ class CourseMemory(QObject):
             # and staged memory changes it carries no stale-graph risk.
             if state["ext_records"]:
                 session["externalRecords"] = list(state["ext_records"])
-            # Rejected arguments and unknown tools count as attempts but never
-            # reach the MCP callback that normally supplies the failure note.
-            if mcp and not state["ext_records"] and (state["mcp_note"] or (web_requested and state["calls_used"])):
+            # A skipped or invalid call never reaches the MCP callback that
+            # normally supplies a failure note. It still produced no evidence.
+            if mcp and not state["ext_records"] and (state["mcp_note"] or web_requested):
                 session["mcpUnavailable"] = state["mcp_note"][:200] or "No usable web result."
                 # Leave mixed requests with other evidence to the tutor. With
                 # no source, generating an answer can fabricate a live result.
@@ -2962,6 +2967,23 @@ class CourseMemory(QObject):
                     dispatch()
                     return
                 if action == "ready":
+                    unavailable = parsed.get("unavailable")
+                    unavailable = unavailable.strip() if isinstance(unavailable, str) else ""
+                    if len(unavailable) > 80:
+                        unavailable = ""
+                    # Give a premature ready one chance to use a connected
+                    # tool, before recording observations or memory requests.
+                    if ((web_requested or unavailable) and not state["calls_used"] and not state["declined_tools"]
+                            and not state.get("unavailable_nudged") and external_tools()):
+                        state["unavailable_nudged"] = True
+                        names = ", ".join(t["name"] for t in external_tools() if t.get("name"))[:300]
+                        _close_invocation(invocation)
+                        invocation["summary"] = "Chose ready — tools available, asked to reconsider"
+                        reminder = "The learner requested a web lookup. No search has run. " if web_requested else ""
+                        step_note(reminder + "Connected tools: " + names +
+                                  ". Use one if it fits the request; otherwise return ready.")
+                        dispatch()
+                        return
                     if (state.get("pdf_count") and not state["files"] and external_tools()
                             and not state.get("export_nudged") and not state["calls_used"]):
                         state["export_nudged"] = True
@@ -3081,30 +3103,8 @@ class CourseMemory(QObject):
                         session["memoryRequest"] = request_text
                     elif typed_fallback:
                         session["memoryRequest"] = typed_request
-                    unavailable = parsed.get("unavailable")
-                    if (isinstance(unavailable, str) and unavailable.strip()
-                            and len(unavailable.strip()) <= 80):
-                        # ignored when real output exists this turn: a kept
-                        # external record or a created file means the capability
-                        # demonstrably was available after all
-                        if not state["ext_records"] and not state["files"]:
-                            # tools connected but never tried: nudge once — earlier
-                            # replies claiming missing tools bias the model otherwise
-                            if (external_tools() and state["calls_used"] == 0
-                                    and not state["declined_tools"]
-                                    and not state.get("unavailable_nudged")):
-                                state["unavailable_nudged"] = True
-                                names = ", ".join(t.get("name", "") for t in external_tools()
-                                                  if t.get("name"))[:300]
-                                invocation["running"] = False
-                                _close_invocation(invocation)
-                                invocation["summary"] = "Chose ready — tools available, asked to reconsider"
-                                step_note("Connected tools: " + names +
-                                          ". Use one if it fits the request; otherwise return ready.")
-                                dispatch()
-                                return
-                            if not state["mcp_note"]:
-                                session["unavailableRequest"] = unavailable.strip()
+                    if unavailable and not state["ext_records"] and not state["files"] and not state["mcp_note"]:
+                        session["unavailableRequest"] = unavailable
                     if state.get("chosen_images"):
                         session["images"] = [{"id": img["id"], "title": img.get("title", ""),
                                               "description": img.get("description", ""),

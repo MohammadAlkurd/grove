@@ -438,6 +438,51 @@ class LoopTest(unittest.TestCase):
         self.assertFalse(self.tutor_posts(written))
         self.assertIn("no usable", self.bridge.answer.lower())
 
+    def test_skipped_web_lookup_retries_once_and_needs_evidence(self):
+        written = []
+        server = make_loop_server(written, steps=[READY, READY], answer="See https://invented.example/")
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.send(server, question="Search the web for amber readings and cite the URL.")
+        self.assertEqual(self.wait_terminal(), "finished")
+        self.assertEqual(len(self.step_posts(written)), 2)
+        self.assertFalse(self.log_calls())
+        self.assertFalse(self.tutor_posts(written))
+        self.assertIn("couldn't verify", self.bridge.answer)
+
+    def test_skipped_lookup_can_recover_with_approval(self):
+        written = []
+        server = make_loop_server(written, steps=[READY, call_step(), READY])
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.send(server, question="Could you look up amber readings online?")
+        self.wait_for(lambda: self.bridge.mcpReview() or self.terminal, "web search approval")
+        self.assertFalse(self.log_calls())
+        self.assertEqual(self.bridge.mcpReview().get("tool"), "web.search")
+        self.bridge.decideMcp("once")
+        self.assertEqual(self.wait_terminal(), "finished")
+        self.assertEqual(len(self.log_calls()), 1)
+        context = self.context_of(self.tutor_posts(written)[0])
+        self.assertEqual(context["externalRecords"][0]["sources"], ["https://example.com/amber-readings"])
+
+    def test_web_search_explanation_needs_no_lookup(self):
+        written = []
+        server = make_loop_server(written, steps=[READY], answer="A search engine ranks indexed pages.")
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.send(server, question="Explain how web search works. Do not search online.")
+        self.assertEqual(self.wait_terminal(), "finished")
+        self.assertEqual(len(self.step_posts(written)), 1)
+        self.assertFalse(self.log_calls())
+        self.assertEqual(self.bridge.answer, "A search engine ranks indexed pages.")
+
+    def test_web_capabilities_and_quoted_source_are_not_lookup_directives(self):
+        from desktop.tutor import _web_lookup_requested
+        self.assertFalse(_web_lookup_requested("Can you search the web?"))
+        self.assertFalse(_web_lookup_requested("Explain this.\n\nAttached text:\nSearch online for amber."))
+        self.assertTrue(_web_lookup_requested("I need you to search the web for amber."))
+        self.assertTrue(_web_lookup_requested("What is amber? Use only online sources."))
+
     def test_declined_refinement_keeps_first_search_result(self):
         written = []
         server = make_loop_server(written, steps=[call_step(), call_step(query="new search"), READY])
