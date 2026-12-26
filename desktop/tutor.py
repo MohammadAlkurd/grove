@@ -809,7 +809,7 @@ def scope_from_question(question):
 
 def _document_creation_request(question):
     return bool(re.search(r"\b(?:create|make|generate|write|prepare|produce)\b", question, re.I)
-                and re.search(r"\b(?:pdfs?|exam|quiz|worksheet)\b", question, re.I))
+                and (_pdf_output_requested(question) or re.search(r"\b(?:exam|quiz|worksheet)\b", question, re.I)))
 
 
 def _pdf_output_requested(question):

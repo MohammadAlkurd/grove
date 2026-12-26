@@ -1710,6 +1710,17 @@ class PdfPipelineTest(unittest.TestCase):
         self.assertEqual(written, [])
         self.assertEqual([page["page"] for page in outcome["session"]["bookPages"]], [1, 2])
 
+    def test_summary_keeps_readable_source_text_and_warns_about_a_blank_page(self):
+        mixed = self.root / "mixed.pdf"
+        write_pdf(mixed, ["The market expanded near the docks in the 1880s after decades of fishing and trade.", ""])
+        calls, activity, outcome, written = self._run_fileguard(
+            "Write a summary of pages 1–2 of the PDF.", "summary-mixed.db",
+            shelf=[dict(self.doc, path=str(mixed), count=2, id="mixed", kind="pdf")])
+        self.assertEqual(calls, [], activity)
+        self.assertEqual(written, [])
+        self.assertIn("market expanded", outcome["session"]["bookPages"][0]["text"])
+        self.assertIn("sparse embedded text", outcome["session"]["stepNotes"][0])
+
     def test_exam_with_one_missing_source_page_does_not_use_the_other_alone(self):
         mixed = self.root / "mixed.pdf"
         write_pdf(mixed, ["Harbor City began as a fishing village with boats and trade near the docks.", ""])
