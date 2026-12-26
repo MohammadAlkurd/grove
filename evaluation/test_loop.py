@@ -540,18 +540,22 @@ class LoopTest(unittest.TestCase):
             self.assertEqual(handoff.call_args.args[3], addition)
         self.assertIn(help_request, self.tutor_posts(written)[0]["messages"][-1]["content"])
 
-    def test_ordered_response_preference_survives_empty_model_handoffs(self):
+    def test_ordered_response_preference_survives_missing_or_rewritten_handoffs(self):
         from unittest.mock import patch
         written = []
         question = "Remember my preference is to list assumptions, then update the answer if I correct one."
-        server = make_loop_server(written, steps=[READY], answer="Understood.")
-        self.addCleanup(server.server_close)
-        self.addCleanup(server.shutdown)
-        with patch.object(self.bridge, "requestMemory") as handoff:
-            self.send(server, question=question, mcp=False, consent=True)
-            self.assertEqual(self.wait_terminal(), "finished")
-            handoff.assert_called_once()
-            self.assertEqual(handoff.call_args.args[3], question)
+        note = "Subject: General Preferences. The user prefers listing assumptions."
+        for request in ("", note):
+            with self.subTest(request=request), patch.object(self.bridge, "requestMemory") as handoff:
+                ready = json.dumps({"action": "ready", "memoryRequest": request})
+                answer = f"Understood. <memory_request>{request}</memory_request>" if request else "Understood."
+                server = make_loop_server(written, steps=[ready], answer=answer)
+                self.addCleanup(server.server_close)
+                self.addCleanup(server.shutdown)
+                self.send(server, question=question, mcp=False, consent=True)
+                self.assertEqual(self.wait_terminal(), "finished")
+                handoff.assert_called_once()
+                self.assertEqual(handoff.call_args.args[3], question)
 
     def test_multiple_preference_scopes_survive_both_model_handoffs(self):
         from unittest.mock import patch

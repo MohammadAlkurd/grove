@@ -209,6 +209,9 @@ _PREFERENCE_RESET = (rf"reset\s+(?:(?:my|the|saved|existing|user|response|{_PREF
                      rf"(?:\s+(?:for|in)\s+(?:the\s+)?{_PREFERENCE_MODE}[ -](?:modes?|chats?)\b)?")
 _PREFERENCE_LEAD = r"(?:(?:can|could|will|would) you\s+)?(?:please\s+)?"
 _PREFERENCE_SCOPE = rf"\b({_PREFERENCE_MODE})[ -](?:chats?|modes?|preferences?|pins?)\b"
+_PREFERENCE_DECLARATION = re.compile(
+    r"\b(?:my|the|your|the learner's|the user's)\s+(?:saved\s+)?(?:response\s+)?"
+    r"preferences?\s+(?:for|is|to)\b", re.I)
 _PREFERENCE_COMMAND = (r"(?:reset|remember|save|store|record|change|update|correct|replace|edit|"
                        r"remove|delete|forget|clear|add)\b")
 _PREFERENCE_REFUSAL = r"\b(?:do not|don['’]?t|never|stop)\s+" + _PREFERENCE_COMMAND
@@ -283,7 +286,7 @@ def _response_preference_request(question):
     clause_text = text.replace("e.g.", "eg").replace("i.e.", "ie")
     for clause in re.split(r"[.!?]+|\n\s*\n", clause_text):
         wants = (re.search(r"\b(?:i|the learner|the user)\s+(?:prefer|like|want|need)\b", clause)
-                 or re.search(r"\b(?:my|the|your|the learner's|the user's)\s+(?:saved\s+)?(?:response\s+)?preferences?\s+(?:for|is|to)\b", clause))
+                 or _PREFERENCE_DECLARATION.search(clause))
         response_shape = re.search(
             r"\b(?:answers?|responses?|repl(?:y|ies)|explanations?|format|style|tone|units?|concise|detailed|step-by-step|language)\b",
             clause)
@@ -3254,9 +3257,10 @@ class CourseMemory(QObject):
                         session["assume"] = True
                     if typed_fallback and (separate_preference or typed_request != original
                                            or preference_reset_requested(typed_request)
+                                           or _PREFERENCE_DECLARATION.search(typed_request)
                                            or len(preference_scopes(typed_request)) > 1):
-                        # A paraphrase by either model can drop a reset or a
-                        # separate mode preference, or turn a question into an edit.
+                        # Either model can drop steps or scopes, or recast a
+                        # declared response rule as an ordinary knowledge note.
                         session["memoryRequest"] = typed_request
                         session["typedPreference"] = True
                     elif (course and can_handoff() and request_text
