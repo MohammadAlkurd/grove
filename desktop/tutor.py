@@ -95,18 +95,16 @@ def _context_dependent_memory_request(text):
 def memory_read_only(question):
     """Honor a lookup or a withdrawal even if a model proposes a write."""
     action = r"\b(?:remember|save|store|record|forget|update|remove|delete|reorganize)\b"
-    # Preserve sentence punctuation inside a quote unless the next words
-    # explicitly continue the lookup ("when I asked you to save ...").
-    def quote_boundary(match):
-        if not match.group()[:-1].rstrip().endswith((".", "!", "?")):
-            return " "
-        continuation = re.match(
-            r"\s*(?:[,;:—–-]|(?:when|while|where|whether|if|that|which|who|how|why|before|after|"
-            r"because|from|about|regarding|in|on|to|as|and|but)\b)", match.string[match.end():], re.I)
-        return " " if continuation else ". "
-
+    # Only a fresh directive can supersede a lookup or withdrawal. A later
+    # mention of an earlier request ("I asked you to save ...") cannot.
+    directive = re.compile(
+        r"(?:^|[,—–]|\b(?:and|but|then|please)\b)\s*"
+        r"(?:(?:now|please|also|then|instead|(?:can|could|will|would) you|"
+        r"i(?:'d like| would like| want| need) (?:you )?to)\s+)*"
+        r"(?!remember (?:if|whether|what|which|when|how)\b)" + action)
     text = re.sub(r"""“[^”]*”|"[^"]*"|‘[^’]*’|(?<!\w)'(?:[^']|'(?=\w))*'(?!\w)""",
-                  quote_boundary, _typed_question(question)).casefold().replace("’", "'")
+                  lambda m: ". " if m.group()[:-1].rstrip().endswith((".", "!", "?")) else " ",
+                  _typed_question(question)).casefold().replace("’", "'")
     # A later instruction can withdraw an earlier request or ask for a new save.
     for clause in reversed(re.split(r"[.!?;]+|\n\s*\n", text)):
         if re.search(r"\b(?:do not|don't|dont|never|stop)\s+(?:save|remember|record|store)\b", clause):
@@ -115,12 +113,8 @@ def memory_read_only(question):
             r"\b(?:do you (?:still )?remember|did you (?:save|record|store)|have you (?:saved|recorded|stored)"
             r"|(?:can|could) you remember (?:if|whether|what|which|when|how))\b", clause)
         if lookup:
-            # "and save X" gives a new instruction. "when I asked you to save X"
-            # is still part of the lookup.
-            directive = (r"(?:,|\b(?:and|but|then|please))\s+(?:(?:please|also|then|can you|could you)\s+)*"
-                         r"(?!remember (?:if|whether|what|which|when|how)\b)")
-            return not re.search(directive + action, clause[lookup.end():])
-        if re.search(action, clause):
+            return not directive.search(clause, lookup.end())
+        if directive.search(clause):
             return False
     return False
 
