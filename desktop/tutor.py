@@ -95,14 +95,15 @@ def _context_dependent_memory_request(text):
 def memory_read_only(question):
     """Honor a lookup or a withdrawal even if a model proposes a write."""
     action = r"\b(?:remember|save|store|record|forget|update|remove|delete|reorganize)\b"
-    # Quoted punctuation can end the lookup before a fresh directive, but
-    # "when I asked you to save ..." continues the original question.
+    # Preserve sentence punctuation inside a quote unless the next words
+    # explicitly continue the lookup ("when I asked you to save ...").
     def quote_boundary(match):
-        if match.group()[:-1].rstrip().endswith((".", "!", "?")) and re.match(
-                r"\s*(?:(?:now|please|also|then|can you|could you|would you)\s+)*" + action,
-                match.string[match.end():], re.I):
-            return ". "
-        return " "
+        if not match.group()[:-1].rstrip().endswith((".", "!", "?")):
+            return " "
+        continuation = re.match(
+            r"\s*(?:[,;:—–-]|(?:when|while|where|whether|if|that|which|who|how|why|before|after|"
+            r"because|from|about|regarding|in|on|to|as|and|but)\b)", match.string[match.end():], re.I)
+        return " " if continuation else ". "
 
     text = re.sub(r"""“[^”]*”|"[^"]*"|‘[^’]*’|(?<!\w)'(?:[^']|'(?=\w))*'(?!\w)""",
                   quote_boundary, _typed_question(question)).casefold().replace("’", "'")
