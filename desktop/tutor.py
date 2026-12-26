@@ -94,14 +94,18 @@ def _context_dependent_memory_request(text):
 
 def memory_read_only(question):
     """Honor a lookup or a withdrawal even if a model proposes a write."""
-    # A recalled quote is the subject of a lookup, even if it contains a
-    # complete sentence asking to save something. Keep new instructions outside it.
+    action = r"\b(?:remember|save|store|record|forget|update|remove|delete|reorganize)\b"
+    # Quoted punctuation can end the lookup before a fresh directive, but
+    # "when I asked you to save ..." continues the original question.
     def quote_boundary(match):
-        return ". " if match.group()[:-1].rstrip().endswith((".", "!", "?")) else " "
+        if match.group()[:-1].rstrip().endswith((".", "!", "?")) and re.match(
+                r"\s*(?:(?:now|please|also|then|can you|could you|would you)\s+)*" + action,
+                match.string[match.end():], re.I):
+            return ". "
+        return " "
 
     text = re.sub(r"""“[^”]*”|"[^"]*"|‘[^’]*’|(?<!\w)'(?:[^']|'(?=\w))*'(?!\w)""",
                   quote_boundary, _typed_question(question)).casefold().replace("’", "'")
-    action = r"\b(?:remember|save|store|record|forget|update|remove|delete|reorganize)\b"
     # A later instruction can withdraw an earlier request or ask for a new save.
     for clause in reversed(re.split(r"[.!?;]+|\n\s*\n", text)):
         if re.search(r"\b(?:do not|don't|dont|never|stop)\s+(?:save|remember|record|store)\b", clause):

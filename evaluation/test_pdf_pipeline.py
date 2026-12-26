@@ -1264,6 +1264,8 @@ class PdfPipelineTest(unittest.TestCase):
                 ("Do you remember when I said 'please save my metric preference'?", False),
                 ("Do you remember saying “save my preference”, and please save that I prefer metric units?", True),
                 ("Do you remember when I said “Are these my preferences?” Save that I prefer metric units.", True),
+                ("Do you remember my question “What units?” when I asked you to save that I prefer metric units?", False),
+                ("Do you remember my question “What units?” Could you please save that I prefer metric units?", True),
                 ('Do you remember my question "Should we save the preference?"', False),
                 ("Remember that I prefer concise answers. Do not save that.", False),
                 ("Do you remember my units and save that I prefer metric units?", True)):
