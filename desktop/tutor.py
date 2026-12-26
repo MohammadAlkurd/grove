@@ -96,6 +96,10 @@ def _context_dependent_memory_request(text):
 def memory_read_only(question):
     """Honor a lookup or a withdrawal even if a model proposes a write."""
     action = r"\b(?:remember|save|store|record|forget|update|remove|delete|reorganize)\b"
+    # A conjunction between bare verbs shares the prohibition ("don't save,
+    # store, or record"). An object or "but" can start a separate request.
+    withdrawal = (r"\b(?:do not|don't|dont|never|stop)\s+(?:save|remember|record|store)\b"
+                  r"(?:(?:\s*,\s*(?:(?:and|or|nor)\s+)?|\s+(?:and|or|nor)\s+)" + action + r")*")
     verification = r"\b(?:verify|cross[ -]check|fact[ -]check)\b"
     # Only a fresh directive can supersede a lookup or withdrawal. A later
     # mention of an earlier request ("I asked you to save ...") cannot.
@@ -113,8 +117,7 @@ def memory_read_only(question):
         # Only a new instruction after the last lookup or withdrawal counts.
         start = 0
         for stop in re.finditer(
-                r"\b(?:(?:do not|don't|dont|never|stop)\s+(?:save|remember|record|store)"
-                r"|do you (?:still )?remember|did you (?:save|record|store)|have you (?:saved|recorded|stored)"
+                withdrawal + r"|\b(?:do you (?:still )?remember|did you (?:save|record|store)|have you (?:saved|recorded|stored)"
                 r"|(?:can|could) you remember (?:if|whether|what|which|when|how))\b", clause):
             start = stop.end()
         if directive.search(clause, start):
