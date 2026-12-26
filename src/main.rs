@@ -264,7 +264,7 @@ fn native_propose_schema() -> Value {
     let create_schema = memory_create_schema(
         8,
         "Fresh temporary id new1 through new8, not used by staged work.",
-        "Complete note or skill content. Folders use an empty string.",
+        "Complete note or skill content; the exact fact belongs here. Folders use an empty string.",
     );
     let edit_schema = memory_edit_schema();
     let pin_schema = json!({
