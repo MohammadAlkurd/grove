@@ -2338,7 +2338,7 @@ class CourseMemory(QObject):
                 # ready action. Protect the learner's requested writes on
                 # every successful route to the tutor.
                 typed = typed_preference()
-                if state.get("pdf_count") and intent:
+                if state.get("pdf_count") and intent and not session.get("memoryRequest"):
                     # The export tool cannot authorize a second destination.
                     # Carry only a separate learner instruction into review,
                     # even if the classifier predicted a write for the PDF.
@@ -2486,6 +2486,8 @@ class CourseMemory(QObject):
         def external_tools():
             if not mcp or flow is None or not flow.discovered or state["calls_used"] >= 5:
                 return []
+            if state.get("pdf_count") and len(state["files"]) >= state["pdf_count"]:
+                return []
             described = flow.tools_context()
             if intent:
                 described = [tool for tool in described if selected_tool(tool)]
@@ -2507,18 +2509,22 @@ class CourseMemory(QObject):
                 step_note("Step limit reached; finishing with what was gathered.")
                 finish({"records": dict(state["opened"]), "lookupExhausted": True})
                 return
-            if state.get("pdf_count") and not external_tools():
+            # A scoped export owns the creator until the requested files exist
+            # or the tool becomes unavailable. Only a preference referring to
+            # the preceding exchange needs another step to resolve its wording.
+            preference_only = bool(state.get("pdf_count") and not external_tools())
+            if preference_only and not (preference_request and intent and intent.preference_from_history and can_handoff()):
                 finish({"records": dict(state["opened"]), "lookupExhausted": True})
                 return
+            export_only = bool(state.get("pdf_count")) and not preference_only
             opened_now = state["opened"]
             fresh = sorted(self._fresh_ids(state))
             # Don't offer a second route into the same skill-only folder after
             # reading a procedure. Folders with ordinary records stay browsable.
             if read_only and state.get("read_skill") and lookup.get("skills_only_folder") and "skills" in fresh:
                 fresh.remove("skills")
-            export_only = bool(state.get("pdf_count"))
             can_read = (bool(fresh) and state["rounds"] < ROUTE_OPEN_ROUNDS
-                        and not state.get("skill_only") and not export_only)
+                        and not state.get("skill_only") and not state.get("pdf_count"))
             context = {
                 "course": bool(course and not export_only),
                 "opened": [node for node in opened_now.values() if not export_only or node["kind"] == "skill"],
@@ -2764,6 +2770,11 @@ class CourseMemory(QObject):
                 latest = dict(wire_messages[-1])
                 latest["content"] += instruction
                 wire_messages = list(wire_messages[:-1]) + [latest]
+            if preference_only:
+                # Only the exchange and the learner's request belong in the
+                # memory editor's prompt. Keep the pages and exam source out.
+                context = {"course": True, "roles": ["memory editor"], "canMemoryRequest": True}
+                wire_messages = list(messages or []) + [{"role": "user", "content": original}]
             if state.get("skill_only"):
                 # Choose the procedure before supplying evidence and export tools.
                 context = {"course": True, "skillOnly": True, "skills": context.get("skills", [])}
@@ -3321,10 +3332,8 @@ class CourseMemory(QObject):
                             names = ", ".join(str(f.get("name", ""))[:40] for f in outcome.get("files") or [])
                             step_note((outcome.get("tool") or "tool") + ": created " + names + ".")
                             state["last_tool_error"] = None
-                            if outcome.get("files") and local_tool and state.get("pdf_count"):
-                                if len(state["files"]) >= state["pdf_count"]:
-                                    finish({"records": dict(state["opened"]), "lookupExhausted": True})
-                                    return
+                            if (outcome.get("files") and local_tool and state.get("pdf_count")
+                                    and len(state["files"]) < state["pdf_count"]):
                                 state["exam_source"] = str(arguments.get("source", ""))
                         elif record is not None:
                             state["ext_counter"] += 1
@@ -3687,11 +3696,7 @@ class CourseMemory(QObject):
                 if not exporting and not notes_requested and not (tools and (web_requested or intent and intent.services)):
                     pipe_finish(session)
                     return
-                # An isolated export finishes at the file receipt. A confirmed
-                # preference needs the regular loop to resolve the earlier offer
-                # and hand off all requested changes together.
-                needs_handoff = preference_request and intent and intent.preference_from_history and can_handoff()
-                if exporting and not (web_requested or notes_requested or needs_handoff) and len(tools) == 1:
+                if exporting and not (web_requested or notes_requested) and len(tools) == 1:
                     state["pdf_count"] = _scoped_pdf_count(question)
             pages = [dict(page) for page in session.get("bookPages") or [] if isinstance(page, dict)]
             notes = [str(note) for note in session.get("stepNotes") or [] if str(note).strip()]

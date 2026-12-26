@@ -1874,6 +1874,33 @@ class PdfPipelineTest(unittest.TestCase):
         self.assertNotIn("directChange", session)
         self.assertIn("canMemoryRequest", written[-1]["messages"][0]["content"])
 
+    def test_confirmed_preference_waits_for_the_separate_answer_key(self):
+        from desktop.intent import Intent
+        history = [{"role": "user", "content": "I like diagrams."},
+                   {"role": "assistant", "content": "Should I start Guide replies with diagrams?"}]
+        request = "Start Guide replies with diagrams."
+        intent = Intent(scopes=("guide",), pin_actions=(("guide", "add"),),
+                        preference_from_history=True, read=True, ranges=((1, 2),), delivery="file")
+        calls, activity, outcome, written = self._run_fileguard(
+            "Yes. Make an exam PDF and a separate answer key PDF from pages 1-2.", "confirmed-pair.db",
+            shelf=[dict(self.doc, id="fixture", kind="pdf")], titles=("Exam", None, "Answer key"),
+            intent=intent, history=history, memory_request=request)
+        self.assertEqual([call["title"] for call in calls], ["Exam", "Answer key"], activity)
+        session = outcome["session"]
+        self.assertEqual(session["expectedPdfs"], 2)
+        self.assertEqual(session["memoryRequest"], request)
+        self.assertTrue(session["canWrite"])
+        exam, early_ready, key, handoff = [body for body in written if body.get("stream")]
+        for export in (exam, early_ready, key):
+            self.assertNotIn("canMemoryRequest", export["messages"][0]["content"])
+        self.assertIn(calls[0]["source"], key["messages"][-1]["content"])
+        self.assertIn("answer key only", key["messages"][-1]["content"])
+        self.assertIn("canMemoryRequest", handoff["messages"][0]["content"])
+        self.assertEqual(handoff["messages"][1:-1], history)
+        self.assertNotIn(calls[0]["source"], str(handoff))
+        self.assertNotIn("fishing village", str(handoff))
+        self.assertNotIn("latex_create_pdf", {tool["function"]["name"] for tool in handoff["tools"]})
+
     def test_scoped_export_preserves_only_the_separate_course_request(self):
         from desktop.intent import Intent
         for number, task in enumerate(("Create a Physics folder.", "Add a note called Workshop about circuits.",
