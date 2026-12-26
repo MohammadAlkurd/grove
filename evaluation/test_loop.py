@@ -598,7 +598,7 @@ class LoopTest(unittest.TestCase):
         server = make_loop_server(written, steps=[call_step(), ready],
                                   answer="A web result from https://invented.example/")
         self.addCleanup(server.server_close)
-        server.intent = {"web": "search", "preference": "all"}
+        server.intent = {"web": "search", "preferences": [{"scope": "all", "action": "add"}]}
         self.addCleanup(server.shutdown)
         head = self.memory.head()
         with patch.object(self.bridge, "requestMemory") as handoff:
@@ -633,7 +633,7 @@ class LoopTest(unittest.TestCase):
         ]
         server = make_loop_server(written, steps=[call_step(), READY] * len(cases))
         self.addCleanup(server.server_close)
-        server.intent = {"web": "search", "preference": "all"}
+        server.intent = {"web": "search", "preferences": [{"scope": "all", "action": "add"}]}
         self.addCleanup(server.shutdown)
         for question, expected in cases:
             with self.subTest(question=question), patch.object(self.bridge, "requestMemory") as handoff:
@@ -694,7 +694,7 @@ class LoopTest(unittest.TestCase):
         answer = "Open Memory and choose Pinned. <memory_request>Reset my preferences.</memory_request>"
         server = make_loop_server(written, steps=[ready], answer=answer)
         self.addCleanup(server.server_close)
-        server.intent = {"preference": "all"}
+        server.intent = {"preferences": [{"scope": "all", "action": "add"}]}
         self.addCleanup(server.shutdown)
         with patch.object(self.bridge, "requestMemory") as handoff:
             self.send(server, question=question, mcp=False, consent=True)
@@ -714,7 +714,7 @@ class LoopTest(unittest.TestCase):
                 answer = f"Understood. <memory_request>{request}</memory_request>" if request else "Understood."
                 server = make_loop_server(written, steps=[ready], answer=answer)
                 self.addCleanup(server.server_close)
-                server.intent = {"preference": "all"}
+                server.intent = {"preferences": [{"scope": "all", "action": "add"}]}
                 self.addCleanup(server.shutdown)
                 self.send(server, question=question, mcp=False, consent=True)
                 self.assertEqual(self.wait_terminal(), "finished")
@@ -730,7 +730,7 @@ class LoopTest(unittest.TestCase):
         answer = "Preparing that for review. <memory_request>User prefers concise answers.</memory_request>"
         server = make_loop_server(written, steps=[ready], answer=answer)
         self.addCleanup(server.server_close)
-        server.intent = {"preference": "multiple"}
+        server.intent = {"preferences": [{"scope": "all", "action": "add"}, {"scope": "guide", "action": "add"}]}
         self.addCleanup(server.shutdown)
         with patch.object(self.bridge, "requestMemory") as handoff:
             self.send(server, question=question, mcp=False, consent=True)
@@ -746,7 +746,7 @@ class LoopTest(unittest.TestCase):
         ready = json.dumps({"action": "ready", "memoryRequest": addition})
         server = make_loop_server(written, steps=[ready], answer=f"Review it. <memory_request>{addition}</memory_request>")
         self.addCleanup(server.server_close)
-        server.intent = {"preference": "guide"}
+        server.intent = {"preferences": [{"scope": "guide", "action": "replace"}]}
         self.addCleanup(server.shutdown)
         with patch.object(self.bridge, "requestMemory") as handoff:
             self.send(server, question=question, mcp=False, consent=True)
@@ -769,7 +769,7 @@ class LoopTest(unittest.TestCase):
                   "<memory_request>Subject: General preferences. User prefers concise answers.</memory_request>")
         server = make_loop_server(written, steps=[ready], answer=answer)
         self.addCleanup(server.server_close)
-        server.intent = {"preference": "all"}
+        server.intent = {"preferences": [{"scope": "all", "action": "replace"}]}
         self.addCleanup(server.shutdown)
         with patch.object(self.bridge, "requestMemory") as handoff:
             self.send(server, question=question, mcp=False, consent=True)
@@ -787,7 +787,7 @@ class LoopTest(unittest.TestCase):
         answer = "Preparing that. <memory_request>Save a preference for concise answers.</memory_request>"
         server = make_loop_server(written, steps=[invalid_open], answer=answer)
         self.addCleanup(server.server_close)
-        server.intent = {"preference": "guide", "records": "write"}
+        server.intent = {"preferences": [{"scope": "guide", "action": "replace"}], "records": "write"}
         self.addCleanup(server.shutdown)
         with patch.object(self.bridge, "requestMemory") as handoff:
             self.send(server, question=question, mcp=False, consent=True)
@@ -803,7 +803,7 @@ class LoopTest(unittest.TestCase):
         written = []
         server = make_loop_server(written, steps=[READY], answer="Preparing that for review.")
         self.addCleanup(server.server_close)
-        server.intent = {"preference": "guide", "records": "write", "document": "read"}
+        server.intent = {"preferences": [{"scope": "guide", "action": "add"}], "records": "write", "document": "read"}
         self.addCleanup(server.shutdown)
         with patch.object(self.bridge, "requestMemory") as handoff:
             self.send(server, question=question, mcp=False, consent=True, mode="teach")

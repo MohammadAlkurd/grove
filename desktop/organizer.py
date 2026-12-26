@@ -303,17 +303,16 @@ class Organizer(QObject):
         self._dispatch(provider, model)
 
     def _adding_preference(self, scope=None):
+        if self._intent and self._intent.pin_actions and not self._corrections:
+            actions = dict(self._intent.pin_actions)
+            if scope is None:
+                return all(action == "add" for action in actions.values())
+            return actions.get(scope) == "add"
         request = "\n".join([self._original, *self._corrections])
         if preference_reset_match(request, scope=scope):
             return False
         directives = preference_directives(request)
-        edit = preference_edit_match(directives, scope=scope)
-        if edit:
-            # An edit can extend a pin. Only consider the instruction
-            # introducing its new text, not words inside the rule itself.
-            return bool(re.match(r"\s+(?:to\s+|with\s+)?(?:also|add|include|append)\b",
-                                 directives[edit.end():], re.I))
-        if re.search(
+        if preference_edit_match(directives, scope=scope) or re.search(
                 r"\b(?:change|replace|edit|remove|delete|forget|instead|no longer)\b"
                 r"|\bclear\s+(?:my|the|all|preferences?|pins?)\b", directives, re.I):
             return False
@@ -329,6 +328,12 @@ class Organizer(QObject):
             return self._intent.scopes
         return preference_scopes(self._original) if _response_preference_request(self._original) else ()
 
+    def _preference_resets(self, scopes):
+        if self._intent and self._intent.pin_actions and not self._corrections:
+            return {scope: action.title() for scope, action in self._intent.pin_actions
+                    if scope in scopes and action in ("clear", "replace")}
+        return preference_reset_tasks(self._original, scopes)
+
     def _prepare_preferences(self):
         """Open explicit targets and stage complete, independent rules without a model rewrite."""
         if not self._staged_mode or self._exclude_pins or self._ops_filter:
@@ -343,8 +348,14 @@ class Organizer(QObject):
             if not ok or "error" in result:
                 return False
 
-        resets = preference_reset_tasks(self._original, scopes)
+        resets = self._preference_resets(scopes)
         parsed = preference_pin_rules(self._original, scopes, resets)
+        if parsed and self._intent and self._intent.pin_actions:
+            # Only use the direct path if the extracted text agrees with
+            # every requested operation. Otherwise let the planner propose it.
+            if any(bool(parsed[0][scope]) == (action == "clear")
+                   for scope, action in self._intent.pin_actions):
+                parsed = None
         if parsed is None:
             # The request still needs interpretation, but the classifier has
             # already identified every destination. Only the text is missing.
@@ -494,7 +505,7 @@ class Organizer(QObject):
             phase = self._staged_phase()
             pin_batch = self._pin_batch()
             scopes = () if self._exclude_pins or self._ops_filter else pin_batch or self._preference_scopes()
-            resets = preference_reset_tasks(self._original, scopes)
+            resets = self._preference_resets(scopes)
             # A model can paraphrase the old rule even when told to remove it.
             # Start full replacements blank on the wire only. Review and
             # validation still use the original record and its revision.
@@ -969,7 +980,7 @@ class Organizer(QObject):
                 if not isinstance(change, dict) or change.get("op") != "pin" or change.get("scope") != scope:
                     return {"error": "Propose only the requested pins in order: " + ", ".join(pin_batch)}
         requested = self._preference_scopes()
-        resets = preference_reset_tasks(self._original, requested)
+        resets = self._preference_resets(requested)
         # A reset in one mode can accompany an addition to another. Normalize
         # each pin before validation so review and Apply see the same text.
         for index, change in enumerate(changes):
@@ -1002,9 +1013,12 @@ class Organizer(QObject):
                                  + ", ".join(requested) + ". Keep independent records."}
             if isinstance(change.get("text"), str):
                 text = change["text"].strip()
+                if text and resets.get(scope) == "Clear":
+                    return {"error": f"Use empty text to clear pin:{scope}."}
                 if not text and resets.get(scope) != "Clear":
                     request = "\n".join([self._original, *self._corrections])
-                    if resets.get(scope) == "Replace" or not preference_reset_match(request, scope=scope):
+                    if (resets.get(scope) == "Replace" or self._intent and self._intent.pin_actions
+                            or not preference_reset_match(request, scope=scope)):
                         return {"error": f"A replacement or reset for pin:{scope} needs a rule. "
                                          "Use empty text only for an explicit clear."}
                 before = self._opened.get(SCOPE_NODES[scope], {}).get("text", "")
@@ -1061,7 +1075,7 @@ class Organizer(QObject):
         """Check the effective reset targets even if a replan removed pending tasks."""
         if self._record_request:
             return self._review_preferences()
-        resets = preference_reset_tasks(self._original, self._preference_scopes())
+        resets = self._preference_resets(self._preference_scopes())
         staged = {op["scope"] for op in self._staged_ops if op["op"] == "pin"}
         missing = [SCOPE_NODES[scope] for scope, action in resets.items()
                    if scope not in staged and (action != "Clear" or self._opened.get(SCOPE_NODES[scope], {}).get("text"))]

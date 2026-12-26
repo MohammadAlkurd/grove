@@ -6,7 +6,7 @@ from desktop.intent import Intent, IntentResolver, classification_text
 
 
 def result(**values):
-    return json.dumps({"preference": "none", "records": "none", "web": "none",
+    return json.dumps({"preferences": [], "records": "none", "web": "none",
                        "document": "none", **values})
 
 
@@ -31,19 +31,31 @@ class IntentTest(unittest.TestCase):
 
     def test_preference_target_does_not_set_the_active_mode(self):
         for mode in ("normal", "teach", "guide"):
-            intent = self.resolve("Make this my usual style here.", result(preference="current"), mode=mode)
+            intent = self.resolve("Make this my usual style here.",
+                                  result(preferences=[{"scope": "current", "action": "add"}]), mode=mode)
             self.assertEqual(intent.scopes, (mode,))
-            named = self.resolve("Remmber I prefr examples in Guied.", result(preference="guide"), mode=mode)
+            named = self.resolve("Remmber I prefr examples in Guied.",
+                                 result(preferences=[{"scope": "guide", "action": "add"}]), mode=mode)
             self.assertEqual(named.scopes, ("guide",))
             self.assertTrue(named.writable)
 
     def test_independent_records_and_preferences(self):
         question = "Start over in Guide mode, keep it short in all chats, and make a lab notebook."
-        intent = self.resolve(question, result(preference="multiple", records="write"))
+        intent = self.resolve(question, result(preferences=[{"scope": "guide", "action": "clear"},
+                                                            {"scope": "all", "action": "add"}], records="write"))
         self.assertEqual(intent.scopes, ("guide", "all"))
         self.assertEqual(intent.records, "write")
         self.assertTrue(intent.writable)
         self.assertFalse(self.resolve("Where did I keep my data?", result(records="read")).writable)
+
+    def test_scopes_and_operations_come_from_the_classifier(self):
+        for question in ("Clear the shared preference and always give hints in Normal",
+                         "Wipe my defalts. Nromal should nudge me from now on."):
+            intent = self.resolve(question, result(preferences=[{"scope": "all", "action": "clear"},
+                                                                 {"scope": "normal", "action": "add"}]))
+            self.assertEqual(intent.pin_actions, (("all", "clear"), ("normal", "add")))
+            self.assertEqual(intent.scopes, ("all", "normal"))
+            self.assertTrue(intent.writable)
 
     def test_delivery_only_applies_to_turns_with_the_creator(self):
         self.assertEqual(self.resolve("Help me study this.", result()), Intent())
@@ -115,9 +127,12 @@ class IntentTest(unittest.TestCase):
 
     def test_invalid_decisions_retry_once_then_abstain(self):
         for reply in ("", "[]", "null", "{}", '{"records":"write",' + result()[1:],
-                      result(preference="multiple"), result(preference="normal"),
+                      result(preferences="multiple"), result(preferences=[{"scope": "other", "action": "add"}]),
+                      result(preferences=[{"scope": "guide", "action": "invalid"}]),
+                      result(preferences=[{"scope": "current", "action": "add"},
+                                          {"scope": "normal", "action": "clear"}]),
                       result(records=["write"]), result(web=True), result(document=None),
-                      result(tool="web.search"), result(mode="teach"), result(preference="all") + " prose"):
+                      result(tool="web.search"), result(mode="teach"), result() + " prose"):
             with self.subTest(reply=reply):
                 intent = self.resolve("Save my Guide mode preference.", reply, reply)
                 self.assertTrue(intent.clarification)

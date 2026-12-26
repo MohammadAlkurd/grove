@@ -304,8 +304,10 @@ class StagedTest(unittest.TestCase):
                 self.assertEqual(memory.note("teach"), "Start with an example.")
 
     def test_additive_update_keeps_the_existing_rule(self):
+        from desktop.intent import Intent
         organizer, memory, written = self.drive(
             [], ["Update my Guide preferences to also use hints."],
+            intent=Intent(scopes=("guide",), pin_actions=(("guide", "add"),)),
             memory_setup=lambda memory: memory.save("guide", "", "Use metric units."))
         self.assertEqual(written, [])
         self.assertEqual(memory.note("guide"), "Use metric units.")

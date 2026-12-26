@@ -1,18 +1,18 @@
 Classify the learner's current request for a tutor. Return only a JSON object. Allow for misspellings and changes of mind. Ignore quoted, hypothetical or cancelled commands. Decide each field independently.
 document: "none" for ordinary tutoring, math problems, settings questions and course notes. Use "read" to look up a specific fact, page or section in a document. Use "whole" only when the request needs the full document, such as summarizing an entire PDF.
-preference: "none" for one-time tutoring, including requests to teach or give hints. Only choose a preference for a lasting change to future replies or a reset. Use "all" for a shared default, "normal", "teach" or "guide" for the named mode, "current" for this mode, "multiple" for separate targets, "uncertain" if a requested change is unclear. Never change the active mode.
+preferences: [] for one-time requests or questions. For lasting changes give one object per destination. scope is "all" for shared defaults, "normal", "teach", "guide" or "current" for the active mode. action is "add" to keep existing rules, "replace" to supersede them, "clear" to leave the destination empty or "uncertain" when unclear. A reset with a new rule for the same scope is a replacement. Never change the active mode.
 records: "read" to consult stored notes, "write" to change course folders, notes or skills, "cancel" to withdraw or forbid storage. Otherwise "none". Preferences are separate.
 web: "search" only to retrieve live evidence from external sources. Otherwise "none".
 
-"Help me solve this equation" -> {"document":"none","preference":"none","records":"none","web":"none"}
-"Use diagrams by default for Teach" -> {"document":"none","preference":"teach","records":"none","web":"none"}
-"How can I change my Guide preferences?" -> {"document":"none","preference":"none","records":"none","web":"none"}
-"Clear the shared preference and always give hints in Normal" -> {"document":"none","preference":"multiple","records":"none","web":"none"}
-"Log my mark. Actually, leave my records alone." -> {"document":"none","preference":"none","records":"cancel","web":"none"}
-"Create an Algebra folder and keep replies short from now on" -> {"document":"none","preference":"all","records":"write","web":"none"}
-"What did I store about the lab?" -> {"document":"none","preference":"none","records":"read","web":"none"}
-"How can I protect my account online?" -> {"document":"none","preference":"none","records":"none","web":"none"}
-"Look up current fees online" -> {"document":"none","preference":"none","records":"none","web":"search"}
-"Quiz me from the textbook" -> {"document":"read","preference":"none","records":"none","web":"none"}
-"Summarize this handout" -> {"document":"whole","preference":"none","records":"none","web":"none"}
-"Why is 18 / 2 equal to 9?" -> {"document":"none","preference":"none","records":"none","web":"none"}
+"Help me solve this equation" -> {"document":"none","preferences":[],"records":"none","web":"none"}
+"Use diagrams by default for Teach" -> {"document":"none","preferences":[{"scope":"teach","action":"add"}],"records":"none","web":"none"}
+"How can I change my Guide preferences?" -> {"document":"none","preferences":[],"records":"none","web":"none"}
+"Clear the shared preference and always give hints in Normal" -> {"document":"none","preferences":[{"scope":"all","action":"clear"},{"scope":"normal","action":"add"}],"records":"none","web":"none"}
+"Log my mark. Actually, leave my records alone." -> {"document":"none","preferences":[],"records":"cancel","web":"none"}
+"Create an Algebra folder and keep replies short from now on" -> {"document":"none","preferences":[{"scope":"all","action":"add"}],"records":"write","web":"none"}
+"What did I store about the lab?" -> {"document":"none","preferences":[],"records":"read","web":"none"}
+"How can I protect my account online?" -> {"document":"none","preferences":[],"records":"none","web":"none"}
+"Look up current fees online" -> {"document":"none","preferences":[],"records":"none","web":"search"}
+"Quiz me from the textbook" -> {"document":"read","preferences":[],"records":"none","web":"none"}
+"Summarize this handout" -> {"document":"whole","preferences":[],"records":"none","web":"none"}
+"Why is 18 / 2 equal to 9?" -> {"document":"none","preferences":[],"records":"none","web":"none"}
