@@ -177,7 +177,8 @@ class HandoffTest(unittest.TestCase):
         capture = self.wait_capture()
         posts = self.organizer_posts(written)
         for post in posts:
-            self.assertIs(post.get("reasoning_effort"), False)
+            self.assertIs(post["chat_template_kwargs"]["enable_thinking"], False)
+            self.assertNotIn("reasoning_effort", post)
         first_user = next(m["content"] for m in posts[0]["messages"] if m["role"] == "user")
         self.assertEqual(first_user, HANDOFF, "the agent sees exactly the request, nothing else")
         self.assertEqual(capture.state().get("kind"), "request")

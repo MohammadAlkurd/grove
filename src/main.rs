@@ -600,6 +600,10 @@ fn request(turn: &Turn) -> Value {
                             "clear_thinking": true
                         });
                     }
+                } else if turn.provider.cloud.is_none() && turn.think.is_boolean() {
+                    // The on/off picker for local compatible servers controls
+                    // the chat template. reasoning_effort accepts named levels.
+                    body["chat_template_kwargs"] = json!({"enable_thinking": turn.think});
                 } else if turn.provider.cloud == Some(Cloud::Openrouter) && turn.think.is_boolean()
                 {
                     // OpenRouter accepts named reasoning efforts, not booleans.

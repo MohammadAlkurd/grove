@@ -577,12 +577,14 @@ class StagedTest(unittest.TestCase):
         provider = self.provider(self._server)
         organizer.send(provider, "demo", "Add the note", think=False)
         self.wait_idle(organizer)
-        self.assertIs(written[0]["reasoning_effort"], False)
+        self.assertIs(written[0]["chat_template_kwargs"]["enable_thinking"], False)
+        self.assertNotIn("reasoning_effort", written[0])
         self.assertTrue(organizer.resume(provider, "demo", None))
         self.wait_idle(organizer)
         self.assertTrue(organizer.state["proposal"])
         for body in written[1:]:
             self.assertNotIn("reasoning_effort", body)
+            self.assertNotIn("chat_template_kwargs", body)
 
     def test_plan_tool_unavailable_during_execution(self):
         # execution-phase plan changes must go through the explicit replan
