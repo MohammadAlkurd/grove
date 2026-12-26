@@ -8,17 +8,18 @@ import time
 from itertools import count
 from pathlib import Path
 
-from PySide6.QtCore import QByteArray, QBuffer, QIODevice, QObject, Property, QProcess, QRunnable, QSaveFile, Qt, QThreadPool, QTimer, QUrl, Signal, Slot
+from PySide6.QtCore import QByteArray, QBuffer, QIODevice, QObject, Property, QProcess, QRunnable, QSaveFile, QStandardPaths, Qt, QThreadPool, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import QImage, QImageReader
 from PySide6.QtQml import QQmlApplicationEngine
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QFileDialog
 
 from evaluation.check_modes import CASES, make_turn
 
 from desktop.memory import PinnedMemory
 from desktop.qtutil import delete_later, _safe_emit
 from desktop.tutor import _sanitize as _sanitize_error
-from desktop.tutor import NativeCallStripper, StepJsonFilter, convert_native_call
+from desktop.tutor import (WEB_UNAVAILABLE, NativeCallStripper, StepJsonFilter, convert_native_call,
+                           memory_read_only, missing_pdf_source, web_lookup_requested)
 from desktop.mcp_flow import McpFlow, mcp_configured
 from desktop import mcp_config
 from desktop.vault import Vault, VaultError
@@ -1065,6 +1066,26 @@ class ChatBridge(QObject):
         from PySide6.QtGui import QDesktopServices
         return bool(QDesktopServices.openUrl(QUrl.fromLocalFile(folder)))
 
+    @Slot(str, str, result=QUrl)
+    def downloadDestination(self, name, suffix):
+        """Qt Quick's fallback dialog only pre-fills names of existing files.
+        The widget save dialog can suggest a new name without creating it."""
+        from desktop.mcp_client import sanitize_filename
+        if suffix not in ("pdf", "png"):
+            return QUrl()
+        stem = name[:-(len(suffix) + 1)] if name.lower().endswith("." + suffix) else name
+        stem = sanitize_filename(stem) or ("document" if suffix == "pdf" else "picture")
+        folder = QStandardPaths.writableLocation(QStandardPaths.DownloadLocation)
+        if not folder or not Path(folder).is_dir():
+            folder = str(Path.home())
+        dialog = QFileDialog(None, "Download", folder, f"{suffix.upper()} files (*.{suffix})")
+        dialog.setAcceptMode(QFileDialog.AcceptSave)
+        dialog.setDefaultSuffix(suffix)
+        dialog.selectFile(f"{stem}.{suffix}")
+        if dialog.exec() != QFileDialog.Accepted:
+            return QUrl()
+        return dialog.selectedUrls()[0]
+
     @Slot(str, "QUrl", result=bool)
     def saveFileCopy(self, path, url):
         """Copy a created document to a learner-chosen location. The target
@@ -1184,7 +1205,7 @@ class ChatBridge(QObject):
         except OSError:
             pass
 
-    def _start_capture(self, index, provider, model, missing, rule, full=False, think=None):
+    def _start_capture(self, index, provider, model, missing, rule, full=False, think=None, native_tools=False):
         """Shared lifecycle for rule captures and memory-agent handoffs: same
         provider/model only, never cross-provider, and an existing in-flight or
         pending-review capture is never overwritten."""
@@ -1202,7 +1223,7 @@ class ChatBridge(QObject):
         self._captures[index] = capture
         capture.send(self._provider(dict(provider)), model,
                      missing.strip()[:200] or "the missing rule", rule.strip()[:4000 if full else 1200],
-                     think=think)
+                     think=think, native_tools=native_tools)
         self.courseCaptureChanged.emit()
         return capture
 
@@ -1213,11 +1234,11 @@ class ChatBridge(QObject):
         existing pending capture is never overwritten."""
         self._start_capture(index, provider, model, missing, rule, full=False)
 
-    def requestMemory(self, index, provider, model, request, think=None):
+    def requestMemory(self, index, provider, model, request, think=None, native_tools=False):
         """The tutor's memory-agent handoff: a full (but still Apply-gated and
         head-guarded) staged organizer session receiving only the request."""
         return self._start_capture(index, provider, model, "the tutor's request", request,
-                                   full=True, think=think)
+                                   full=True, think=think, native_tools=native_tools)
 
     @Slot(int, "QVariantMap", str, bool)
     def decideSuggestion(self, index, provider, model, accept):
@@ -1264,6 +1285,19 @@ class ChatBridge(QObject):
             if chat is not None:
                 chat.capture_status = capture.status
             capture.close()
+        self.courseCaptureChanged.emit()
+
+    @Slot(int, "QVariantMap", str)
+    def retryCapture(self, index, provider, model):
+        """Manually continue a failed staged memory request without discarding
+        the validated work Python already owns; never an automatic provider retry."""
+        capture = self._captures.get(index)
+        if not capture:
+            return
+        capture.retry(self._provider(dict(provider)), str(model))
+        chat = self._course.chat(index) if self._course else None
+        if chat is not None:
+            chat.capture_status = capture.status
         self.courseCaptureChanged.emit()
 
     @Slot(int)
@@ -1800,9 +1834,13 @@ class ChatBridge(QObject):
                 failure = "The memory proposal worker failed to start. Nothing was changed."
             elif process.exitCode() != 0:
                 stderr = bytes(process.readAllStandardError()).decode(errors="replace")
-                status = re.search(r"Cloud provider returned HTTP ([1-5]\d\d)\b", stderr)
+                from desktop.provider_errors import append_detail, status_detail
+                status, detail = status_detail(stderr)
                 if status:
-                    failure = "The cloud provider returned HTTP " + status.group(1) + ". Nothing was changed."
+                    label = "cloud provider" if self.pin_cloud else "provider"
+                    failure = append_detail("The " + label + " returned HTTP " + status + ".",
+                                            detail if self.pin_cloud else "")
+                    failure += " Nothing was changed."
                 else:
                     failure = "The memory proposal worker failed. Nothing was changed."
             else:
@@ -2208,7 +2246,12 @@ class ChatBridge(QObject):
         self._turn_model = str(turn.get("model", ""))
         turn["mcp"] = bool(turn.get("mcp"))  # popped below before any worker wire
         self._turn_invocations = []  # chat switches never leak another turn's activity
+        self._turn_records = []  # a failed export can complete before _start_turn
         self._turn_files = []
+        self._turn_images = []
+        # A direct answer must never resume a previous turn's tool loop.
+        self._turn_reenter = None
+        self._turn_step_tools = []
         try:
             snapshot_files = turn.pop("files")
             self._library_import_attachments(snapshot_files)
@@ -2221,6 +2264,7 @@ class ChatBridge(QObject):
         # what the turn actually uses is decided inside the step loop itself.
         course_index = -1
         self._turn_memory = None  # consent snapshot for the memory-agent handoff
+        self._turn_route_mem_request = None  # route-selected planner handoff; consumed at answer finish
         if (self._course and isinstance(index, int) and index >= 0
                 and turn.get("mode") in ("normal", "teach", "guide") and self.memory):
             key = self._provider_key(turn["provider"], turn.get("model", ""))
@@ -2241,7 +2285,9 @@ class ChatBridge(QObject):
             self._course.set_enabled(index, course_wanted, key)
             if self._course.enabled(index, key):
                 self._turn_memory = {"index": index, "provider": dict(turn["provider"]),
-                                     "model": turn.get("model", ""), "key": key}
+                                     "model": turn.get("model", ""), "key": key,
+                                     "think": turn.get("think"),
+                                     "nativeTools": bool(turn.get("nativeTools"))}
                 course_index = index
                 # a new turn must not show the previous turn's selection as if
                 # it were live; the internal record cache survives for reuse
@@ -2267,19 +2313,28 @@ class ChatBridge(QObject):
                               "count": int(entry.get("count") or 0),
                               "kind": "text" if entry.get("kind") == "text" else "pdf",
                               "outline": entry.get("outline") or []})
-        if (self._course and (course_on or mcp_on or shelf)
-                and turn.get("mode") in ("normal", "teach", "guide") and self.memory):
-            question = ""
-            for message in reversed(turn["messages"]):
-                if message.get("role") == "user":
-                    question = message.get("content", "")
-                    break
+        tutoring = turn.get("mode") in ("normal", "teach", "guide")
+        latest = next((msg for msg in reversed(turn["messages"]) if msg.get("role") == "user"), {})
+        question = latest.get("content", "")
+        # Conversation can carry the active page on its original user message.
+        has_page_image = any(msg.get("role") == "user" and msg.get("images") for msg in turn["messages"])
+        if (tutoring and not shelf and not snapshot_files and not has_page_image
+                and missing_pdf_source(question, self.memory if course_on else None)):
+            self._start_turn(turn, lookup_notice=(
+                "Please add the PDF to Course material for this chat, "
+                "or send the relevant pages as text or images."))
+            return
+        if self._course and (course_on or mcp_on or shelf) and tutoring and self.memory:
+            if self._turn_memory:
+                self._turn_memory["readOnly"] = memory_read_only(question)
             recent = []
             for message in turn["messages"][:-1][-6:]:
                 if message.get("role") in ("user", "assistant") and message.get("content"):
                     recent.append({"role": message["role"],
                                    "content": str(message["content"])[:1200]})
             turn.pop("viewing", None)
+            # A converted tool call in the reply is still part of this turn.
+            declined_tools = set()
 
             def run_route(injected_call=None):
                 # a fresh turn state per pass; a re-entered pass (converted native
@@ -2300,22 +2355,34 @@ class ChatBridge(QObject):
                                    lambda session, error: self._course_routed(turn, session, error),
                                    messages=recent, think=turn.get("think"),
                                    images=turn["messages"][-1].get("images"),
+                                   has_page_image=has_page_image,
                                    course=course_on, mcp=mcp_on, flow=flow,
                                    invocations=self._turn_invocations,
                                    vision=str(turn.get("vision") or "unknown"),
                                    mode=turn.get("mode") or "normal",
                                    shelf=shelf,
                                    injected_call=injected_call,
+                                   declined_tools=declined_tools,
                                    native_tools=bool(turn.get("nativeTools")),
                                    keep_thinking=True,  # always on: multi-step gathering needs the continuity
                                    interrupted_thinking=(getattr(self, "_interrupted", {}) or {}).pop(index, "")
                                    if injected_call is None else "")
 
             self._native_reentered = False
-            self._turn_step_tools = []
             self._turn_reenter = run_route
             run_route()
             return
+        # With neither course memory nor MCP, no route runs to check evidence.
+        if tutoring and web_lookup_requested(question):
+            if not (snapshot_files or has_page_image or shelf):
+                self._start_turn(turn, lookup_notice=WEB_UNAVAILABLE)
+                return
+            try:
+                context = json.loads(turn.get("context") or "{}") or {}
+            except ValueError:
+                context = {}
+            context["mcpUnavailable"] = WEB_UNAVAILABLE
+            turn["context"] = json.dumps(context, ensure_ascii=False)
         self._start_turn(turn)
 
     def _course_routed(self, turn, session, error):
@@ -2332,7 +2399,8 @@ class ChatBridge(QObject):
             if flow.discovered:
                 # kept for one purpose only: converting a native tool call that
                 # surfaces in the final answer back into the step loop
-                self._turn_step_tools = flow.tools_context()
+                allowed = {item["name"] for item in (session or {}).get("externalToolsAvailable", [])}
+                self._turn_step_tools = [tool for tool in flow.tools_context() if tool.get("name") in allowed]
             flow.cancel()
             self.mcpActivityChanged.emit()
         try:
@@ -2488,14 +2556,27 @@ class ChatBridge(QObject):
             base["session"] = session_data
             turn["session"] = True
         turn["context"] = json.dumps(base, ensure_ascii=False)
-        # loop failure never blocks tutoring: the ordinary send proceeds. The
-        # loop's activity already lives in self._turn_invocations — appended
-        # live, chronological, never double counted. One exception: a context
-        # limit that even the no-thinking retry could not pass is fatal — the
-        # answer would fail the same way, and the learner must act on it.
+        if session and not error and not session.get("directChange"):
+            request = session.get("memoryRequest")
+            if isinstance(request, str) and request.strip():
+                self._turn_route_mem_request = request.strip()
+                if self._turn_memory:
+                    self._turn_memory["typedPreference"] = session.get("typedPreference", False)
+        # Normal answers can survive lookup failures. A context limit that
+        # persists after the no-thinking retry also prevents the answer.
         if error and "Context limit reached" in error:
             self._close_turn_invocation("", error)
             self.failed.emit(error)
+            return
+        if session and session.get("fileOnly"):
+            # A failed export has no grounded answer to generate in chat.
+            if error and not self._turn_files:
+                self.failed.emit("No PDF was created. " + error)
+                return
+            self._start_turn(turn, expected_pdfs=session["expectedPdfs"])
+            return
+        if session and session.get("lookupNotice"):
+            self._start_turn(turn, lookup_notice=session["lookupNotice"])
             return
         self._start_turn(turn)
 
@@ -2751,7 +2832,7 @@ class ChatBridge(QObject):
         python = str(mcp_config.VENV_PYTHON)
         if not Path(python).exists():
             self.mcpInspectResult.emit(purpose, {
-                "error": "MCP support is not installed. Run: python3 -m venv .venv-mcp && .venv-mcp/bin/pip install mcp fastmcp"})
+                "error": "MCP support is not installed. Run: python3 -m venv .venv-mcp && .venv-mcp/bin/pip install mcp"})
             return False
         server_name = str(entry.get("name", ""))
         env_keys = list(entry.get("envKeys") or []) + list((entry.get("headerKeys") or {}).values())
@@ -2875,9 +2956,9 @@ class ChatBridge(QObject):
 
     @Slot(result=str)
     def mcpInstallHint(self):
-        return "python3 -m venv .venv-mcp && .venv-mcp/bin/pip install mcp fastmcp"
+        return "python3 -m venv .venv-mcp && .venv-mcp/bin/pip install mcp"
 
-    def _start_turn(self, turn):
+    def _start_turn(self, turn, *, expected_pdfs=0, lookup_notice=""):
         self._turn_t0 = time.monotonic()
         self._turn_ttft = None
         self.result = None
@@ -2896,7 +2977,7 @@ class ChatBridge(QObject):
                 base_ctx = json.loads(turn.get("context") or "{}") or {}
             except ValueError:
                 base_ctx = {}
-            agent = {"available": True}
+            agent = {"available": not consent.get("readOnly")}
             capture = self._captures.get(consent["index"])
             chat = self._course.chat(consent["index"])
             status = capture.state().get("status") if capture else (chat.capture_status or "")
@@ -2939,13 +3020,45 @@ class ChatBridge(QObject):
         except (ValueError, TypeError):
             records = []
         self._turn_records = records
-        # rendered textbook pages join only the final answer's user message —
-        # popped here, after retrieval planning, so MCP never receives them
+        if expected_pdfs:
+            # Use the same distinct files as the Open buttons, even if the
+            # model returned ready or ran out of calls before creating them all.
+            labels = []
+            for info in self._turn_files:
+                pages = info.get("pages")
+                count = f" ({pages} {'page' if pages == 1 else 'pages'})" if pages else ""
+                labels.append(info["name"] + count)
+            files = " and ".join(labels)
+            if not labels:
+                self.answer = "No PDF was created."
+            elif len(labels) < expected_pdfs:
+                self.answer = f"Created {len(labels)} of {expected_pdfs} requested PDFs. Only {files} is available."
+            else:
+                self.answer = f"Created {files}."
+        if expected_pdfs or lookup_notice:
+            if lookup_notice:
+                self.answer = lookup_notice
+                # A separate memory request can reach review even when a
+                # declined search leaves nothing for the tutor to answer.
+                self._finish_memfilter()
+            self.result = {"done": True, "done_reason": "stop"}
+            self.delta.emit(self.answer)
+            self.finished.emit(self.result, [])
+            self._handoff_memory_request()
+            return
+        # Attach page images and the current memory state only to the wire
+        # copy of the final question. Neither belongs in history or MCP.
         book_images = turn.pop("bookImages", None) or []
-        if book_images and turn.get("messages"):
+        read_only = agent_available and consent.get("readOnly")
+        if (book_images or read_only) and turn.get("messages"):
             final = dict(turn["messages"][-1])
-            final["images"] = list(final.get("images") or []) + list(book_images)
-            turn["messages"] = list(turn["messages"][:-1]) + [final]
+            if book_images:
+                final["images"] = list(final.get("images") or []) + list(book_images)
+            if read_only:
+                final["content"] += ("\n\n[Grove: Memory is read-only this turn. No note was changed. "
+                                     "Ignore withdrawn edits and omit memory requests or save confirmations. "
+                                     "Answer every remaining part of the learner's request directly.]")
+            turn = dict(turn, messages=[*turn["messages"][:-1], final])
         self._turn_invocations.append({"label": "Answer", "running": True, "kind": "answer",
                                        "thinking": "", "summary": "Answering…", "error": ""})
         self.worker.start(str(WORKER), [])
@@ -3055,11 +3168,18 @@ class ChatBridge(QObject):
         if filter_ is None:
             return
         tail, request = filter_.finish()
+        route_request = getattr(self, "_turn_route_mem_request", None)
+        self._turn_route_mem_request = None
         if tail:
             self.answer += tail
             self.delta.emit(tail)
-        if request:
-            self._turn_mem_request = request
+        consent = getattr(self, "_turn_memory", None) or {}
+        if consent.get("readOnly"):
+            return
+        if route_request and consent.get("typedPreference"):
+            request = route_request
+        if request or route_request:
+            self._turn_mem_request = request or route_request
             if not self.answer.strip():
                 # an empty bubble would look like a failure: say what is happening
                 self.answer = "I'm preparing that memory change for your review."
@@ -3086,7 +3206,9 @@ class ChatBridge(QObject):
             if current is not None:
                 current["summary"] = "Memory agent is busy with an earlier request"
             return
-        started = self.requestMemory(index, consent["provider"], consent["model"], request)
+        started = self.requestMemory(index, consent["provider"], consent["model"], request,
+                                     think=consent.get("think"),
+                                     native_tools=bool(consent.get("nativeTools")))
         if started is not None:
             chat = self._course.chat(index)
             if chat.suggestion:
@@ -3152,7 +3274,7 @@ class ChatBridge(QObject):
             self._handoff_memory_request()
         else:
             error = bytes(self.worker.readAllStandardError()).decode(errors="replace")
-            safe = _sanitize_error(error, False)
+            safe = _sanitize_error(error, bool((getattr(self, "_turn_provider", None) or {}).get("cloud")))
             self._close_turn_invocation("", safe or "The model stopped unexpectedly.")
             self.failed.emit(safe or "The model stopped unexpectedly.")
 

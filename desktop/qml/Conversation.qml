@@ -1,7 +1,6 @@
 import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
-import QtQuick.Dialogs
 
 Item {
     id: pane
@@ -97,9 +96,9 @@ Item {
         return !!(courseInfo && courseInfo.enabled)
     }
     function refreshCourse() {
-        if (!app.live || !localChat.courseMemory) { courseInfo = {}; return }
+        if (!app.live || !localChat || !localChat.courseMemory) { courseInfo = {}; return }
         const info = localChat.courseState(app.current) || {}
-        info.enabled = !!(info.enabled
+        info.enabled = !!(info.enabled && app.modelSettings.provider
             && localChat.courseEnabledFor(app.current, app.modelSettings.provider, app.modelSettings.model))
         courseInfo = info
     }
@@ -115,7 +114,7 @@ Item {
         function onCourseCaptureChanged() { pane.refreshCourse() }
     }
     Connections {
-        target: (typeof localChat === "undefined" || !localChat.courseMemory) ? null : localChat.courseMemory
+        target: (typeof localChat === "undefined" || !localChat || !localChat.courseMemory) ? null : localChat.courseMemory
         function onChanged() { pane.refreshCourse(); pane.refreshInvocations() }
     }
     Connections {
@@ -677,9 +676,11 @@ Item {
                                         fill: app.dark ? "#CC1B2430" : "#CCEDF1F8"
                                         tip: "Download"
                                         onClicked: {
-                                            imageDownloader.imageData = modelData.data || ""
-                                            imageDownloader.imageName = modelData.title || "picture"
-                                            imageDownloader.open()
+                                            if (typeof localChat === "undefined") return
+                                            const data = modelData.data || ""
+                                            const target = localChat.downloadDestination(modelData.title || "picture", "png")
+                                            if (target.toString())
+                                                app.toast(localChat.saveImageCopy(data, target) ? "Downloaded" : "Could not download the picture")
                                         }
                                     }
                                 }
@@ -811,21 +812,6 @@ Item {
                     entries: pane.liveInvocations
                     collapseCompleted: true
                     reviewPending: !!pane.mcpReview.tool
-                }
-                FileDialog {
-                    id: imageDownloader
-                    property string imageData: ""
-                    property string imageName: "picture"
-                    title: "Download picture"
-                    fileMode: FileDialog.SaveFile
-                    defaultSuffix: "png"
-                    nameFilters: ["PNG images (*.png)"]
-                    currentFile: imageName.replace(/[^A-Za-z0-9 _.-]/g, "").trim() + ".png"
-                    onAccepted: {
-                        if (typeof localChat !== "undefined" && localChat.saveImageCopy(imageData, selectedFile))
-                            app.toast("Downloaded")
-                        else app.toast("Could not download the picture")
-                    }
                 }
                 Rectangle {
                     objectName: "mcpReviewCard"
@@ -1143,6 +1129,7 @@ Item {
             }
                 // ---- memory-agent review: visible even with the strip collapsed ----
                 Column {
+                    id: captureCard
                     objectName: "captureCard"
                     visible: !!pane.courseInfo.capture
                     width: parent.width; spacing: 5
@@ -1203,13 +1190,24 @@ Item {
                         width: parent.width
                         entries: parent.capture ? (parent.capture.invocations || []) : []
                     }
-                    Btn {
-                        objectName: "captureDismiss"
-                        visible: !!(parent.capture && !(parent.capture.proposal || []).length
-                                    && ["failed", "timeout"].indexOf(parent.capture.status || "") !== -1)
-                        text: "Dismiss"; size: 12; ink: app.sine
-                        implicitHeight: 26
-                        onClicked: { localChat.dismissCapture(app.current); pane.refreshCourse() }
+                    Row {
+                        spacing: 8
+                        visible: !!(captureCard.capture && !(captureCard.capture.proposal || []).length
+                                    && ["failed", "timeout"].indexOf(captureCard.capture.status || "") !== -1)
+                        Btn {
+                            objectName: "captureRetry"
+                            visible: !!(captureCard.capture && captureCard.capture.retryable)
+                            text: "Retry"; size: 12; ink: app.accentText; fill: app.green; over: app.pressedGreen
+                            implicitHeight: 26
+                            tip: "Continue the same memory request without discarding validated work"
+                            onClicked: { localChat.retryCapture(app.current, app.modelSettings.provider, app.modelSettings.model); pane.refreshCourse() }
+                        }
+                        Btn {
+                            objectName: "captureDismiss"
+                            text: "Dismiss"; size: 12; ink: app.sine
+                            implicitHeight: 26
+                            onClicked: { localChat.dismissCapture(app.current); pane.refreshCourse() }
+                        }
                     }
                 }
         }
@@ -1448,7 +1446,7 @@ Item {
                 Btn {
                     id: courseToggle
                     objectName: "courseToggle"
-                    visible: app.live && !!localChat.courseMemory
+                    visible: app.live && !!localChat && !!localChat.courseMemory
                     symbol: "book-marked"; iconSize: 16; gap: 6; size: 12; pad: 7
                     ink: pane.courseEnabled() ? app.green : app.muted
                     text: composeColumn.width < 720 ? "" : "Course memory"

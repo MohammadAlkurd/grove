@@ -2,6 +2,10 @@
 # Installs what Grove needs inside this folder. Nothing is installed system-wide.
 set -eu
 cd -- "$(dirname "$0")/.."
+if ! python3 -c 'import sys; raise SystemExit(sys.version_info < (3, 11))' 2>/dev/null; then
+    echo "Python 3.11+ is required." >&2
+    exit 1
+fi
 missing=""
 for tool in python3 cargo node npm; do
     command -v "$tool" >/dev/null 2>&1 || missing="$missing $tool"

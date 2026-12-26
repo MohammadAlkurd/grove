@@ -92,24 +92,11 @@ FocusScope {
         localChat.discardTempFile(entry.path)
         removeItem(entry.id)
     }
-    property string downloadPath: ""
-    FileDialog {
-        id: downloader
-        title: "Download"
-        fileMode: FileDialog.SaveFile
-        onAccepted: {
-            if (!localChat.downloadFile(shelf.downloadPath, selectedFile))
-                app.toast("Could not download the file")
-            else app.toast("Downloaded")
-        }
-    }
     function downloadTemp(entry) {
-        shelf.downloadPath = entry.path
-        downloader.currentFile = (entry.title || "download") +
-            (entry.kind === "image" ? ".png" : ".pdf")
-        downloader.defaultSuffix = entry.kind === "image" ? "png" : "pdf"
-        downloader.nameFilters = entry.kind === "image" ? ["PNG images (*.png)"] : ["PDF files (*.pdf)"]
-        downloader.open()
+        const suffix = entry.kind === "image" ? "png" : "pdf"
+        const target = localChat.downloadDestination(entry.title || "download", suffix)
+        if (target.toString())
+            app.toast(localChat.downloadFile(entry.path, target) ? "Downloaded" : "Could not download the file")
     }
     function removeItem(id) {
         writeItems(items().filter(e => e.id !== id))

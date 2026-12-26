@@ -6,12 +6,16 @@ from PySide6.QtCore import QObject, QProcess, QTimer, Signal, Slot, Property
 from desktop.memory import SCOPE_NODES
 from desktop.staged import validate_plan, ready_batch, plan_finished, apply_replan, batch_size
 from desktop.tools import Tool, ToolRegistry
+from desktop.tutor import preference_directives, preference_reset_requested, preference_scopes
 
 OPEN_PER_ROUND = 4
 OPEN_PER_MESSAGE = 7
 HISTORY_MESSAGES = 12
 TIMEOUT_MS = 250_000
 CALL_CAP = 30
+# Only the approval handler can confirm a write. Models sometimes describe a
+# proposal as already saved even when the validated operations are correct.
+REVIEW_MESSAGE = "Review the proposed memory changes and choose Apply to save them."
 
 
 _PIN_SCOPES = {node: scope for scope, node in SCOPE_NODES.items()}
@@ -36,6 +40,23 @@ def _canonical_change(change):
     return change
 
 
+def _preserve_pin(change, opened):
+    """Small models may supply just the addition even when asked for a full pin."""
+    if not isinstance(change, dict) or change.get("op") != "pin":
+        return change
+    scope, text = change.get("scope"), change.get("text")
+    if not isinstance(scope, str) or not isinstance(text, str):
+        return change  # prepare reports malformed operations
+    before = opened.get(SCOPE_NODES.get(scope), {}).get("text", "")
+    text = text.strip()
+    if not before or before in text:
+        return change
+    # A full replacement may continue the last sentence with "and ...".
+    if text.startswith(before.removesuffix(".") + " and "):
+        return change
+    return {**change, "text": before + "\n" + text}
+
+
 class Organizer(QObject):
     """Conversational memory editor session. Python-owned, in-process only, never auto-applies."""
 
@@ -55,6 +76,7 @@ class Organizer(QObject):
         self._staged_review = []
         self._current = []
         self._original = ""
+        self._retry_pending = False
         self._corrections = []
         self._handoff = None
         self._last_result = None
@@ -89,6 +111,8 @@ class Organizer(QObject):
         self._invocations = []
         self._phase = ""
         self._send_think = None
+        self._send_native_tools = False
+        self._native_fallback = False
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.timeout.connect(self._on_timeout)
@@ -113,6 +137,7 @@ class Organizer(QObject):
             "handoff": self._handoff,
             "stagedCount": len(self._staged_ops),
             "lastResultText": self._result_text(),
+            "retryable": self.can_resume(),
         }
 
     @Property("QVariantMap", notify=changed)
@@ -153,13 +178,49 @@ class Organizer(QObject):
             injected.get("account_id", ""), model,
         ]), injected
 
+    @Slot()
+    def reviewStudySkills(self):
+        """Preview only missing starter skills through the ordinary Apply/Discard flow."""
+        if self._busy or self._messages or not self._memory or self._ops_filter:
+            return
+        from desktop.skills import STUDY_SKILLS
+        head = self._memory.head()
+        folder = self._memory.inspect_node("skills")
+        if not folder:
+            self._error = "The Skills folder is unavailable."
+            self._emit()
+            return
+        existing = {child["title"].casefold() for child in folder["children"]}
+        changes = [
+            {"op": "create", "parent": "skills", "kind": "skill", "id": f"new{number}",
+             "title": title, "text": text}
+            for number, (title, text) in enumerate(STUDY_SKILLS.items(), 1)
+            if title.casefold() not in existing
+        ]
+        self._error = ""
+        if not changes:
+            self._append("status", "The Skills folder already contains all three study skill titles.")
+        else:
+            preview = self._memory.prepare(changes, ["skills"], head)
+            if preview.get("error"):
+                self._error = preview["error"]
+            else:
+                self._pending_ops = changes
+                self._pending_opened = ["skills"]
+                self._pending_head = head
+                self._pending_review = preview["review"]
+                self._append("status", "Apply to make these skills available in chats with course memory enabled.")
+        self._emit()
+
     @Slot("QVariantMap", str, str)
     @Slot("QVariantMap", str, str, "QVariant")
-    def send(self, provider, model, request, think=None):
+    @Slot("QVariantMap", str, str, "QVariant", bool)
+    def send(self, provider, model, request, think=None, native_tools=False):
         provider = dict(provider)
         request = str(request).strip()
         if self._busy or not request:
             return
+        self._retry_pending = False
         key, injected = self._key_for(provider, model)
         if injected.get("cloud") and not injected.get("token"):
             self._error = "Connect the cloud provider before using the memory chat."
@@ -182,10 +243,7 @@ class Organizer(QObject):
                 self._error = ("Memory changed while the plan was paused. Nothing was saved; "
                                "start the request again.")
                 self._paused = False
-                self._tasks = []
-                self._staged_ops = []
-                self._staged_review = []
-                self._current = []
+                self._clear_staged()
                 self._emit()
                 return
             # corrections take precedence: force a replanning round while
@@ -232,9 +290,38 @@ class Organizer(QObject):
         self._invocations = []
         self._phase = ""
         self._send_think = think if isinstance(think, (bool, str)) else None
+        self._send_native_tools = bool(native_tools)
         self._send_head = self._memory.head() if self._memory else ""
         self._progress()
         self._dispatch(provider, model)
+
+    def _adding_preference(self):
+        request = "\n".join([self._original, *self._corrections])
+        if preference_reset_requested(request):
+            return False
+        if re.search(r"\b(?:change|update|correct|replace|edit|remove|delete|forget|instead|no longer)\b"
+                     r"|\bclear\s+(?:my|the|all|preferences?|pins?)\b", preference_directives(request), re.I):
+            return False
+        return bool(re.search(r"\b(?:remember|add|save|store|record|prefers?)\b", request, re.I))
+
+    def _preference_scopes(self):
+        from desktop.tutor import _response_preference_request
+        if self._corrections or not _response_preference_request(self._original):
+            return ()
+        return preference_scopes(self._original)
+
+    def _open_preference_targets(self):
+        """Resolve explicitly scoped response preferences through the usual read checks."""
+        if not self._staged_mode or self._exclude_pins or self._ops_filter:
+            return
+        targets = [SCOPE_NODES[scope] for scope in self._preference_scopes()]
+        if not targets:
+            return
+        registry = self._registry()
+        for ids in (["pinned"], targets):
+            ok, result = registry.call("open", {"ids": ids}, "organizer.plan")
+            if not ok or "error" in result:
+                break
 
     def _dispatch(self, provider, model, repeated=None, format_error=None):
         # the previous call ended when its reply was handled; close it before
@@ -259,6 +346,7 @@ class Organizer(QObject):
             root = self._memory.inspect_node("root")
             if root:
                 self._opened["root"] = _without_pins(root) if self._exclude_pins else root
+                self._open_preference_targets()
         available = sorted({child["id"]
                             for node in self._opened.values()
                             for child in node["children"]
@@ -331,6 +419,8 @@ class Organizer(QObject):
         }
         if self._staged_mode and read_available:
             turn["read"] = True
+        if self._send_native_tools and not self._native_fallback:
+            turn["native_tools"] = True
         if self._send_think is not None:
             turn["think"] = self._send_think
         self._generation += 1
@@ -402,10 +492,8 @@ class Organizer(QObject):
             process.kill()
         if self._busy:
             self._busy = False
-            self._close_invocation("Failed", "Timed out")
-            self._phase = ""
-            self._error = ("The memory chat timed out waiting for the model. "
-                           "Nothing was saved; try again or use a smaller request.")
+            self._fail("The memory chat timed out waiting for the model. "
+                       "Nothing was saved; try again or use a smaller request.")
             self._emit()
             self._progress()
 
@@ -448,15 +536,15 @@ class Organizer(QObject):
         self._phase = ""
 
     def _sanitize_stderr(self, stderr, cloud):
+        from desktop.provider_errors import append_detail, status_detail
         low = stderr.lower()
-        status = re.search(r"cloud provider returned http (\d{3})", low)
+        status, detail = status_detail(stderr)
+        if status and cloud:
+            message = append_detail("The cloud provider returned HTTP " + status + ".", detail)
+            return message + " Check the model, session key and quota, then try again."
         if status:
-            return ("The cloud provider returned HTTP " + status.group(1)
-                    + ". Check the model, session key and quota, then try again.")
-        status = re.search(r"http status:?\s*(\d{3})", low)
-        if status:
-            return ("The provider returned HTTP " + status.group(1)
-                    + ". Check the model and server, then try again.")
+            message = append_detail("The provider returned HTTP " + status + ".", "")
+            return message + " Check the model and server, then try again."
         if "connection refused" in low or "failed to connect" in low:
             return "Could not reach the provider. Check that the server is running, then try again."
         if "timed out" in low or "timeout" in low:
@@ -471,10 +559,58 @@ class Organizer(QObject):
             return "The cloud provider request failed. Check the connection and session key, then try again."
         return "The provider request failed. Check that the server is running and the model is available."
 
+    def _fallback_native(self, provider, model, summary="Native calling failed; using JSON actions"):
+        """Switch this organizer session to prompt-JSON after a native transport
+        or empty-call failure, preserving the Python-owned tasks and reads."""
+        if not self._send_native_tools or self._native_fallback:
+            return False
+        self._native_fallback = True
+        self._close_invocation(summary)
+        self._dispatch(provider, model)
+        return True
+
     def _fail(self, message):
         self._close_invocation("Failed", message)
+        self._retry_pending = self._staged_mode and bool(self._original)
         self._error = message
         self._phase = ""
+
+    def can_resume(self):
+        """True when failed staged work can be manually continued without
+        reinterpreting memory: same head, no completed proposal and no pause."""
+        return bool(self._retry_pending and not self._busy and not self._paused and self._pending_ops is None
+                    and self._memory is not None and self._memory.head() == self._send_head)
+
+    @Slot("QVariantMap", str, "QVariant", result=bool)
+    def resume(self, provider, model, think=None):
+        """Manually continue the same staged session after a transport failure.
+        No model output is invented: the next call receives the truthful tasks,
+        staged operations and opened records already owned by Python."""
+        provider = dict(provider)
+        if not self.can_resume():
+            if self._retry_pending and self._memory and self._memory.head() != self._send_head:
+                self._clear_staged()
+                self._error = "Memory changed since the failed request. Start the request again."
+                self._emit()
+            return False
+        key, injected = self._key_for(provider, model)
+        if key != self._session_key:
+            self._error = "This memory chat belongs to a different model. Start a new session to use another one."
+            self._emit()
+            return False
+        if injected.get("cloud") and not injected.get("token"):
+            self._error = "Connect the cloud provider before continuing the memory chat."
+            self._emit()
+            return False
+        self._retry_pending = False
+        self._error = ""
+        self._live_thinking = ""
+        self._phase = ""
+        self._send_think = think if isinstance(think, (bool, str)) else None
+        self._progress()
+        self._emit()
+        self._dispatch(provider, model)
+        return True
 
     # ---- staged harness ----
 
@@ -554,25 +690,50 @@ class Organizer(QObject):
                     "items": {"type": "string", "maxLength": 120}}}}
         schema_plan = {"type": "object", "required": ["tasks"], "properties": {
             "tasks": {"type": "array", "minItems": 1, "maxItems": 8, "items": {"type": "object"}}}}
+        count = len(self._current)
         schema_propose = {"type": "object", "required": ["message", "changes"], "properties": {
             "message": {"type": "string", "maxLength": 400},
-            "changes": {"type": "array", "minItems": 1, "maxItems": 8, "items": {"type": "object"}}}}
+            "changes": {"type": "array", "minItems": count, "maxItems": count, "items": {"type": "object"}}}}
         schema_replan = {"type": "object", "required": ["reason"], "properties": {
             "reason": {"type": "string", "minLength": 1, "maxLength": 400}}}
         schema_say = {"type": "object", "required": ["message"], "properties": {
             "message": {"type": "string", "minLength": 1, "maxLength": 4000}}}
+        open_description = ("Read 1-4 missing records from availableToOpen. "
+                            "For missing preferences open pinned if needed, then the relevant pin IDs. "
+                            "Read skills only for reusable procedures.")
+        propose_description = (f"Stage one change each for {', '.join(self._current)} only. "
+                               "Leave later tasks for the next call. For preferences use op pin "
+                               "with scope all, normal, teach or guide and full replacement text.")
+        plan_description = ("Plan one task per write. Combine all preferences for a pin scope "
+                            "into one task. Only the learner can save by choosing Apply.")
+        scopes = ", ".join(_PIN_SCOPES[node] for node in self._opened if node in _PIN_SCOPES)
+        if scopes:
+            open_description = f"Read missing records only from availableToOpen. These pin scopes are already open: {scopes}."
+            propose_description += f" Already open for op pin: {scopes}."
+            requested = self._preference_scopes()
+            if len(requested) > 1:
+                pins = ", ".join(SCOPE_NODES[scope] for scope in requested)
+                plan_description += f" Use one tasks array with a separate task for each requested pin: {pins}."
+                propose_description += " Keep shared preferences in all and only the mode-specific text in its own pin."
+            elif scopes == "all":
+                plan_description += " For all chats, plan just one pin:all task. It covers Normal, Teach and Guide."
+            if self._adding_preference():
+                propose_description += " Keep the opened text first. Add a short instruction in the tutor's voice."
+            else:
+                propose_description += (" For an explicit full reset, replace the old preferences"
+                                        " with only the newly requested instructions.")
         always = lambda context=None: True
         current_ready = lambda context=None: bool(self._current)
         return ToolRegistry([
-            Tool(name="open", description="Read 1-4 fresh visible memory records.",
+            Tool(name="open", description=open_description,
                  input_schema=schema_open, roles=frozenset({"organizer.plan", "organizer.execute"}),
                  effect="read", approval=False, retryable=False, result_type="json",
                  available=open_available, execute=do_open),
-            Tool(name="plan", description="Submit or revise the ordered task plan.",
+            Tool(name="plan", description=plan_description,
                  input_schema=schema_plan, roles=frozenset({"organizer.plan"}),
                  effect="read", approval=False, retryable=False, result_type="json",
                  available=always, execute=do_plan),
-            Tool(name="propose", description="Stage one change per current task for review.",
+            Tool(name="propose", description=propose_description,
                  input_schema=schema_propose, roles=frozenset({"organizer.execute"}),
                  effect="stage", approval=False, retryable=False, result_type="json",
                  available=current_ready, execute=do_propose),
@@ -618,21 +779,67 @@ class Organizer(QObject):
         self._staged_ops = retained
         self._staged_review = prepared["review"]
 
+    def _proposal_size_error(self, changes):
+        expected = len(self._current)
+        if not isinstance(changes, list) or len(changes) == expected:
+            return ""
+        error = (f"You submitted {len(changes)} changes for {expected} current task(s). "
+                 f"Submit one change each for {', '.join(self._current)} only, in order. "
+                 "Leave later tasks for the next call.")
+        if len(changes) > expected and len(self._tasks) <= expected:
+            error += " If a folder and note share one task, invoke replan and split them into separate dependent tasks."
+        return error
+
     def _stage(self, message, changes):
         """Validate exactly one change per current task against cumulative staged work."""
-        if len(changes) != len(self._current):
-            return {"error": "Submit exactly one change per current task, in order."}
+        size_error = self._proposal_size_error(changes)
+        if size_error:
+            return {"error": size_error}
         if not self._memory:
             return {"error": "Pinned memory is not available."}
         changes = [_canonical_change(change) for change in changes]
+        if self._adding_preference():
+            # Normalize before duplicate detection and validation so the size
+            # limit, review, and Apply all see exactly the same text.
+            changes = [_preserve_pin(change, self._opened) for change in changes]
         if self._ops_filter is not None:
             rejection = self._ops_filter(changes)
             if rejection:
                 return {"error": rejection}
+        # A model may plan the preference and the pin update as two writes.
+        # Let the planner remove a redundant task while retaining validated work.
+        requested = self._preference_scopes()
+        for tid, change in zip(self._current, changes):
+            if not isinstance(change, dict) or change.get("op") != "pin":
+                continue
+            scope = change.get("scope")
+            if (scope in ("normal", "teach", "guide") and "all" in requested and scope not in requested
+                    and not re.search(rf"\b{scope}\b", preference_directives(self._original), re.I)):
+                return {"replanRequired": True,
+                        "error": f"{tid} targets an unrequested mode. Keep the pin:all update and any "
+                                 "separately requested modes. Remove the extra copies."}
+            prior = next((t["id"] for t in self._tasks if t["status"] == "done" and t["changes"] == [change]), None)
+            if prior:
+                return {"replanRequired": True,
+                        "error": f"{tid} repeats the pin update staged by {prior}. Keep {prior} unchanged. "
+                                 f"Remove {tid} if it only repeats {prior}. Keep any other requested writes."}
         cumulative = self._staged_ops + changes
         prepared = self._memory.prepare(cumulative, list(self._opened.keys()), self._send_head)
         if "error" in prepared:
             return {"error": prepared["error"]}
+        if len(prepared["review"]) != len(cumulative):
+            return {"error": "Each task must make a change. Replan without redundant edits."}
+        # A model can copy the whole pin back despite an explicit reset.
+        # Ask for a corrected replacement before offering that edit for review.
+        if (len(self._tasks) == 1 and not self._corrections
+                and preference_reset_requested(self._original, full=True)):
+            item = prepared["review"][0]
+            if item["action"] == "pin":
+                before, after = item["before"], item["after"]
+                copied = before and after.startswith(before) and before not in self._original
+                if copied or after == self._original:
+                    return {"error": "The learner requested a reset. Write just the new tutor instruction. "
+                                     "Omit the old pin text and the request to reset or remember."}
         task_ids = list(self._current)
         for index, tid in enumerate(task_ids):
             task = next(t for t in self._tasks if t["id"] == tid)
@@ -654,10 +861,10 @@ class Organizer(QObject):
         self._error = reason + " Correct or adjust your request to continue; nothing is saved without approval."
         self._phase = ""
 
-    def _staged_soft_fail(self, provider, model, reason):
-        """One targeted retry with feedback, then one bounded replan, then pause."""
+    def _staged_soft_fail(self, provider, model, reason, *, replan=False):
+        """Retry a bad action once, replan a bad task list once, then pause."""
         self._close_invocation("Rejected", reason)
-        if not self._task_retried:
+        if not replan and not self._task_retried:
             self._task_retried = True
             self._last_result = {"error": reason}
             self._dispatch(provider, model)
@@ -690,9 +897,13 @@ class Organizer(QObject):
         args = {k: v for k, v in parsed.items() if k not in ("action", "handoff")}
         ok, result = registry.call(action, args, "organizer." + phase)
         if not ok:
+            # The registry enforces minItems/maxItems before _stage runs.
+            if action == "propose" and phase == "execute":
+                result = self._proposal_size_error(args.get("changes")) or result
             return self._staged_soft_fail(provider, model, result)
         if isinstance(result, dict) and result.get("error"):
-            return self._staged_soft_fail(provider, model, result["error"])
+            return self._staged_soft_fail(provider, model, result["error"],
+                                          replan=result.get("replanRequired", False))
         # every successful step leaves a truthful compact result for the next call
         if isinstance(result, dict):
             self._last_result = {k: v for k, v in result.items() if k != "error"}
@@ -728,7 +939,7 @@ class Organizer(QObject):
             self._pending_opened = list(self._opened.keys())
             self._pending_head = self._send_head
             self._pending_review = list(self._staged_review)
-            self._complete(str(parsed.get("message", "")).strip() or "Proposed memory changes.")
+            self._complete(REVIEW_MESSAGE)
             return
         self._current = ready_batch(self._tasks, batch_size())
         if not self._current:
@@ -743,6 +954,9 @@ class Organizer(QObject):
             return
         if process.exitCode() != 0:
             stderr = bytes(process.readAllStandardError()).decode(errors="replace")
+            from desktop.provider_errors import native_transport_unsupported
+            if native_transport_unsupported(stderr) and self._fallback_native(provider, model):
+                return
             self._fail(self._sanitize_stderr(stderr, cloud))
             return
         if any(event.get("invalid") for event in events) or not events or not events[-1].get("done"):
@@ -753,9 +967,15 @@ class Organizer(QObject):
             return
         reply = "".join(event.get("text", "") for event in events if isinstance(event.get("text"), str)).strip()
         if not reply:
+            from desktop.provider_errors import native_failure_summary
+            if self._fallback_native(provider, model, native_failure_summary(events)):
+                return
             self._fail("The model returned an empty reply. Try again.")
             return
         def malformed(reason):
+            from desktop.provider_errors import native_failure_summary
+            if self._fallback_native(provider, model, native_failure_summary(events)):
+                return
             if self._staged_mode:
                 # malformed output is a failed step: same bounded ladder as
                 # validation failures (retry, replan, pause), never unbounded
@@ -782,8 +1002,7 @@ class Organizer(QObject):
                 # Staged memory editing is an action protocol from the first
                 # planning call onward. Accepting prose here lets a small model
                 # claim "note added" without any operation or approval.
-                return self._staged_soft_fail(
-                    provider, model, "Plain text is not an action. Return one JSON object for the current step.")
+                return malformed("Plain text is not an action. Return one JSON object for the current step.")
             # plain conversational prose is fine as a chat-only reply
             self._complete(reply)
             return
@@ -873,14 +1092,14 @@ class Organizer(QObject):
                 self._validation = {"error": reason, "attempt": changes}
                 self._error = ("Nothing saved. The corrected proposal was still not accepted: "
                                + reason + " Edit your request or rephrase it.")
-                self._append("assistant", message.strip() or "The proposal could not be accepted.", self._trace_titles())
+                self._append("assistant", "The proposal could not be accepted.", self._trace_titles())
                 return
             self._validation = None
             self._pending_ops = changes
             self._pending_opened = list(self._opened.keys())
             self._pending_head = prepared["head"]
             self._pending_review = prepared["review"]
-            self._complete(message.strip() or "Proposed memory changes.")
+            self._complete(REVIEW_MESSAGE)
             return
         if self._final_only:
             return malformed("Unknown action. Use propose or say.")
@@ -947,14 +1166,10 @@ class Organizer(QObject):
         self._invocations = []
         self._phase = ""
         self._send_think = None
-        self._tasks = []
-        self._staged_ops = []
-        self._staged_review = []
-        self._current = []
-        self._original = ""
+        self._send_native_tools = False
+        self._native_fallback = False
+        self._clear_staged()
         self._corrections = []
-        self._handoff = None
-        self._last_result = None
         self._replan_used = False
         self._task_retried = False
         self._call_count = 0
@@ -962,7 +1177,6 @@ class Organizer(QObject):
         self._reads_exhausted = False
         self._correction_active = False
         self._paused = False
-        self._agent_phase = "plan"
         self._emit()
         self._progress()
 
@@ -982,6 +1196,8 @@ class Organizer(QObject):
         return {"applied": True}
 
     def _clear_staged(self):
+        self._original = ""
+        self._retry_pending = False
         self._tasks = []
         self._staged_ops = []
         self._staged_review = []

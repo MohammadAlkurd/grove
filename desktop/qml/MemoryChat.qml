@@ -4,11 +4,12 @@ import QtQuick.Controls.Basic
 Item {
     id: chat
     readonly property var store: app.modelSettings
-    readonly property var organizer: typeof localChat === "undefined" ? null : localChat.organizer
+    readonly property var organizer: (typeof localChat === "undefined" || !localChat) ? null : localChat.organizer
     readonly property var sessionState: organizer ? organizer.state : ({messages: [], busy: false, proposal: [], error: "", trace: [], revising: false, validationError: "", finalOnly: false})
     readonly property bool useShared: store.prefs.shared || !store.prefs.memory
     readonly property var sessionProvider: useShared ? store.provider : (store.providers[store.memory.index] || store.provider)
     readonly property string sessionModel: useShared ? store.model : (store.memory.model || store.model)
+    readonly property bool sessionNativeTools: useShared ? store.nativeTools : store.nativeToolsFor(chat.sessionProvider, chat.sessionModel)
     readonly property int columnWidth: Math.min(800, width - 56)
     property string editRestore: ""
     property real busySince: 0
@@ -55,7 +56,7 @@ Item {
         const text = editor.text.trim()
         if (!text.length) return
         const before = chat.sessionState.messages.length
-        chat.organizer.send(chat.sessionProvider, chat.sessionModel, text, chat.useShared ? store.effort : null)
+        chat.organizer.send(chat.sessionProvider, chat.sessionModel, text, chat.useShared ? store.effort : null, chat.sessionNativeTools)
         if (chat.sessionState.messages.length > before) {
             editor.clear()
         }
@@ -132,6 +133,15 @@ Item {
                             }
                         }
                     }
+                }
+                Btn {
+                    objectName: "reviewStudySkills"
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    text: "Review study skills"
+                    tip: "Preview skills for reading PDFs, creating exams and checking sources."
+                    size: 13; ink: app.green; over: app.hover
+                    enabled: !!chat.organizer && !chat.sessionState.busy
+                    onClicked: chat.organizer.reviewStudySkills()
                 }
                 Note {
                     visible: !store.prefs.shared && !store.prefs.memory
@@ -487,23 +497,33 @@ Item {
         spacing: 8
         Txt {
             objectName: "memoryChatError"
-            width: parent.width - editAction.width - 8
+            width: parent.width - actions.width - 8
             wrapMode: Text.Wrap; textFormat: Text.PlainText
             text: chat.sessionState.error; color: app.sine; size: 12
         }
-        Btn {
-            id: editAction
-            objectName: "memoryChatEditRequest"
-            visible: !!chat.sessionState.error
-            text: "Edit request"; size: 12
-            onClicked: {
-                const msgs = chat.sessionState.messages
-                for (let i = msgs.length - 1; i >= 0; i--) {
-                    if (msgs[i].role === "user") {
-                        editor.text = msgs[i].text
-                        editor.forceActiveFocus()
-                        editor.cursorPosition = editor.text.length
-                        break
+        Row {
+            id: actions
+            spacing: 8
+            Btn {
+                objectName: "memoryChatRetry"
+                visible: !!chat.sessionState.retryable
+                text: "Retry"; size: 12
+                onClicked: chat.organizer.resume(chat.sessionProvider, chat.sessionModel,
+                    chat.useShared ? store.effort : null)
+            }
+            Btn {
+                objectName: "memoryChatEditRequest"
+                visible: !!chat.sessionState.error
+                text: "Edit request"; size: 12
+                onClicked: {
+                    const msgs = chat.sessionState.messages
+                    for (let i = msgs.length - 1; i >= 0; i--) {
+                        if (msgs[i].role === "user") {
+                            editor.text = msgs[i].text
+                            editor.forceActiveFocus()
+                            editor.cursorPosition = editor.text.length
+                            break
+                        }
                     }
                 }
             }

@@ -73,6 +73,44 @@ class StagedTest(unittest.TestCase):
         memory = PinnedMemory(Path(directory) / "memory.db")
         return ChatBridge(memory=memory), memory  # production default: staged
 
+    def test_study_skills_preview_is_optional_and_preserves_edits(self):
+        from desktop.skills import STUDY_SKILLS
+
+        with tempfile.TemporaryDirectory() as directory:
+            bridge, memory = self.make_bridge(directory)
+            self.addCleanup(bridge.close)
+            organizer = bridge.organizer
+            existing = next(iter(STUDY_SKILLS)).upper()
+            self.assertEqual(memory.apply([
+                {"op": "create", "id": "new1", "parent": "skills", "kind": "skill",
+                 "title": existing, "text": "My own method."}
+            ], {"skills"}, memory.head()), "")
+            head = memory.head()
+            organizer.reviewStudySkills()
+            self.assertEqual(len(organizer.state["proposal"]), 2)
+            organizer.discard()
+            self.assertEqual(memory.head(), head)
+            organizer.reset()
+            organizer.reviewStudySkills()
+            self.assertEqual(memory.head(), head)
+            organizer.approve()
+            saved = {n["title"]: memory.inspect_node(n["id"])["text"] for n in memory.children("skills")}
+            self.assertEqual(saved.pop(existing), "My own method.")
+            self.assertEqual(saved, dict(list(STUDY_SKILLS.items())[1:]))
+            organizer.reset()
+            organizer.reviewStudySkills()
+            self.assertFalse(organizer.state["proposal"])
+
+    def test_study_skills_draft_cannot_overwrite_a_newer_revision(self):
+        with tempfile.TemporaryDirectory() as directory:
+            bridge, memory = self.make_bridge(directory)
+            self.addCleanup(bridge.close)
+            bridge.organizer.reviewStudySkills()
+            self.assertEqual(memory.save("all", "", "New preference"), "")
+            bridge.organizer.approve()
+            self.assertTrue(bridge.organizer.state["error"])
+            self.assertFalse(memory.children("skills"))
+
     def wait_idle(self, organizer, timeout=10):
         from PySide6.QtTest import QTest
         deadline = time.time() + timeout
@@ -110,6 +148,25 @@ class StagedTest(unittest.TestCase):
         return organizer, memory, written
 
 
+    def test_explicit_all_chat_preference_opens_only_its_target_before_planning(self):
+        plan = json.dumps({"action": "plan", "tasks": [{"id": "T1", "title": "Preference", "depends": []}]})
+        proposal = json.dumps({"action": "propose", "message": "Update response style", "changes": [
+            {"op": "pin", "scope": "all", "text": "Use concise answers and metric units."}]})
+
+        def seed(memory):
+            self.assertEqual(memory.save("all", "", "Use concise answers."), "")
+            self.assertEqual(memory.save("teach", "", "Private teaching preference."), "")
+
+        organizer, memory, written = self.drive([plan, proposal],
+            ["Remember that I prefer metric units in all chats. How do I turn on Teach mode?"], memory_setup=seed)
+        self.assertEqual(len(written), 2)
+        self.assertEqual([n["id"] for n in self.context_of(written[0])["opened"]], ["root", "pinned", "pin:all"])
+        self.assertNotIn("Private teaching preference.", str(written))
+        self.assertEqual(len(organizer.state["proposal"]), 1)
+        self.assertEqual(memory.note("all"), "Use concise answers.")
+        organizer.approve()
+        self.assertEqual(memory.note("all"), "Use concise answers and metric units.")
+
     def test_plain_prose_is_never_a_memory_write_success(self):
         organizer, memory, written = self.drive(["Note added to memory."])
         self.assertEqual(memory.history(), [])
@@ -117,6 +174,203 @@ class StagedTest(unittest.TestCase):
         self.assertGreaterEqual(len(written), 2, "prose should be corrected back into the action protocol")
         assistant_text = "\n".join(m["text"] for m in organizer.state["messages"] if m["role"] == "assistant")
         self.assertNotIn("Note added to memory.", assistant_text)
+
+    def test_preference_addition_preserves_existing_pin_through_review(self):
+        plan = json.dumps({"action": "plan", "tasks": [{"id": "T1", "title": "Preference", "depends": []}]})
+
+        def propose(text):
+            return json.dumps({"action": "propose", "message": "Update style", "changes": [
+                {"op": "pin", "scope": "all", "text": text}]})
+
+        def seed(memory):
+            self.assertEqual(memory.save("all", "", "Use metric units."), "")
+
+        combined = "Use metric units.\nUse concise answers."
+        addition = "Remember that I prefer concise answers in all chats."
+        for request, answer, apply in [
+                (addition, "Use concise answers.", True),
+                (addition, combined, False),
+                ("How can I view and reset my preferences? " + addition, "Use concise answers.", True),
+                ("What's the best way to view, edit, and reset my preferences? " + addition, "Use concise answers.", True),
+                (addition + " How do I change and reset my preferences?", "Use concise answers.", True),
+                ("Don't change or reset my preferences. " + addition, "Use concise answers.", True)]:
+            with self.subTest(request=request, answer=answer):
+                organizer, memory, written = self.drive(
+                    [plan, propose(answer)], [request],
+                    memory_setup=seed)
+                self.assertEqual(len(written), 2)
+                self.assertEqual(memory.note("all"), "Use metric units.")
+                self.assertEqual(organizer.state["proposal"][0]["after"], combined)
+                if apply:
+                    organizer.approve()
+                    self.assertEqual(memory.note("all"), combined)
+                else:
+                    organizer.discard()
+                    self.assertEqual(memory.note("all"), "Use metric units.")
+
+        organizer, memory, written = self.drive(
+            [plan, propose("Use imperial units.")],
+            ["Change my saved preference for metric units to imperial units in all chats."],
+            memory_setup=seed)
+        self.assertEqual(len(written), 2)
+        self.assertEqual(organizer.state["proposal"][0]["after"], "Use imperial units.")
+        organizer.discard()
+        self.assertEqual(memory.note("all"), "Use metric units.")
+
+        reset = "Reset my preferences and remember that I prefer concise answers in all chats."
+        for copied in (None, "Use metric units. Prefer concise answers in all chats.", reset):
+            with self.subTest(copied=copied):
+                steps = [plan]
+                if copied:
+                    steps.append(propose(copied))
+                steps.append(propose("Use concise answers."))
+                organizer, memory, written = self.drive(steps, [reset], memory_setup=seed)
+                self.assertEqual(len(written), len(steps))
+                self.assertEqual(memory.note("all"), "Use metric units.")
+                self.assertEqual(organizer.state["proposal"][0]["before"], "Use metric units.")
+                self.assertEqual(organizer.state["proposal"][0]["after"], "Use concise answers.")
+                if copied:
+                    self.assertIn("reset", self.context_of(written[2])["lastResult"]["error"])
+                    organizer.discard()
+                    self.assertEqual(memory.note("all"), "Use metric units.")
+                else:
+                    organizer.approve()
+                    self.assertEqual(memory.note("all"), "Use concise answers.")
+
+    def test_reset_after_a_protected_preference_replaces_only_the_requested_pin(self):
+        def seed(memory):
+            self.assertEqual(memory.save("normal", "", "Use metric units."), "")
+            self.assertEqual(memory.save("teach", "", "Start with an example."), "")
+
+        plan = json.dumps({"action": "plan", "tasks": [
+            {"id": "T1", "title": "Set Normal preference", "depends": []}]})
+        propose = json.dumps({"action": "propose", "message": "Update Normal", "changes": [
+            {"op": "pin", "scope": "normal", "text": "Use concise answers."}]})
+        for transition, separator in (("but please", ". Remember"), ("but", " and remember"),
+                                      ("but can you", " and remember")):
+            request = (f"Don't change Teach preferences {transition} reset my Normal preferences"
+                       f"{separator} that I prefer concise answers in Normal mode.")
+            with self.subTest(transition=transition):
+                organizer, memory, _ = self.drive([plan, propose], [request], memory_setup=seed)
+                self.assertEqual([p["after"] for p in organizer.state["proposal"]], ["Use concise answers."])
+                self.assertEqual(memory.note("normal"), "Use metric units.")
+                organizer.approve()
+                self.assertEqual(memory.note("normal"), "Use concise answers.")
+                self.assertEqual(memory.note("teach"), "Start with an example.")
+
+    def test_repeated_pin_proposal_replans_without_losing_the_staged_preference(self):
+        first = {"id": "T1", "title": "Set response preference", "depends": []}
+        duplicate = {"id": "T2", "title": "Update all-mode pin", "depends": ["T1"]}
+        plan = json.dumps({"action": "plan", "tasks": [first, duplicate]})
+        proposal = json.dumps({"action": "propose", "message": "Update preference", "changes": [
+            {"op": "pin", "scope": "all", "text": "Use concise answers and metric units."}]})
+        corrected = json.dumps({"action": "plan", "tasks": [first]})
+        organizer, memory, written = self.drive([plan, proposal, proposal, corrected],
+            ["Remember that I prefer concise answers and metric units in all chats."])
+        context = self.context_of(written[3])
+        self.assertTrue(context["lastResult"]["replanRequired"])
+        self.assertIn("T2", context["lastResult"]["error"])
+        self.assertIn("T1", context["lastResult"]["error"])
+        self.assertEqual(len(written), 4)
+        self.assertEqual(len(organizer.state["proposal"]), 1)
+        self.assertEqual(memory.note("all"), "")
+        organizer.approve()
+        self.assertEqual(memory.note("all"), "Use concise answers and metric units.")
+
+    def test_all_chats_preference_does_not_spread_to_individual_modes(self):
+        first = {"id": "T1", "title": "Set all-mode preference", "depends": []}
+        extra = {"id": "T2", "title": "Set mode preference", "depends": ["T1"]}
+        plan = json.dumps({"action": "plan", "tasks": [first, extra]})
+        corrected = json.dumps({"action": "plan", "tasks": [first]})
+        shared = json.dumps({"action": "propose", "message": "All modes", "changes": [
+            {"op": "pin", "scope": "all", "text": "Use concise answers."}]})
+        opened = json.dumps({"action": "open", "ids": ["pin:teach"]})
+        teach = json.dumps({"action": "propose", "message": "Teach", "changes": [
+            {"op": "pin", "scope": "teach", "text": "Use concise answers."}]})
+        question = "Remember that I prefer concise answers in all chats."
+        organizer, memory, written = self.drive([plan, shared, opened, teach, corrected], [question])
+        self.assertEqual(len(organizer.state["proposal"]), 1)
+        self.assertTrue(self.context_of(written[-1])["lastResult"]["replanRequired"])
+        organizer.approve()
+        self.assertEqual(memory.note("all"), "Use concise answers.")
+        self.assertEqual(memory.note("teach"), "")
+
+        organizer, memory, _ = self.drive([plan, shared, teach],
+            [question + " Also save this in Teach mode."])
+        self.assertEqual(len(organizer.state["proposal"]), 2)
+        organizer.approve()
+        self.assertEqual(memory.note("teach"), "Use concise answers.")
+
+        third = {"id": "T3", "title": "Apply to other modes", "depends": ["T2"]}
+        overplanned = json.dumps({"action": "plan", "tasks": [first, extra, third]})
+        guide = json.dumps({"action": "propose", "message": "Guide", "changes": [
+            {"op": "pin", "scope": "guide", "text": "Give only hints."}]})
+        organizer, memory, written = self.drive([overplanned, shared, guide, opened, teach, plan],
+            [question + " In guided mode, remember that I prefer only hints."])
+        self.assertEqual([n["id"] for n in self.context_of(written[0])["opened"]],
+                         ["root", "pinned", "pin:all", "pin:guide"])
+        self.assertTrue(self.context_of(written[-1])["lastResult"]["replanRequired"])
+        self.assertEqual(len(organizer.state["proposal"]), 2)
+        organizer.approve()
+        self.assertEqual(memory.note("all"), "Use concise answers.")
+        self.assertEqual(memory.note("guide"), "Give only hints.")
+        self.assertEqual(memory.note("teach"), "")
+
+    def test_future_task_feedback_reaches_the_next_proposal(self):
+        combined = json.loads(PROP1)
+        combined["changes"].extend(json.loads(PROP2)["changes"])
+        organizer, memory, written = self.drive([PLAN2, json.dumps(combined), PROP1, PROP2])
+        correction = self.context_of(written[2])["lastResult"]["error"]
+        self.assertIn("2 changes for 1 current task", correction)
+        self.assertIn("T1", correction)
+        self.assertEqual(len(organizer.state["proposal"]), 2)
+        self.assertEqual(memory.history(), [])
+
+    def test_proposal_message_cannot_claim_an_unapproved_write(self):
+        proposal = json.loads(PROP2)
+        proposal["message"] = "I've saved the changes."
+        organizer, memory, _ = self.drive([PLAN2, PROP1, json.dumps(proposal)])
+        self.assertEqual(len(organizer.state["proposal"]), 2)
+        self.assertEqual(memory.history(), [])
+        reply = organizer.state["messages"][-1]["text"]
+        self.assertNotIn(proposal["message"], reply)
+        self.assertIn("Apply", reply)
+
+    def test_model_mismatch_does_not_reopen_discarded_request(self):
+        organizer, memory, written = self.drive([PLAN2, PROP1, PROP2])
+        self.assertTrue(organizer.state["proposal"])
+        organizer.discard()
+        provider = self.provider(self._server)
+        organizer.send(provider, "other", "new request")
+        self.assertIn("different model", organizer.state["error"])
+        self.assertFalse(organizer.state["retryable"])
+        self.assertFalse(organizer.resume(provider, "demo"))
+        self.assertEqual(len(written), 3)
+        self.assertEqual(memory.history(), [])
+
+    def test_stale_retry_refreshes_error_without_contacting_provider(self):
+        organizer, memory, written = self.drive([""])
+        self.assertTrue(organizer.state["retryable"])
+        self.assertEqual(memory.save("all", "", "New preference"), "")
+        updates = []
+        organizer.changed.connect(lambda: updates.append(organizer.state))
+        self.assertFalse(organizer.resume(self.provider(self._server), "demo"))
+        self.assertTrue(updates)
+        self.assertIn("Memory changed", updates[-1]["error"])
+        self.assertFalse(updates[-1]["retryable"])
+        self.assertEqual(len(written), 1)
+
+    def test_retry_honors_explicit_default_thinking(self):
+        organizer, _, written = self.drive(["", PLAN2, PROP1, PROP2], requests=())
+        provider = self.provider(self._server)
+        organizer.send(provider, "demo", "Add the note", think=False)
+        self.wait_idle(organizer)
+        self.assertIs(written[0]["reasoning_effort"], False)
+        self.assertTrue(organizer.resume(provider, "demo", None))
+        self.wait_idle(organizer)
+        self.assertTrue(organizer.state["proposal"])
+        for body in written[1:]:
+            self.assertNotIn("reasoning_effort", body)
 
     def test_plan_tool_unavailable_during_execution(self):
         # execution-phase plan changes must go through the explicit replan

@@ -193,6 +193,55 @@ class LoopTest(unittest.TestCase):
         except OSError:
             return []
 
+    def test_missing_local_pdf_asks_for_course_material_without_open_loop(self):
+        written = []
+        missing = json.dumps({"action": "open", "ids": ["history.pdf"]})
+        server = make_loop_server(written, steps=[missing] * 12, answer="I read the flood timeline.")
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.bridge.organizer.reviewStudySkills()
+        self.bridge.organizer.approve()
+        question = "Summarize pages 5–7 of history.pdf, the Harbor City textbook. Cite each physical page."
+        self.send(server, question=question, consent=True)
+        self.assertEqual(self.wait_terminal(), "finished")
+        self.assertIn("Course material", self.bridge.answer)
+        self.assertFalse(self.bridge.turnRecords())
+        self.assertFalse(written)
+        self.assertFalse(self.log_calls())
+
+    def test_named_pdf_followup_can_use_a_page_image_carried_in_history(self):
+        import base64
+        from evaluation.test_images import PNG_1PX
+        written = []
+        server = make_loop_server(written, steps=[READY, READY], answer="Page 6 describes the flood.")
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.bridge.setCourseEnabled(0, True, self.provider(server), "demo")
+        png = base64.b64encode(PNG_1PX).decode()
+        messages = [{"role": "user", "content": "Here is page 6 of history.pdf.", "images": [png]},
+                    {"role": "assistant", "content": "Which part?"},
+                    {"role": "user", "content": "Summarize page 6 of history.pdf."}]
+        self.bridge.send({"provider": self.provider(server), "model": "demo", "mode": "normal",
+                          "context": "{}", "files": [], "messages": messages, "chatIndex": 0, "vision": "yes"})
+        self.assertEqual(self.wait_terminal(), "finished")
+        self.assertEqual(self.bridge.answer, "Page 6 describes the flood.")
+        self.assertIn(png, json.dumps(self.tutor_posts(written)[0]["messages"]))
+        messages[-1]["content"] += " Also search online for another source."
+        for course in (False, True):
+            with self.subTest(course=course):
+                written.clear()
+                self.terminal.clear()
+                self.bridge.setCourseEnabled(0, course, self.provider(server), "demo")
+                self.bridge.send({"provider": self.provider(server), "model": "demo", "mode": "normal",
+                                  "context": "{}", "files": [], "messages": messages, "chatIndex": 0,
+                                  "vision": "yes", "mcp": False})
+                self.assertEqual(self.wait_terminal(), "finished")
+                self.assertEqual(self.bridge.answer, "Page 6 describes the flood.")
+                answer = self.tutor_posts(written)[0]
+                self.assertIn(png, json.dumps(answer["messages"]))
+                self.assertIn("unavailable", self.context_of(answer)["mcpUnavailable"])
+                self.assertNotIn(png, json.dumps(self.step_posts(written)))
+
     # ---- 1. explicit online request: straight to the tool, no graph reads ----
     def test_explicit_search_first_step_is_call_zero_opens(self):
         self.seed_note()
@@ -212,6 +261,11 @@ class LoopTest(unittest.TestCase):
         self.assertEqual(self.wait_terminal(), "finished")
         first = self.context_of(self.step_posts(written)[0])
         self.assertIn("externalTools", first)
+        steps = self.step_posts(written)
+        self.assertNotIn("already returned sources", steps[0]["messages"][-1]["content"])
+        self.assertIn("already returned sources", steps[1]["messages"][-1]["content"])
+        self.assertEqual(self.tutor_posts(written)[0]["messages"][-1]["content"],
+                         "search online for amber readings")
         # nothing was pre-opened: at most the root node is in context
         self.assertLessEqual(len(first.get("opened") or []), 1)
 
@@ -337,7 +391,7 @@ class LoopTest(unittest.TestCase):
         self.assertIn("identical", summaries)
 
     def test_declined_tool_disappears_from_context(self):
-        steps = [call_step(), READY]
+        steps = [call_step(), call_step(), READY]
         written = []
         server = make_loop_server(written, steps=steps)
         self.addCleanup(server.shutdown)
@@ -347,10 +401,362 @@ class LoopTest(unittest.TestCase):
         self.assertEqual(self.wait_terminal(), "finished")
         self.assertEqual(self.log_calls(), [])
         # single-tool world: after decline no externalTools remain
+        self.assertEqual(len(self.step_posts(written)), 2)
         last_step = self.context_of(self.step_posts(written)[-1])
         self.assertNotIn("externalTools", last_step)
         steps_text = json.dumps(last_step.get("steps") or [])
         self.assertIn("declined", steps_text)
+
+    def test_declined_search_preserves_a_requested_note_lookup(self):
+        note = self.seed_note()
+        written = []
+        steps = [call_step(), json.dumps({"action": "open", "ids": [note["id"]]}),
+                 json.dumps({"action": "ready", "keep": [note["id"]]})]
+        server = make_loop_server(written, steps=steps)
+        self.addCleanup(server.shutdown)
+        self.send(server, question="Search online and check my Amber course convention.", consent=True)
+        self.wait_for(self.bridge.mcpReview, "web search approval")
+        self.bridge.decideMcp("skip")
+        self.assertEqual(self.wait_terminal(), "finished")
+        self.assertEqual(self.log_calls(), [])
+        body = self.tutor_posts(written)[0]
+        context = self.context_of(body)
+        self.assertEqual(context["session"]["records"][0]["id"], note["id"])
+        self.assertIn("declined", context["mcpUnavailable"])
+        self.assertNotIn("externalTools", context)
+        self.assertIn("no usable evidence", body["messages"][0]["content"])
+
+    def test_declined_search_preserves_an_independent_preference_for_review(self):
+        from unittest.mock import patch
+        # A second tool from the web server could otherwise retry the lookup.
+        path = self.xdg / "grove" / "mcp.json"
+        config = json.loads(path.read_text())
+        config["mcpServers"]["web"]["tools"].append("hidden")
+        path.write_text(json.dumps(config))
+        written = []
+        save = "Remember that I prefer concise answers."
+        ready = json.dumps({"action": "ready", "memoryRequest":
+                            "Search online for amber readings. The learner prefers concise answers."})
+        server = make_loop_server(written, steps=[call_step(), ready],
+                                  answer="A web result from https://invented.example/")
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        head = self.memory.head()
+        with patch.object(self.bridge, "requestMemory") as handoff:
+            self.send(server, question="Search online for amber readings. " + save, consent=True)
+            self.wait_for(self.bridge.mcpReview, "web search approval")
+            self.bridge.decideMcp("skip")
+            self.assertEqual(self.wait_terminal(), "finished")
+            handoff.assert_called_once()
+            self.assertEqual(handoff.call_args.args[3], save)
+        self.assertEqual(self.memory.head(), head)
+        steps = self.step_posts(written)
+        self.assertEqual(len(self.context_of(steps[0])["externalTools"]), 2)
+        self.assertNotIn("externalTools", self.context_of(steps[-1]))
+        self.assertFalse(self.log_calls())
+        self.assertFalse(self.tutor_posts(written))
+        self.assertIn("declined", self.bridge.answer)
+
+    def test_declined_search_keeps_the_query_out_of_the_typed_preference_fallback(self):
+        from unittest.mock import patch
+        written = []
+        preference = "remember that I prefer concise answers in all chats"
+        cases = [
+            ("Search online for amber readings. Separately, " + preference + ".", preference + "."),
+            ("Search online for amber and " + preference + ".", preference + "."),
+            (preference + " and search online for amber.", preference),
+            ("Reset my preferences and " + preference + " and search online for amber.",
+             "Reset my preferences and " + preference),
+            ("Search online for amber and reset my preferences and " + preference + ".",
+             "reset my preferences and " + preference + "."),
+            (preference + " and metric units, then find examples online that use them.",
+             preference + " and metric units"),
+        ]
+        server = make_loop_server(written, steps=[call_step(), READY] * len(cases))
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        for question, expected in cases:
+            with self.subTest(question=question), patch.object(self.bridge, "requestMemory") as handoff:
+                self.send(server, question=question, consent=True)
+                self.wait_for(self.bridge.mcpReview, "web search approval")
+                self.bridge.decideMcp("skip")
+                self.assertEqual(self.wait_terminal(), "finished")
+                handoff.assert_called_once()
+                self.assertEqual(handoff.call_args.args[3], expected)
+                self.assertIn("declined", self.bridge.answer)
+        self.assertFalse(self.log_calls())
+        self.assertFalse(self.tutor_posts(written))
+
+    def test_withdrawn_edit_is_read_only_in_the_final_answer(self):
+        from unittest.mock import patch
+        written = []
+        question = "Don't save, update the note with the result and just summarize it instead."
+        ready = json.dumps({"action": "ready", "memoryRequest": "Update the note."})
+        answer = "The train took 30 minutes. <memory_request>Update the note.</memory_request>"
+        server = make_loop_server(written, steps=[ready], answer=answer)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        with patch.object(self.bridge, "requestMemory") as handoff:
+            self.send(server, question=question, mcp=False, consent=True)
+            self.assertEqual(self.wait_terminal(), "finished")
+            handoff.assert_not_called()
+        self.assertEqual(self.bridge.answer.strip(), "The train took 30 minutes.")
+        body = self.tutor_posts(written)[0]
+        self.assertIs(self.context_of(body)["memoryAgent"]["available"], False)
+        self.assertIn("Memory is read-only", body["messages"][-1]["content"])
+        self.assertEqual(self.step_posts(written)[0]["messages"][-1]["content"], question)
+
+    def test_read_only_answer_keeps_all_tutoring_requests(self):
+        written = []
+        question = "Don't save this. Summarize the passage, then give me three practice questions."
+        server = make_loop_server(written, steps=[READY])
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.send(server, question=question, mcp=False, consent=True)
+        self.assertEqual(self.wait_terminal(), "finished")
+        body = self.tutor_posts(written)[0]
+        self.assertIs(self.context_of(body)["memoryAgent"]["available"], False)
+        final = body["messages"][-1]["content"]
+        self.assertTrue(final.startswith(question))
+        self.assertIn("Memory is read-only", final)
+        self.assertNotIn("only the summary", final)
+
+    def test_preference_help_stays_with_the_tutor_during_an_addition(self):
+        from unittest.mock import patch
+        written = []
+        help_request = "How can I view and reset my preferences?"
+        addition = ("Remember that I prefer concise answers in all chats. "
+                    "What I mean by my preference is no more than two sentences per answer.")
+        question = help_request + " " + addition
+        ready = json.dumps({"action": "ready", "memoryRequest": question})
+        answer = "Open Memory and choose Pinned. <memory_request>Reset my preferences.</memory_request>"
+        server = make_loop_server(written, steps=[ready], answer=answer)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        with patch.object(self.bridge, "requestMemory") as handoff:
+            self.send(server, question=question, mcp=False, consent=True)
+            self.assertEqual(self.wait_terminal(), "finished")
+            handoff.assert_called_once()
+            self.assertEqual(handoff.call_args.args[3], addition)
+        self.assertIn(help_request, self.tutor_posts(written)[0]["messages"][-1]["content"])
+
+    def test_multiple_preference_scopes_survive_both_model_handoffs(self):
+        from unittest.mock import patch
+        written = []
+        question = ("Remember that I prefer concise answers in all chats. "
+                    "In guided mode, remember that I prefer only hints.")
+        ready = json.dumps({"action": "ready", "memoryRequest": "Save the all-chats preference."})
+        answer = "Preparing that for review. <memory_request>User prefers concise answers.</memory_request>"
+        server = make_loop_server(written, steps=[ready], answer=answer)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        with patch.object(self.bridge, "requestMemory") as handoff:
+            self.send(server, question=question, mcp=False, consent=True)
+            self.assertEqual(self.wait_terminal(), "finished")
+            handoff.assert_called_once()
+            self.assertEqual(handoff.call_args.args[3], question)
+
+    def test_reset_survives_both_model_handoffs(self):
+        from unittest.mock import patch
+        written = []
+        question = "Reset my preferences and remember that I prefer concise answers in all chats."
+        ready = json.dumps({"action": "ready", "memoryRequest": "Remember that the user prefers concise answers."})
+        answer = ("Preparing that for review. "
+                  "<memory_request>Subject: General preferences. User prefers concise answers.</memory_request>")
+        server = make_loop_server(written, steps=[ready], answer=answer)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        with patch.object(self.bridge, "requestMemory") as handoff:
+            self.send(server, question=question, mcp=False, consent=True)
+            self.assertEqual(self.wait_terminal(), "finished")
+            handoff.assert_called_once()
+            self.assertEqual(handoff.call_args.args[3], question)
+        self.assertNotIn("memory_request", self.bridge.answer)
+
+    def test_declined_live_search_cannot_invent_a_source_or_retry(self):
+        written = []
+        server = make_loop_server(written, steps=[call_step(), call_step(), call_step(), READY],
+                                  answer="It landed in February. Source: https://invented.example/")
+        self.addCleanup(server.shutdown)
+        self.send(server, question="Search online for the landing date. Only use the live web result.", consent=True)
+        self.wait_for(self.bridge.mcpReview, "web search approval")
+        self.bridge.decideMcp("skip")
+        self.assertEqual(self.wait_terminal(), "finished")
+        self.assertEqual(self.log_calls(), [])
+        self.assertLessEqual(len(self.step_posts(written)), 2)
+        self.assertEqual(self.tutor_posts(written), [])
+        self.assertEqual(self.bridge.turnRecords(), [])
+        self.assertIn("declined", self.bridge.answer.lower())
+        self.assertNotIn("https:", self.bridge.answer)
+
+    def test_empty_live_search_reports_no_evidence(self):
+        written = []
+        server = make_loop_server(written, steps=[call_step(), READY], summary='{"keep":false}',
+                                  answer="I found the answer on the web.")
+        self.addCleanup(server.shutdown)
+        self.send(server, question="Search the web for amber readings and cite the URL.")
+        self.wait_for(self.bridge.mcpReview, "web search approval")
+        self.bridge.decideMcp("once")
+        self.assertEqual(self.wait_terminal(), "finished")
+        self.assertEqual(len(self.log_calls()), 1)
+        self.assertEqual(self.tutor_posts(written), [])
+        self.assertIn("no usable", self.bridge.answer.lower())
+        self.assertFalse(self.bridge.turnRecords())
+
+    def test_short_search_name_still_requires_approval_and_honors_decline(self):
+        written = []
+        server = make_loop_server(written, steps=[call_step("search"), READY])
+        self.addCleanup(server.shutdown)
+        self.send(server, question="Search the web for amber readings.")
+        review = self.wait_for(lambda: self.bridge.mcpReview() or self.terminal, "web search approval")
+        self.assertIsInstance(review, dict)
+        self.assertEqual(review["tool"], "web.search")
+        self.assertFalse(self.log_calls())
+        self.bridge.decideMcp("skip")
+        self.assertEqual(self.wait_terminal(), "finished")
+        self.assertFalse(self.log_calls())
+        self.assertIn("declined", self.bridge.answer.lower())
+
+    def test_ambiguous_tool_name_is_not_resolved(self):
+        from desktop.tutor import parse_step_reply
+        tools = [{"name": "web.search"}, {"name": "other.search"}]
+        parsed, _, _ = parse_step_reply(call_step("search"), tools)
+        self.assertEqual(parsed["tool"], "search")
+
+    def test_invalid_search_cannot_fall_through_to_an_invented_url(self):
+        written = []
+        server = make_loop_server(written, steps=[call_step("missing.search"), READY],
+                                  answer="I found https://invented.example/")
+        self.addCleanup(server.shutdown)
+        self.send(server, question="Search the web for amber readings and cite the URL.")
+        self.assertEqual(self.wait_terminal(), "finished")
+        self.assertFalse(self.log_calls())
+        self.assertFalse(self.tutor_posts(written))
+        self.assertIn("no usable", self.bridge.answer.lower())
+
+    def test_live_search_without_mcp_never_reaches_an_ungrounded_answer(self):
+        written = []
+        server = make_loop_server(written, steps=[READY] * 4, answer="See https://invented.example/")
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        for mcp in (False, True):
+            if mcp:
+                (self.xdg / "grove" / "mcp.json").unlink()
+            for course in (False, True):
+                with self.subTest(mcp=mcp, course=course):
+                    self.send(server, question="Search the web for amber readings and cite a live source.",
+                              mcp=mcp, consent=course)
+                    self.assertEqual(self.wait_terminal(), "finished")
+                    self.assertIn("unavailable", self.bridge.answer)
+                    self.assertFalse(self.tutor_posts(written))
+                    self.assertFalse(self.log_calls())
+
+    def test_disabling_mcp_drops_prior_tools_but_keeps_attached_text(self):
+        written = []
+        wrapper = '<tool_call>{"name":"web.search","arguments":{"query":"amber"}}</tool_call>'
+        server = make_loop_server(written, steps=[READY], answer=["A prior answer.", wrapper])
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.send(server, question="How is amber formed?")
+        self.assertEqual(self.wait_terminal(), "finished")
+        self.terminal.clear()
+        self.bridge.send({"provider": self.provider(server), "model": "demo", "mode": "normal",
+                          "context": "{}", "files": [{"text": "Amber is fossilized resin."}], "mcp": False,
+                          "messages": [{"role": "user", "content": "Summarize this and search online for a source."}],
+                          "chatIndex": 0})
+        self.wait_for(lambda: self.terminal or self.bridge.mcpReview(), "answer or tool approval")
+        self.assertFalse(self.bridge.mcpReview())
+        self.assertEqual(self.terminal, ["finished"])
+        self.assertFalse(self.log_calls())
+        final = self.tutor_posts(written)[-1]
+        self.assertIn("unavailable", self.context_of(final)["mcpUnavailable"])
+        self.assertIn("Amber is fossilized resin.", final["messages"][-1]["content"])
+
+    def test_skipped_web_lookup_retries_once_and_needs_evidence(self):
+        written = []
+        server = make_loop_server(written, steps=[READY, READY], answer="See https://invented.example/")
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.send(server, question="Search the web for amber readings and cite the URL.")
+        self.assertEqual(self.wait_terminal(), "finished")
+        self.assertEqual(len(self.step_posts(written)), 2)
+        self.assertFalse(self.log_calls())
+        self.assertFalse(self.tutor_posts(written))
+        self.assertIn("couldn't verify", self.bridge.answer)
+
+    def test_skipped_lookup_can_recover_with_approval(self):
+        written = []
+        server = make_loop_server(written, steps=[READY, call_step(), READY])
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.send(server, question="Could you look up amber readings online?")
+        self.wait_for(lambda: self.bridge.mcpReview() or self.terminal, "web search approval")
+        self.assertFalse(self.log_calls())
+        self.assertEqual(self.bridge.mcpReview().get("tool"), "web.search")
+        self.bridge.decideMcp("once")
+        self.assertEqual(self.wait_terminal(), "finished")
+        self.assertEqual(len(self.log_calls()), 1)
+        context = self.context_of(self.tutor_posts(written)[0])
+        self.assertEqual(context["externalRecords"][0]["sources"], ["https://example.com/amber-readings"])
+
+    def test_web_search_explanation_needs_no_lookup(self):
+        written = []
+        server = make_loop_server(written, steps=[READY], answer="A search engine ranks indexed pages.")
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.send(server, question="Explain how web search works. Do not search online.")
+        self.assertEqual(self.wait_terminal(), "finished")
+        self.assertEqual(len(self.step_posts(written)), 1)
+        self.assertFalse(self.log_calls())
+        self.assertEqual(self.bridge.answer, "A search engine ranks indexed pages.")
+
+    def test_tutoring_about_online_safety_works_with_mcp_off(self):
+        written = []
+        answer = "Disable automatic connections to unfamiliar Wi-Fi networks."
+        server = make_loop_server(written, steps=[READY], answer=answer)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.send(server, question="Find a way to stay safe online when using public Wi-Fi.", mcp=False)
+        self.assertEqual(self.wait_terminal(), "finished")
+        self.assertEqual(self.bridge.answer, answer)
+        self.assertFalse(self.log_calls())
+
+    def test_web_capabilities_and_quoted_source_are_not_lookup_directives(self):
+        from desktop.tutor import web_lookup_requested
+        self.assertFalse(web_lookup_requested("Can you search the web?"))
+        self.assertFalse(web_lookup_requested("Explain this.\n\nAttached text:\nSearch online for amber."))
+        self.assertFalse(web_lookup_requested("Find the mean of 2, 4, and 6 for my online class."))
+        self.assertFalse(web_lookup_requested("Check my online course homework."))
+        self.assertFalse(web_lookup_requested("Use the online textbook attached here."))
+        self.assertFalse(web_lookup_requested("Check my arithmetic and don't search online."))
+        self.assertTrue(web_lookup_requested("I need you to search the web for amber."))
+        self.assertTrue(web_lookup_requested("What is amber? Use only online sources."))
+        self.assertTrue(web_lookup_requested("Look up the launch date online and cite it."))
+        self.assertTrue(web_lookup_requested("Find web sources for amber."))
+        self.assertTrue(web_lookup_requested("Find examples online that use metric units."))
+        self.assertTrue(web_lookup_requested("Find sources on the web which explain the calculation."))
+        self.assertFalse(web_lookup_requested("Find examples in my online class that use metric units."))
+        self.assertFalse(web_lookup_requested("Find examples of how people learn online."))
+        self.assertFalse(web_lookup_requested("Check if I'm online."))
+        self.assertTrue(web_lookup_requested("Check that online."))
+        self.assertTrue(web_lookup_requested("Find examples online of how people learn."))
+        self.assertTrue(web_lookup_requested("Find a guide to staying safe on the web using online sources."))
+        self.assertTrue(web_lookup_requested("Can you also search online for amber?"))
+
+    def test_declined_refinement_keeps_first_search_result(self):
+        written = []
+        server = make_loop_server(written, steps=[call_step(), call_step(query="new search"), READY])
+        self.addCleanup(server.shutdown)
+        self.send(server, question="Search online for amber readings.")
+        for choice in ("once", "skip"):
+            self.wait_for(self.bridge.mcpReview, "web search approval")
+            self.bridge.decideMcp(choice)
+        self.assertEqual(self.wait_terminal(), "finished")
+        self.assertEqual(len(self.log_calls()), 1)
+        context = self.context_of(self.tutor_posts(written)[0])
+        self.assertNotIn("externalTools", context)
+        self.assertEqual(context["externalRecords"][0]["sources"], ["https://example.com/amber-readings"])
+        self.assertEqual(self.bridge._turn_step_tools, [])
 
     # ---- 5. bad arguments then corrected call succeeds ----
     def test_bad_arguments_then_corrected(self):

@@ -292,7 +292,7 @@ ApplicationWindow {
                 }
                 Btn {
                     objectName: "shelfToggle"
-                    visible: !app.memoryActive && app.live && !!localChat.courseMemory
+                    visible: !app.memoryActive && app.live && !!localChat && !!localChat.courseMemory
                     symbol: "book-open"; ink: app.shelfOpen ? app.green : app.muted; iconSize: 18
                     tip: "Course material for this chat"
                     onClicked: app.shelfOpen = !app.shelfOpen
@@ -334,7 +334,7 @@ ApplicationWindow {
             objectName: "sidebarResizeHandle"
             visible: navigation.visible
             width: 7
-            anchors { left: navigation.right; leftMargin: -3; top: parent.top; bottom: parent.bottom }
+            anchors { left: parent.left; leftMargin: -3; top: parent.top; bottom: parent.bottom }
             cursorShape: Qt.SizeHorCursor
             hoverEnabled: true
             z: 5

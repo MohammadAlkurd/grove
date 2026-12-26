@@ -341,6 +341,172 @@ class TutorRouteTest(unittest.TestCase):
     def enable_course(self, bridge, index, provider, model):
         bridge.setCourseEnabled(index, True, provider, model)
 
+    def test_unavailable_memory_does_not_block_tutoring(self):
+        written = []
+        server = make_server([json.dumps({"action": "ready"})], written)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        with tempfile.TemporaryDirectory() as directory:
+            bridge, memory = self.make_env(directory)
+            self.addCleanup(bridge.close)
+            memory.error = "Memory storage is unavailable."
+            provider = self.provider(server)
+            self.enable_course(bridge, 0, provider, "demo")
+            turn = self.send_turn(bridge, 0, provider, "demo", "Explain gravity.")
+            self.assertNotIn("read_skill", str(written))
+            self.assertFalse(json.loads(turn["context"]).get("session", {}).get("records"))
+
+    def test_lesson_lookup_notes_hide_the_solution(self):
+        solution = "The missing root is -5"
+        replies = [json.dumps({"action": "ready", "keep": [], "reason": solution})]
+        server = make_server(replies, [])
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        with tempfile.TemporaryDirectory() as directory:
+            bridge, _ = self.make_env(directory)
+            self.addCleanup(bridge.close)
+            provider = self.provider(server)
+            for index, mode in enumerate(("guide", "teach", "normal")):
+                with self.subTest(mode=mode):
+                    self.enable_course(bridge, index, provider, "demo")
+                    self.send_turn(bridge, index, provider, "demo", "I got x = 5 for x² = 25.", mode=mode)
+                    notes = bridge._course.chat(index).selection_note
+                    steps = [entry["summary"] for entry in bridge.turnInvocations()]
+                    self.assertTrue(any("Chose ready" in step for step in steps))
+                    self.assertEqual(solution in notes, mode == "normal")
+                    self.assertEqual(any(solution in step for step in steps), mode == "normal")
+
+    def test_broken_formula_in_route_reason_uses_one_correction_without_tools(self):
+        written = []
+        server = make_server([r'{"action":"ready","reason":"Use \sqrt{a}"}'], written)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        with tempfile.TemporaryDirectory() as directory:
+            bridge, _ = self.make_env(directory)
+            self.addCleanup(bridge.close)
+            provider = self.provider(server)
+            self.enable_course(bridge, 0, provider, "demo")
+            turn = self.send_turn(bridge, 0, provider, "demo", "Remind me of the rule.", mode="guide")
+            self.assertEqual(len(written), 2)
+            self.assertNotIn("sqrt", turn["context"])
+
+    def test_lesson_skill_choice_uses_the_learners_topic_and_source_material(self):
+        written = []
+        server = make_server([json.dumps({"action": "ready"})], written)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        with tempfile.TemporaryDirectory() as directory:
+            bridge, memory = self.make_env(directory)
+            self.addCleanup(bridge.close)
+            bridge.organizer.reviewStudySkills()
+            bridge.organizer.approve()
+            provider = self.provider(server)
+            self.enable_course(bridge, 0, provider, "demo")
+
+            def catalog(prompt, history=None, mode="guide"):
+                self.send_turn(bridge, 0, provider, "demo", prompt, mode=mode, history=history)
+                context = json.loads(written[-1]["messages"][0]["content"].split("Local context:\n", 1)[1])
+                return [skill["title"] for skill in context.get("skills", [])]
+
+            self.assertEqual(catalog("I solved x² = 25 and got x = 5. Just tell me the answer."), [])
+            self.assertEqual(catalog("Can you remind me of the general rule for solving this equation?"), [])
+            bus = [{"role": "user", "content": "A bus travels 90 km in 1.5 hours. What is its average speed?"}]
+            self.assertEqual(catalog("How far in another 30 minutes at that speed?", bus, mode="normal"), [])
+            self.assertIn("Read and summarize a PDF", catalog("Summarize the next chapter of my textbook."))
+            self.assertEqual(memory.apply([
+                {"op": "create", "id": "new1", "parent": "skills", "kind": "skill", "title": "Geometry",
+                 "text": "Use when: finding the area of a triangle.\nAsk about the base and height."}
+            ], {"skills"}, memory.head()), "")
+            history = [{"role": "user", "content": "Find the area of a triangle."}]
+            self.assertEqual(catalog("Tell me the formula please.", history), ["Geometry"])
+
+    def test_skill_catalog_exposes_only_headers_then_reads_exact_selection(self):
+        written = []
+        server = make_server([
+            json.dumps({"action": "read_skill", "id": "s1"}),
+            json.dumps({"action": "ready", "keep": ["s1"]}),
+            json.dumps({"action": "ready"}),
+        ], written)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        with tempfile.TemporaryDirectory() as directory:
+            bridge, memory = self.make_env(directory)
+            self.addCleanup(bridge.close)
+            procedure = "Use when: comparing sources.\nPrefer the dated primary source."
+            self.assertEqual(memory.apply([
+                {"op": "create", "id": "new1", "parent": "skills", "kind": "skill",
+                 "title": "Cooking", "text": "Secret recipe."},
+                {"op": "create", "id": "new2", "parent": "skills", "kind": "skill",
+                 "title": "Evidence audit", "text": procedure}
+            ], {"skills"}, memory.head()), "")
+            head = memory.head()
+            provider = self.provider(server)
+            self.enable_course(bridge, 0, provider, "demo")
+            turn = self.send_turn(bridge, 0, provider, "demo", "Verify these sources using a saved procedure.")
+            first = written[0]["messages"][0]["content"]
+            self.assertIn('"action":"read_skill"', first)
+            catalog = json.loads(first.split("Local context:\n", 1)[1])["skills"]
+            self.assertEqual(catalog[0]["when"], "comparing sources.")
+            self.assertNotIn("when", catalog[1])
+            self.assertNotIn("dated primary source", first)
+            self.assertNotIn("Secret recipe", str(written))
+            self.assertNotIn("canStage", first)
+            self.assertIn("dated primary source", written[1]["messages"][0]["content"])
+            self.assertNotIn("availableToOpen", written[1]["messages"][0]["content"])
+            records = json.loads(turn["context"])["session"]["records"]
+            self.assertEqual([node["text"] for node in records], [procedure])
+            self.assertEqual(memory.head(), head)
+            self.assertNotIn("when", str(memory.graph_map()))
+            next_turn = self.send_turn(bridge, 0, provider, "demo", "Explain the solar system.")
+            self.assertNotIn("dated primary source", str(written[-1]))
+            self.assertNotIn("dated primary source", next_turn["context"])
+
+    def test_skill_reader_rejects_unlisted_ids_and_stale_catalogs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            bridge, memory = self.make_env(directory)
+            self.addCleanup(bridge.close)
+            bridge.organizer.reviewStudySkills()
+            bridge.organizer.approve()
+            course = bridge._course
+            skills = course._topic_lookup("Summarize a PDF.", [])["skills"]
+            state = {"course": True, "skills": skills, "head": memory.head(),
+                     "opened": {}, "foreign": set(), "rounds": 0}
+            registry = course._registry(state)
+            for args in ({}, {"id": "pin:all"}, {"id": "root"}, {"id": skills["s1"]["id"]},
+                         {"id": "s99"}, {"id": ["s1"]}, {"id": "s1", "approved": True}):
+                self.assertFalse(registry.call("read_skill", args, "tutor")[0])
+            state["course"] = False
+            self.assertFalse(registry.call("read_skill", {"id": "s1"}, "tutor")[0])
+            state["course"] = True
+            self.assertEqual(memory.save("all", "", "A new revision"), "")
+            ok, result = registry.call("read_skill", {"id": "s1"}, "tutor")
+            self.assertTrue(ok)
+            self.assertIn("error", result)
+            self.assertFalse(state["opened"])
+            state["head"] = memory.head()
+            self.assertTrue(registry.call("read_skill", {"id": "s1"}, "tutor")[0])
+            for key in ("s1", "s2"):
+                self.assertFalse(registry.call("read_skill", {"id": key}, "tutor")[0])
+            self.assertEqual(list(state["opened"]), [skills["s1"]["id"]])
+
+    def test_skill_catalog_ranks_header_matches_and_excludes_other_course_codes(self):
+        from desktop.tutor import SKILL_CATALOG_LIMIT
+
+        with tempfile.TemporaryDirectory() as directory:
+            bridge, memory = self.make_env(directory)
+            self.addCleanup(bridge.close)
+            self.seed_mica(memory)
+            for n in range(SKILL_CATALOG_LIMIT + 1):
+                self.assertEqual(memory.apply([
+                    {"op": "create", "parent": "skills", "kind": "skill", "id": "new1",
+                     "title": f"Method {n}", "text": "Use when: counting photons." if n == SKILL_CATALOG_LIMIT else "x"}
+                ], {"skills"}, memory.head()), "")
+            skills = bridge._course._topic_lookup("Count photons", [])["skills"]
+            self.assertEqual(len(skills), SKILL_CATALOG_LIMIT)
+            self.assertEqual(skills["s1"]["when"], "counting photons.")
+            skills = bridge._course._topic_lookup("MICA-170 readings", [])["skills"]
+            self.assertNotIn("MICA-17 Solving Procedure", [n["title"] for n in skills.values()])
+
     def check_mica_lookup(self, mode):
         # the router says ready immediately WITHOUT opening anything: the
         # deterministic lookup must already have supplied the course records
