@@ -709,6 +709,7 @@ fn normalize_native_memory_ids(object: &mut serde_json::Map<String, Value>, cont
     }
     let mut mapping = std::collections::HashMap::<String, String>::new();
     let mut used = std::collections::HashSet::<String>::new();
+    let mut staged_ids = std::collections::HashSet::<String>::new();
     if let Ok(ctx) = serde_json::from_str::<Value>(context) {
         if let Some(staged) = ctx.get("staged").and_then(|value| value.as_object()) {
             for ops in staged.values().filter_map(|value| value.as_array()) {
@@ -717,6 +718,7 @@ fn normalize_native_memory_ids(object: &mut serde_json::Map<String, Value>, cont
                         if let Some(reference) = op.get(field).and_then(|value| value.as_str()) {
                             if valid_temp_memory_id(reference) {
                                 used.insert(reference.to_string());
+                                staged_ids.insert(reference.to_string());
                             }
                         }
                     }
@@ -741,8 +743,8 @@ fn normalize_native_memory_ids(object: &mut serde_json::Map<String, Value>, cont
         if !raw.is_empty() && counts.get(&raw).copied().unwrap_or(0) != 1 {
             continue; // duplicate temporary ids stay invalid instead of being silently merged
         }
-        let duplicate_staged = valid_temp_memory_id(&raw) && used.contains(&raw);
-        let canonical = if valid_temp_memory_id(&raw) && !duplicate_staged {
+        let duplicate_staged = valid_temp_memory_id(&raw) && staged_ids.contains(&raw);
+        let canonical = if valid_temp_memory_id(&raw) && !duplicate_staged && !used.contains(&raw) {
             raw.clone()
         } else {
             loop {
@@ -1751,6 +1753,22 @@ mod main_tests {
         normalize_native_memory_ids(&mut duplicate, context);
         assert_eq!(duplicate["changes"][0]["id"], "new2");
         assert_eq!(duplicate["changes"][0]["parent"], "new1");
+    }
+
+    #[test]
+    fn native_memory_generated_id_collision_still_maps_later_explicit_id() {
+        let mut object = serde_json::json!({"changes":[
+            {"op":"create","id":"physics folder","parent":"root","kind":"folder","title":"Physics","text":""},
+            {"op":"create","id":"new1","parent":"root","kind":"folder","title":"Exams","text":""},
+            {"op":"create","id":"deadline","parent":"new1","kind":"note","title":"Deadline","text":"The exam is next Monday."}
+        ]})
+        .as_object()
+        .unwrap()
+        .clone();
+        normalize_native_memory_ids(&mut object, "{}");
+        assert_eq!(object["changes"][0]["id"], "new1");
+        assert_eq!(object["changes"][1]["id"], "new2");
+        assert_eq!(object["changes"][2]["parent"], "new2");
     }
 
     #[test]
