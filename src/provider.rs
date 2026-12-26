@@ -429,7 +429,7 @@ impl Provider {
                     Some(cloud) => cloud_model_id(cloud, raw)?,
                     None => raw.to_string(),
                 };
-                Some(self.describe(&name, entry, false))
+                Some(self.describe(&name, entry))
             })
             .collect();
         if self.cloud == Some(Cloud::Cloudflare) {
@@ -502,7 +502,7 @@ impl Provider {
                     .send_json(json!({"model":id}))?
                     .body_mut()
                     .read_json()?;
-                self.describe(id, &data, false)
+                self.describe(id, &data)
             }
             Api::OpenAi | Api::Anthropic => self
                 .models()?
@@ -534,7 +534,7 @@ impl Provider {
         }
     }
 
-    fn describe(&self, id: &str, data: &Value, probe_vision: bool) -> Model {
+    fn describe(&self, id: &str, data: &Value) -> Model {
         let caps = data["capabilities"].as_array();
         let remote = self.cloud.is_none()
             && (data["remote_host"].as_str().is_some_and(|s| !s.is_empty())
@@ -578,32 +578,29 @@ impl Provider {
                 advertised
             }
         };
-        let vision = if let Some(cloud) = self.cloud {
-            cloud_vision(cloud, id)
-        } else if self.api == Api::OpenAi && probe_vision {
-            // OpenAI-compatible servers publish no capability metadata, and the
-            // failure is asymmetric: image parts sent to a text-only model
-            // hard-error the whole turn (vLLM and TensorRT-LLM answer HTTP 400
-            // for every such request), while a vision model treated as
-            // text-only merely degrades to extracted text. Probe only during
-            // explicit picker lookup; catalog parsing and worker startup stay cheap.
-            self.probe_vision(id)
-        } else {
-            caps.map(|c| c.contains(&json!("vision")))
-        };
-        let tools = if let Some(cloud) = self.cloud {
-            let catalogued = (cloud == Cloud::Openrouter)
-                .then(|| {
-                    data["supported_parameters"]
-                        .as_array()
-                        .map(|params| params.iter().any(|param| param == "tools"))
-                })
-                .flatten();
-            cloud_tools(cloud, id).or(catalogued)
-        } else if self.api == Api::Ollama {
-            caps.map(|c| c.contains(&json!("tools")))
-        } else {
-            None
+        // OpenRouter and some local compatible gateways publish per-endpoint
+        // capabilities. A listed model can lack a feature its family supports.
+        // Missing metadata leaves the normal picker probe / JSON fallback intact.
+        let (vision, tools) = match (self.cloud, &self.api) {
+            (None | Some(Cloud::Openrouter), Api::OpenAi) => {
+                let vision = data["architecture"]["input_modalities"]
+                    .as_array()
+                    .or_else(|| data["input_modalities"].as_array())
+                    .map(|inputs| inputs.iter().any(|input| input == "image"))
+                    .or_else(|| caps.map(|c| c.contains(&json!("vision"))));
+                let tools = data["supported_parameters"]
+                    .as_array()
+                    .map(|params| params.iter().any(|param| param == "tools"))
+                    .or_else(|| caps.map(|c| c.contains(&json!("tools"))))
+                    .or_else(|| self.cloud.and_then(|cloud| cloud_tools(cloud, id)));
+                (vision, tools)
+            }
+            (Some(cloud), _) => (cloud_vision(cloud, id), cloud_tools(cloud, id)),
+            (None, Api::Ollama) => (
+                caps.map(|c| c.contains(&json!("vision"))),
+                caps.map(|c| c.contains(&json!("tools"))),
+            ),
+            (None, Api::Anthropic) => (caps.map(|c| c.contains(&json!("vision"))), None),
         };
         Model {
             id: id.into(),
@@ -709,7 +706,6 @@ pub(crate) mod tests {
         let catalog = gemini.describe(
             "gemini-4-hydrogen",
             &json!({"id":"models/gemini-4-hydrogen"}),
-            false,
         );
         assert_eq!(details.options, catalog.options);
         assert_eq!(
@@ -736,6 +732,32 @@ pub(crate) mod tests {
             vec![json!(false), json!(true)]
         );
         assert!(cloud_efforts(Cloud::Gemini, "gemini-unknown").is_empty());
+    }
+
+    #[test]
+    fn catalog_capabilities_follow_the_endpoint_even_for_unfamiliar_models() {
+        let local = provider(json!({"api":"openai","port":12345}));
+        let router =
+            provider(json!({"api":"openai","cloud":"openrouter","port":0,"token":"secret"}));
+        let catalog = json!({"data":[
+            {"id":"vendor/new:free", "supported_parameters":["tools","temperature"],
+             "architecture":{"input_modalities":["text","image"]}},
+            {"id":"google/gemma-4-26b-a4b-it:free", "supported_parameters":["temperature"],
+             "architecture":{"input_modalities":["text"]}},
+            {"id":"vendor/plain:free"}
+        ]});
+        for endpoint in [local, router] {
+            let models = endpoint.parse_models(&catalog, "data", "id").unwrap();
+            assert_eq!(
+                (models[0].tools, models[0].vision),
+                (Some(true), Some(true))
+            );
+            assert_eq!(
+                (models[1].tools, models[1].vision),
+                (Some(false), Some(false))
+            );
+            assert_eq!((models[2].tools, models[2].vision), (None, None));
+        }
     }
 
     #[test]
