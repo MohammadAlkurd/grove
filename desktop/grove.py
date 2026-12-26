@@ -18,7 +18,8 @@ from evaluation.check_modes import CASES, make_turn
 from desktop.memory import PinnedMemory
 from desktop.qtutil import delete_later, _safe_emit
 from desktop.tutor import _sanitize as _sanitize_error
-from desktop.tutor import NativeCallStripper, StepJsonFilter, convert_native_call, memory_read_only, missing_pdf_source
+from desktop.tutor import (WEB_UNAVAILABLE, NativeCallStripper, StepJsonFilter, convert_native_call,
+                           memory_read_only, missing_pdf_source, web_lookup_requested)
 from desktop.mcp_flow import McpFlow, mcp_configured
 from desktop import mcp_config
 from desktop.vault import Vault, VaultError
@@ -2247,6 +2248,10 @@ class ChatBridge(QObject):
         self._turn_invocations = []  # chat switches never leak another turn's activity
         self._turn_records = []  # a failed export can complete before _start_turn
         self._turn_files = []
+        self._turn_images = []
+        # A direct answer must never resume a previous turn's tool loop.
+        self._turn_reenter = None
+        self._turn_step_tools = []
         try:
             snapshot_files = turn.pop("files")
             self._library_import_attachments(snapshot_files)
@@ -2313,7 +2318,6 @@ class ChatBridge(QObject):
         question = latest.get("content", "")
         if (tutoring and not shelf and not snapshot_files and not latest.get("images")
                 and missing_pdf_source(question, self.memory if course_on else None)):
-            self._turn_images = []
             self._start_turn(turn, lookup_notice=(
                 "Please add the PDF to Course material for this chat, "
                 "or send the relevant pages as text or images."))
@@ -2362,10 +2366,20 @@ class ChatBridge(QObject):
                                    if injected_call is None else "")
 
             self._native_reentered = False
-            self._turn_step_tools = []
             self._turn_reenter = run_route
             run_route()
             return
+        # With neither course memory nor MCP, no route runs to check evidence.
+        if tutoring and web_lookup_requested(question):
+            if not (snapshot_files or latest.get("images") or shelf):
+                self._start_turn(turn, lookup_notice=WEB_UNAVAILABLE)
+                return
+            try:
+                context = json.loads(turn.get("context") or "{}") or {}
+            except ValueError:
+                context = {}
+            context["mcpUnavailable"] = WEB_UNAVAILABLE
+            turn["context"] = json.dumps(context, ensure_ascii=False)
         self._start_turn(turn)
 
     def _course_routed(self, turn, session, error):

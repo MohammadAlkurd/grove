@@ -84,7 +84,10 @@ def _typed_question(question):
     return (question or "").split("\n\nAttached text:")[0]
 
 
-def _web_lookup_requested(question):
+WEB_UNAVAILABLE = "Web search is unavailable in this chat. I couldn't verify the answer."
+
+
+def web_lookup_requested(question):
     """Require live evidence for a lookup directive, not a discussion of search."""
     text = _typed_question(question).strip()
     if re.fullmatch(r"can you (?:search|browse|use) (?:the )?(?:web|internet|online)\??", text, re.I):
@@ -990,7 +993,7 @@ def coverage_intent(question):
 def missing_pdf_source(question, memory):
     """A local filename alone does not grant access to a Library document."""
     text = (question or "").casefold()
-    if ".pdf" not in text or question != _typed_question(question) or _web_lookup_requested(question):
+    if ".pdf" not in text or question != _typed_question(question) or web_lookup_requested(question):
         return False
     # Exclude URLs and output names before checking for a local input.
     text = re.sub(r"https?://\S+|\b(?:as|into|named|called|save to)\s+[^,;!?\n]*?\.pdf\b", "", text)
@@ -2014,14 +2017,17 @@ class CourseMemory(QObject):
                 session["externalRecords"] = list(state["ext_records"])
             # A skipped or invalid call never reaches the MCP callback that
             # normally supplies a failure note. It still produced no evidence.
-            if mcp and not state["ext_records"] and (state["mcp_note"] or web_requested):
-                session["mcpUnavailable"] = state["mcp_note"][:200] or "No usable web result."
+            if not state["ext_records"] and (state["mcp_note"] or web_requested):
+                reason = state["mcp_note"][:200] or "No usable web result."
+                session["mcpUnavailable"] = reason if mcp else WEB_UNAVAILABLE
                 # Leave mixed requests with other evidence to the tutor. With
                 # no source, generating an answer can fabricate a live result.
                 local_evidence = (has_attachment or session.get("bookPages") or session.get("stepNotes")
                                   or session.get("images") or any(n.get("kind") == "note" for n in chat.selected.values()))
                 if web_requested and not (local_evidence or state.get("stage") or session.get("memoryRequest")):
-                    if state["declined_tools"]:
+                    if not mcp:
+                        session["lookupNotice"] = WEB_UNAVAILABLE
+                    elif state["declined_tools"]:
                         session["lookupNotice"] = "Web lookup declined. I couldn't verify the answer."
                     else:
                         session["lookupNotice"] = "The web lookup returned no usable evidence. I couldn't verify the answer."
@@ -2102,7 +2108,7 @@ class CourseMemory(QObject):
                     or bool(state.get("pipeline_notes")))
 
         read_only = memory_read_only(question)
-        web_requested = mcp and _web_lookup_requested(question)
+        web_requested = web_lookup_requested(question)
         has_attachment = bool(images or question != _typed_question(question))
 
         def can_handoff():

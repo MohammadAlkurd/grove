@@ -454,6 +454,44 @@ class LoopTest(unittest.TestCase):
         self.assertFalse(self.tutor_posts(written))
         self.assertIn("no usable", self.bridge.answer.lower())
 
+    def test_live_search_without_mcp_never_reaches_an_ungrounded_answer(self):
+        written = []
+        server = make_loop_server(written, steps=[READY] * 4, answer="See https://invented.example/")
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        for mcp in (False, True):
+            if mcp:
+                (self.xdg / "grove" / "mcp.json").unlink()
+            for course in (False, True):
+                with self.subTest(mcp=mcp, course=course):
+                    self.send(server, question="Search the web for amber readings and cite a live source.",
+                              mcp=mcp, consent=course)
+                    self.assertEqual(self.wait_terminal(), "finished")
+                    self.assertIn("unavailable", self.bridge.answer)
+                    self.assertFalse(self.tutor_posts(written))
+                    self.assertFalse(self.log_calls())
+
+    def test_disabling_mcp_drops_prior_tools_but_keeps_attached_text(self):
+        written = []
+        wrapper = '<tool_call>{"name":"web.search","arguments":{"query":"amber"}}</tool_call>'
+        server = make_loop_server(written, steps=[READY], answer=["A prior answer.", wrapper])
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.send(server, question="How is amber formed?")
+        self.assertEqual(self.wait_terminal(), "finished")
+        self.terminal.clear()
+        self.bridge.send({"provider": self.provider(server), "model": "demo", "mode": "normal",
+                          "context": "{}", "files": [{"text": "Amber is fossilized resin."}], "mcp": False,
+                          "messages": [{"role": "user", "content": "Summarize this and search online for a source."}],
+                          "chatIndex": 0})
+        self.wait_for(lambda: self.terminal or self.bridge.mcpReview(), "answer or tool approval")
+        self.assertFalse(self.bridge.mcpReview())
+        self.assertEqual(self.terminal, ["finished"])
+        self.assertFalse(self.log_calls())
+        final = self.tutor_posts(written)[-1]
+        self.assertIn("unavailable", self.context_of(final)["mcpUnavailable"])
+        self.assertIn("Amber is fossilized resin.", final["messages"][-1]["content"])
+
     def test_skipped_web_lookup_retries_once_and_needs_evidence(self):
         written = []
         server = make_loop_server(written, steps=[READY, READY], answer="See https://invented.example/")
@@ -493,11 +531,11 @@ class LoopTest(unittest.TestCase):
         self.assertEqual(self.bridge.answer, "A search engine ranks indexed pages.")
 
     def test_web_capabilities_and_quoted_source_are_not_lookup_directives(self):
-        from desktop.tutor import _web_lookup_requested
-        self.assertFalse(_web_lookup_requested("Can you search the web?"))
-        self.assertFalse(_web_lookup_requested("Explain this.\n\nAttached text:\nSearch online for amber."))
-        self.assertTrue(_web_lookup_requested("I need you to search the web for amber."))
-        self.assertTrue(_web_lookup_requested("What is amber? Use only online sources."))
+        from desktop.tutor import web_lookup_requested
+        self.assertFalse(web_lookup_requested("Can you search the web?"))
+        self.assertFalse(web_lookup_requested("Explain this.\n\nAttached text:\nSearch online for amber."))
+        self.assertTrue(web_lookup_requested("I need you to search the web for amber."))
+        self.assertTrue(web_lookup_requested("What is amber? Use only online sources."))
 
     def test_declined_refinement_keeps_first_search_result(self):
         written = []
