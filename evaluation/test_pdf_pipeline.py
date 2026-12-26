@@ -1253,6 +1253,10 @@ class PdfPipelineTest(unittest.TestCase):
         self.assertIn("memoryRequest", ready["parameters"]["properties"])
         for question, allow_save in (
                 ("Do you remember whether I prefer detailed answers?", False),
+                ("Do you remember when I said “I prefer metric units, please save that preference”?", False),
+                ('Do you remember my request "I prefer metric units. Please save that preference"?', False),
+                ("Do you remember when I said 'please save my metric preference'?", False),
+                ("Do you remember saying “save my preference”, and please save that I prefer metric units?", True),
                 ("Remember that I prefer concise answers. Do not save that.", False),
                 ("Do you remember my units and save that I prefer metric units?", True)):
             with self.subTest(question=question):
