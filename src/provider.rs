@@ -260,7 +260,19 @@ fn provider_error_detail(body: &str) -> String {
         .or_else(|| value["error"]["message"].as_str())
         .or_else(|| value["message"].as_str())
         .unwrap_or("");
-    let compact = message.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut compact = message.split_whitespace().collect::<Vec<_>>().join(" ");
+    while let Some(rest) = compact.strip_prefix("AiError: ") {
+        compact = rest.to_string();
+    }
+    if compact.ends_with(')') {
+        if let Some(start) = compact.rfind('(') {
+            let id = &compact[start + 1..compact.len() - 1];
+            if id.len() == 36 && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') {
+                compact.truncate(start);
+                compact = compact.trim_end().to_string();
+            }
+        }
+    }
     if compact.is_empty() {
         return String::new();
     }
@@ -848,6 +860,11 @@ pub(crate) mod tests {
     fn provider_error_detail_prefers_structured_messages() {
         let cloudflare = r#"{"errors":[{"message":"  first error\nnext line  "}]}"#;
         assert_eq!(provider_error_detail(cloudflare), ": first error next line");
+        let quota = r#"{"errors":[{"message":"AiError: AiError: you have used up your daily free allocation of 10,000 neurons. (01234567-89ab-cdef-0123-456789abcdef)"}]}"#;
+        assert_eq!(
+            provider_error_detail(quota),
+            ": you have used up your daily free allocation of 10,000 neurons."
+        );
         let openrouter = r#"{"error":{"message":"rate limited upstream"}}"#;
         assert_eq!(provider_error_detail(openrouter), ": rate limited upstream");
         let wrapped = r#"{"error":{"message":"Provider returned error","metadata":{"raw":"gemma free is temporarily rate-limited upstream"}}}"#;
