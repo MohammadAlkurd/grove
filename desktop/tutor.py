@@ -84,7 +84,11 @@ def _typed_question(question):
 
 def _response_preference_request(question):
     text = _typed_question(question).lower()
-    intent = re.search(r"\b(?:remember|save|store|record|forget|correct|update)\b", text)
+    intent = re.search(r"\b(?:remember|save|store|record)\b", text)
+    affirmative_forget = re.search(
+        r"\b(?:never|do not|don't|dont)\s+forget\s+(?:that\s+)?(?:i|the learner|the user)\s+(?:prefer|like|want|need)\b",
+        text)
+    intent = intent or affirmative_forget
     refused = re.search(
         r"\b(?:do not|don't|dont|never|stop)\s+(?:remember|save|store|record|correct|update)\b",
         text)
