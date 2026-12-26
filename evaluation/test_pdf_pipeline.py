@@ -1644,7 +1644,7 @@ class PdfPipelineTest(unittest.TestCase):
 
 
     def _run_fileguard(self, question, database, shelf=None, titles=("Hello", "Hello"), skills=False,
-                       skill_error=False):
+                       skill_error=False, export_error=False):
         import threading
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
         written = []
@@ -1672,6 +1672,9 @@ class PdfPipelineTest(unittest.TestCase):
                         self.send_error(503)
                         return
                     payload = native_chunks("grove_read_skill", json.dumps({"id": "s1"}))
+                elif export_error:
+                    self.send_error(503)
+                    return
                 elif 0 < count <= len(titles) and titles[count - 1]:
                     title = titles[count - 1]
                     payload = native_chunks("latex_create_pdf", json.dumps({"source": "hello" + str(count), "title": title}))
@@ -1749,6 +1752,28 @@ class PdfPipelineTest(unittest.TestCase):
         self.assertTrue(any(row.get("error") for row in activity))
         self._check_pdf_receipt(question, outcome["session"], "Created hello.pdf (1 page).")
 
+    def test_failed_export_does_not_start_an_ungrounded_answer(self):
+        from PySide6.QtCore import QProcess
+        from desktop.grove import ChatBridge
+        from desktop.memory import PinnedMemory
+
+        question = "Create a PDF exam from pages 1-2."
+        calls, activity, outcome, _ = self._run_fileguard(
+            question, "export-error.db", shelf=[dict(self.doc, id="fixture", kind="pdf")],
+            skills=True, export_error=True)
+        self.assertEqual(calls, [], activity)
+        self.assertIn("HTTP 503", outcome["error"])
+        bridge = ChatBridge(memory=PinnedMemory(self.root / "failed-export.db"))
+        self.addCleanup(bridge.close)
+        turn = {"provider": {"api": "ollama", "port": 1}, "model": "demo",
+                "context": "{}", "messages": [{"role": "user", "content": question}]}
+        bridge._course_turn = turn
+        failures = []
+        bridge.failed.connect(failures.append)
+        bridge._course_routed(turn, outcome["session"], outcome["error"])
+        self.assertEqual(failures, ["No PDF was created. " + outcome["error"]])
+        self.assertEqual(bridge.worker.state(), QProcess.NotRunning)
+
     def test_native_exam_receives_the_requested_pages_before_creation(self):
         question = ("Create a PDF exam based only on pages 1 and 2. "
                     "Include two short questions and a separate answer key. Use the PDF creator.")
@@ -1779,7 +1804,7 @@ class PdfPipelineTest(unittest.TestCase):
         turn = {"provider": {"api": "ollama", "port": 11435}, "model": "demo",
                 "context": "{}", "messages": [{"role": "user", "content": question}]}
         bridge._course_turn = turn
-        for info in session["files"]:
+        for info in session.get("files", []):
             bridge.noteFile(info)
         replies = []
         completed = []
@@ -1791,6 +1816,14 @@ class PdfPipelineTest(unittest.TestCase):
         self.assertEqual(bridge.worker.state(), QProcess.NotRunning)
         self.assertEqual([r["id"] for r in bridge.turnRecords() if r["id"].startswith("bookpage:")],
                          ["bookpage:1", "bookpage:2"])
+
+    def test_early_ready_twice_reports_that_no_file_was_created(self):
+        question = "Create a PDF exam from pages 1-2."
+        calls, activity, outcome, written = self._run_fileguard(
+            question, "missing-output.db", shelf=[dict(self.doc, id="fixture", kind="pdf")], titles=())
+        self.assertEqual(calls, [], activity)
+        self.assertEqual(len([body for body in written if body.get("stream")]), 2)
+        self._check_pdf_receipt(question, outcome["session"], "No PDF was created.")
 
     def test_export_uses_the_whole_page_list_without_filling_gaps(self):
         for label, pages in (("1–2, 10 multiple-choice questions", [1, 2]),

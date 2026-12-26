@@ -1946,11 +1946,11 @@ class CourseMemory(QObject):
                 session["directChange"] = dict(state["stage"])
             # created files travel with paths in session state only — the
             # final answer's context carries names/pages, never paths
-            if session and state.get("files"):
+            if state.get("files"):
                 session["files"] = [dict(f) for f in state["files"]]
-                if state.get("pdf_count") and _file_only_pdf_request(question):
-                    session["fileOnly"] = True
-                    session["expectedPdfs"] = state["pdf_count"]
+            if state.get("pdf_count") and _file_only_pdf_request(question):
+                session["fileOnly"] = True
+                session["expectedPdfs"] = state["pdf_count"]
             reason = (decision or {}).get("reason")
             if fallback_used:
                 chat.selection_note = "Router selection did not cover the topic; using the best local match."
@@ -3105,7 +3105,7 @@ class CourseMemory(QObject):
 
         def on_timeout():
             if self._routes.get(index) is state:
-                finish({}, "The course lookup timed out.")
+                finish({}, "PDF generation timed out." if state.get("pdf_count") else "The course lookup timed out.")
 
         if flow is not None:
             def guard_haystack():

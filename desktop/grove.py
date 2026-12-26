@@ -2514,16 +2514,17 @@ class ChatBridge(QObject):
             request = session.get("memoryRequest")
             if isinstance(request, str) and request.strip():
                 self._turn_route_mem_request = request.strip()
-        # loop failure never blocks tutoring: the ordinary send proceeds. The
-        # loop's activity already lives in self._turn_invocations — appended
-        # live, chronological, never double counted. One exception: a context
-        # limit that even the no-thinking retry could not pass is fatal — the
-        # answer would fail the same way, and the learner must act on it.
+        # Normal answers can survive lookup failures. A context limit that
+        # persists after the no-thinking retry also prevents the answer.
         if error and "Context limit reached" in error:
             self._close_turn_invocation("", error)
             self.failed.emit(error)
             return
-        if session and session.get("fileOnly") and self._turn_files:
+        if session and session.get("fileOnly"):
+            # A failed export has no grounded answer to generate in chat.
+            if error and not self._turn_files:
+                self.failed.emit("No PDF was created. " + error)
+                return
             self._start_turn(turn, expected_pdfs=session["expectedPdfs"])
             return
         self._start_turn(turn)
@@ -2977,9 +2978,12 @@ class ChatBridge(QObject):
                 count = f" ({pages} {'page' if pages == 1 else 'pages'})" if pages else ""
                 labels.append(info["name"] + count)
             files = " and ".join(labels)
-            self.answer = f"Created {files}."
-            if len(labels) < expected_pdfs:
+            if not labels:
+                self.answer = "No PDF was created."
+            elif len(labels) < expected_pdfs:
                 self.answer = f"Created {len(labels)} of {expected_pdfs} requested PDFs. Only {files} is available."
+            else:
+                self.answer = f"Created {files}."
             self.result = {"done": True, "done_reason": "stop"}
             self.delta.emit(self.answer)
             self.finished.emit(self.result, [])
