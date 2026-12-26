@@ -999,6 +999,57 @@ class PdfPipelineTest(unittest.TestCase):
         self.assertTrue(any("using JSON actions" in summary for summary in summaries), summaries)
 
 
+    def test_rejected_native_memory_tools_fall_back_to_json(self):
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        written = []
+
+        class Mock(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+            def do_GET(self):
+                self.send_response(200); self.end_headers()
+                self.wfile.write(json.dumps({"data": [{"id": "demo"}]}).encode())
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                written.append(body)
+                count = sum(1 for item in written if item.get("stream"))
+                if count == 1:
+                    self.send_response(400)
+                    self.end_headers()
+                    self.wfile.write(b'{"error":{"message":"tools are not supported"}}')
+                    return
+                reply = json.dumps({"action": "say", "message": "No memory change is needed."})
+                chunk = {"choices": [{"delta": {"content": reply}, "finish_reason": "stop"}]}
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                self.wfile.write(("data: " + json.dumps(chunk) + "\n\n").encode())
+                self.wfile.flush()
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Mock)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+
+        from desktop.grove import ChatBridge, WORKER
+        from desktop.memory import PinnedMemory
+        from desktop.tutor import RuleCapture
+        bridge = ChatBridge(memory=PinnedMemory(self.root / "memory-native-transport-fallback.db"))
+        self.addCleanup(bridge.close)
+        capture = RuleCapture(bridge, bridge.memory, WORKER, 0, full=True)
+        capture.send({"api": "openai", "port": server.server_port}, "demo",
+                     "the tutor's request", "Remember nothing.", native_tools=True)
+        deadline = time.time() + 8
+        while time.time() < deadline and capture.organizer.state["busy"]:
+            QTest.qWait(30)
+        posts = [body for body in written if body.get("stream")]
+        self.assertEqual(len(posts), 2, posts)
+        self.assertIn("tools", posts[0])
+        self.assertNotIn("tools", posts[1])
+        summaries = [item.get("summary", "") for item in capture.organizer._invocations]
+        self.assertTrue(any("using JSON actions" in summary for summary in summaries), summaries)
+
+
     def test_native_ready_memory_request_is_returned_for_handoff(self):
         import threading
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
