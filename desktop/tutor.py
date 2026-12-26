@@ -197,12 +197,18 @@ def memory_read_only(question):
         r"|\b(?:use|apply|follow|read)\b[^.!?]{0,60}\b(?:skills?|procedures?)\b", text))
 
 
-def preference_reset_requested(text):
-    return bool(re.search(
+def preference_reset_requested(text, *, full=False):
+    reset = re.search(
         r"(?:^|[.!?;:,\n]|\b(?:then|and|please)\b)\s*"
         r"(?:(?:can|could|will|would) you\s+)?(?:please\s+)?reset\s+"
-        r"(?:(?:my|the|all|saved|existing|user|response|normal|teach|guide)\s+)*(?:preferences?|pins?)\b",
-        text, re.I))
+        r"(?:(?:my|the|all|saved|existing|user|response|normal|teach|guide)\s+)*(preferences?|pins?)\b",
+        text, re.I)
+    if not full or not reset:
+        return bool(reset)
+    # A reset of one preference can legitimately retain the rest of a pin.
+    return reset[1].lower().endswith("s") and bool(re.match(
+        r"\s*(?:and|then|[,.;])\s*(?:please\s+)?(?:remember|save|store|record)\b",
+        text[reset.end():], re.I))
 
 
 def _response_preference_request(question):

@@ -210,15 +210,25 @@ class StagedTest(unittest.TestCase):
         organizer.discard()
         self.assertEqual(memory.note("all"), "Use metric units.")
 
-        organizer, memory, written = self.drive(
-            [plan, propose("Use concise answers.")],
-            ["Reset my preferences and remember that I prefer concise answers in all chats."],
-            memory_setup=seed)
-        self.assertEqual(len(written), 2)
-        self.assertEqual(memory.note("all"), "Use metric units.")
-        self.assertEqual(organizer.state["proposal"][0]["after"], "Use concise answers.")
-        organizer.approve()
-        self.assertEqual(memory.note("all"), "Use concise answers.")
+        reset = "Reset my preferences and remember that I prefer concise answers in all chats."
+        for copied in (None, "Use metric units. Prefer concise answers in all chats.", reset):
+            with self.subTest(copied=copied):
+                steps = [plan]
+                if copied:
+                    steps.append(propose(copied))
+                steps.append(propose("Use concise answers."))
+                organizer, memory, written = self.drive(steps, [reset], memory_setup=seed)
+                self.assertEqual(len(written), len(steps))
+                self.assertEqual(memory.note("all"), "Use metric units.")
+                self.assertEqual(organizer.state["proposal"][0]["before"], "Use metric units.")
+                self.assertEqual(organizer.state["proposal"][0]["after"], "Use concise answers.")
+                if copied:
+                    self.assertIn("reset", self.context_of(written[2])["lastResult"]["error"])
+                    organizer.discard()
+                    self.assertEqual(memory.note("all"), "Use metric units.")
+                else:
+                    organizer.approve()
+                    self.assertEqual(memory.note("all"), "Use concise answers.")
 
     def test_repeated_pin_proposal_replans_without_losing_the_staged_preference(self):
         first = {"id": "T1", "title": "Set response preference", "depends": []}

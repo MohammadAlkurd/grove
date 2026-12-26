@@ -6,6 +6,7 @@ from PySide6.QtCore import QObject, QProcess, QTimer, Signal, Slot, Property
 from desktop.memory import SCOPE_NODES
 from desktop.staged import validate_plan, ready_batch, plan_finished, apply_replan, batch_size
 from desktop.tools import Tool, ToolRegistry
+from desktop.tutor import preference_reset_requested
 
 OPEN_PER_ROUND = 4
 OPEN_PER_MESSAGE = 7
@@ -295,7 +296,6 @@ class Organizer(QObject):
         self._dispatch(provider, model)
 
     def _adding_preference(self):
-        from desktop.tutor import preference_reset_requested
         request = "\n".join([self._original, *self._corrections])
         if preference_reset_requested(request):
             return False
@@ -815,6 +815,17 @@ class Organizer(QObject):
             return {"error": prepared["error"]}
         if len(prepared["review"]) != len(cumulative):
             return {"error": "Each task must make a change. Replan without redundant edits."}
+        # A model can copy the whole pin back despite an explicit reset.
+        # Ask for a corrected replacement before offering that edit for review.
+        if (len(self._tasks) == 1 and not self._corrections
+                and preference_reset_requested(self._original, full=True)):
+            item = prepared["review"][0]
+            if item["action"] == "pin":
+                before, after = item["before"], item["after"]
+                copied = before and after.startswith(before) and before not in self._original
+                if copied or after == self._original:
+                    return {"error": "The learner requested a reset. Write just the new tutor instruction. "
+                                     "Omit the old pin text and the request to reset or remember."}
         task_ids = list(self._current)
         for index, tid in enumerate(task_ids):
             task = next(t for t in self._tasks if t["id"] == tid)
