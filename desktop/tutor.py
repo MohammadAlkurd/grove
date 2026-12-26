@@ -2264,7 +2264,11 @@ class CourseMemory(QObject):
             if state.get("skill_only"):
                 # Choose the procedure before supplying evidence and export tools.
                 context = {"course": True, "skillOnly": True, "skills": context.get("skills", [])}
-                wire_messages = [{"role": "user", "content": _typed_question(question)}]
+                task = _typed_question(question)
+                if state.get("native_tools"):
+                    # Some models try to answer the bare question instead of calling a tool.
+                    task = "Choose a skill or call grove_ready for this task:\n" + task
+                wire_messages = [{"role": "user", "content": task}]
             turn = {
                 "provider": injected,
                 "model": model,

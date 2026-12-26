@@ -229,7 +229,9 @@ class PdfPipelineTest(unittest.TestCase):
                 self.assertEqual(len(written), 2)
                 self.assertEqual({t["function"]["name"] for t in written[0]["tools"]},
                                  {"grove_ready", "grove_read_skill"})
+                self.assertIn("grove_ready", written[0]["messages"][-1]["content"])
                 self.assertNotIn("tools", written[1])
+                self.assertEqual(written[1]["messages"][-1]["content"], "Summarise chapter 4")
                 for body in written:
                     prompt = body["messages"][0]["content"]
                     self.assertIn("Read and summarize a PDF", prompt)
