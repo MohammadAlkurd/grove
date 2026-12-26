@@ -4,7 +4,7 @@ import QtQuick.Controls.Basic
 Item {
     id: chat
     readonly property var store: app.modelSettings
-    readonly property var organizer: typeof localChat === "undefined" ? null : localChat.organizer
+    readonly property var organizer: (typeof localChat === "undefined" || !localChat) ? null : localChat.organizer
     readonly property var sessionState: organizer ? organizer.state : ({messages: [], busy: false, proposal: [], error: "", trace: [], revising: false, validationError: "", finalOnly: false})
     readonly property bool useShared: store.prefs.shared || !store.prefs.memory
     readonly property var sessionProvider: useShared ? store.provider : (store.providers[store.memory.index] || store.provider)

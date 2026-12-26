@@ -97,7 +97,7 @@ Item {
         return !!(courseInfo && courseInfo.enabled)
     }
     function refreshCourse() {
-        if (!app.live || !localChat.courseMemory) { courseInfo = {}; return }
+        if (!app.live || !localChat || !localChat.courseMemory) { courseInfo = {}; return }
         const info = localChat.courseState(app.current) || {}
         info.enabled = !!(info.enabled
             && localChat.courseEnabledFor(app.current, app.modelSettings.provider, app.modelSettings.model))
@@ -115,7 +115,7 @@ Item {
         function onCourseCaptureChanged() { pane.refreshCourse() }
     }
     Connections {
-        target: (typeof localChat === "undefined" || !localChat.courseMemory) ? null : localChat.courseMemory
+        target: (typeof localChat === "undefined" || !localChat || !localChat.courseMemory) ? null : localChat.courseMemory
         function onChanged() { pane.refreshCourse(); pane.refreshInvocations() }
     }
     Connections {
@@ -1460,7 +1460,7 @@ Item {
                 Btn {
                     id: courseToggle
                     objectName: "courseToggle"
-                    visible: app.live && !!localChat.courseMemory
+                    visible: app.live && !!localChat && !!localChat.courseMemory
                     symbol: "book-marked"; iconSize: 16; gap: 6; size: 12; pad: 7
                     ink: pane.courseEnabled() ? app.green : app.muted
                     text: composeColumn.width < 720 ? "" : "Course memory"
