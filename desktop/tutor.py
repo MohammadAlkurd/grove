@@ -97,9 +97,12 @@ def memory_read_only(question):
     """Honor a lookup or a withdrawal even if a model proposes a write."""
     action = r"\b(?:remember|save|store|record|forget|update|remove|delete|reorganize)\b"
     # A conjunction between bare verbs shares the prohibition ("don't save,
-    # store, or record"). An object or "but" can start a separate request.
+    # store, or record"). A replacement ("update the note instead") starts
+    # a new directive, even when separated by just a comma.
+    replacement = r"[^,;]*\binstead\b(?!\s+of\b)"
     withdrawal = (r"\b(?:do not|don't|dont|never|stop)\s+(?:save|remember|record|store)\b"
-                  r"(?:(?:\s*,\s*(?:(?:and|or|nor)\s+)?|\s+(?:and|or|nor)\s+)" + action + r")*")
+                  r"(?:(?:\s*,\s*(?:(?:and|or|nor)\s+)?|\s+(?:and|or|nor)\s+)"
+                  + action + r"(?!" + replacement + r"))*")
     verification = r"\b(?:verify|cross[ -]check|fact[ -]check)\b"
     time_scope = r"\b(?:in (?:the )?future|from now on|going forward|next time|always|every time|each time|whenever)\b"
     # Only a fresh directive can supersede a lookup or withdrawal. A later
