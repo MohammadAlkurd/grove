@@ -836,21 +836,25 @@ def _scoped_pdf_count(question):
     """Recognize a single export or an explicit question/answer pair. Otherwise keep routing."""
     text = _typed_question(question).casefold()
     text = re.sub(r"\bquestions?\s+(?:(?:for |on )?(?:each|every)|per) (?:page|chapter)\b", "questions", text)
-    outputs = re.findall(r"\bpdfs?\b(?!\s+(?:creator|tool|generator)\b)", text)
-    if re.search(r"\b(?:each|every|per|third|additional)\b", text):
+    outputs = re.findall(r"\b(?:pdfs?(?!\s+(?:creator|tool|generator)\b)|files?|documents?)\b", text)
+    if re.search(r"\b(?:both|each|every|per|third|additional)\b", text):
         return 0
-    two_pdfs = outputs == ["pdfs"] and re.search(r"\b(?:two|2)\s+(?:separate\s+)?pdfs\b", text)
+    # Only apply the exam/key workflow to an explicitly split pair. Two
+    # worksheets can both contain questions and answers.
+    two_pdfs = (outputs == ["pdfs"] and re.search(r"\b(?:two|2)\s+(?:separate\s+)?pdfs\b", text)
+                and re.search(r"\b(?:an?|one|first)\s+(?:for\s+)?(?:questions|exam|quiz|worksheet)\s+"
+                              r"and\s+(?:an?|one|another|the other|the second)\s+(?:for\s+)?"
+                              r"(?:answers|answer[ -]key)\b", text))
     key_file = re.search(
         r"\b(?:and|with|plus)\s+(?:(?:an?|the|one|another|second|separate)\s+)*"
         r"(?:answer[ -]key|answers)\s+(?:(?:as|in)\s+(?:a\s+)?(?:second|separate)\s+)?"
         r"(?:pdf|file|document)\b", text)
-    if ((two_pdfs or (key_file and len(outputs) <= 2))
-            and re.search(r"\b(?:exam|quiz|worksheet|questions)\b", text)
-            and re.search(r"\b(?:answer[ -]key|answers)\b", text)):
+    if two_pdfs or (key_file and len(outputs) == 2 and outputs[0] == "pdf"
+                    and re.search(r"\b(?:exam|quiz|worksheet|questions)\b", text[:key_file.start()])):
         return 2
     if (outputs == ["pdf"]
             and re.search(r"\b(?:an?|one|single)\s+(?:(?:exam|quiz|worksheet)\s+)?pdf\b", text)
-            and not re.search(r"\b(?:another|second|files?|documents?)\b", text)):
+            and not re.search(r"\b(?:another|second)\b", text)):
         return 1
     return 0
 
@@ -882,9 +886,13 @@ def _exam_instruction(question, pdf_count, exam_source):
     if pdf_count == 2:
         layout = ("Two files requested. Create the questions PDF first, without answers. "
                   "You will create the answer key in a separate call.")
-    elif pdf_count == 1 and re.search(r"\bseparate answer[ -]key\b", _typed_question(question), re.I):
+    elif pdf_count == 1 and re.search(
+            r"\b(?:include|with|and|add|plus)\s+(?:a\s+)?separate answer[ -]key\b",
+            _typed_question(question), re.I) and not re.search(
+                r"\b(?:no|not|never|without|avoid|skip|omit|don't|don’t)\b", _typed_question(question), re.I):
         layout = ("Create ONE complete PDF in this call. Put ALL questions together in one list. "
-                  "After the last question use \\newpage once and put the numbered answer key in the SAME document. "
+                  "Unless the learner specifies another layout, after the last question use \\newpage once "
+                  "and put the numbered answer key in the SAME document. "
                   "Source page numbers identify evidence, not output pages.")
     else:
         return ""

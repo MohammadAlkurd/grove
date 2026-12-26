@@ -37,8 +37,8 @@ PACKAGES = present_packages()
 DESCRIPTION = (
     "Create a PDF document with LaTeX on this computer. No internet access. "
     "For text, questions and answers use a plain article with no packages. "
-    "In a single PDF put a separate answer key after \\newpage. "
-    "For two PDFs, use distinct titles and put answers only in the key PDF. "
+    "Follow the requested layout. For a separate answer-key page use \\newpage. "
+    "Use distinct titles for separate PDFs. "
     "source must be the COMPLETE pdflatex document including \\documentclass, "
     "\\begin{document} and \\end{document}. No external files or images: everything must be inside "
     "the source. title is optional (the document's \\title{...} or 'Document' is used). No shell escape. "

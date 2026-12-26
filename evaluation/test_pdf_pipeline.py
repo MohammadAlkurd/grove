@@ -1790,6 +1790,24 @@ class PdfPipelineTest(unittest.TestCase):
                 self._check_pdf_receipt(question, outcome["session"],
                                         "Created exam.pdf (1 page) and answer key.pdf (1 page).")
 
+    def test_scoped_export_does_not_stop_early_or_assume_a_split_answer_key(self):
+        for number, (request, titles) in enumerate((
+                ("Create an exam PDF with an answer key file and a worksheet PDF from pages 1 and 2.",
+                 ("Exam", "Key", "Worksheet")),
+                ("Create two PDFs from pages 1-2, both with questions and answers.", ("A", "B")),
+                ("Create a PDF exam from pages 1–2 without a separate answer key.", ("Exam",)))):
+            with self.subTest(request=request):
+                calls, activity, outcome, written = self._run_fileguard(
+                    request, f"layouts-{number}.db", shelf=[dict(self.doc, id="fixture", kind="pdf")],
+                    titles=titles)
+                self.assertEqual([call["title"] for call in calls], list(titles), activity)
+                self.assertEqual(len(outcome["session"]["files"]), len(titles))
+                for body in written:
+                    prompt = body["messages"][-1]["content"]
+                    self.assertNotIn("without answers", prompt)
+                    self.assertNotIn("answer key only", prompt)
+                    self.assertNotIn("numbered answer key", prompt)
+
     def test_exam_duplicate_and_early_ready_report_only_the_actual_file(self):
         question = "Create a PDF exam and a separate answer key PDF from pages 1-2."
         calls, activity, outcome, written = self._run_fileguard(
