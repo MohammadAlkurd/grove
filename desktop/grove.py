@@ -2756,7 +2756,7 @@ class ChatBridge(QObject):
         python = str(mcp_config.VENV_PYTHON)
         if not Path(python).exists():
             self.mcpInspectResult.emit(purpose, {
-                "error": "MCP support is not installed. Run: python3 -m venv .venv-mcp && .venv-mcp/bin/pip install mcp fastmcp"})
+                "error": "MCP support is not installed. Run: python3 -m venv .venv-mcp && .venv-mcp/bin/pip install mcp"})
             return False
         server_name = str(entry.get("name", ""))
         env_keys = list(entry.get("envKeys") or []) + list((entry.get("headerKeys") or {}).values())
@@ -2880,7 +2880,7 @@ class ChatBridge(QObject):
 
     @Slot(result=str)
     def mcpInstallHint(self):
-        return "python3 -m venv .venv-mcp && .venv-mcp/bin/pip install mcp fastmcp"
+        return "python3 -m venv .venv-mcp && .venv-mcp/bin/pip install mcp"
 
     def _start_turn(self, turn):
         self._turn_t0 = time.monotonic()
