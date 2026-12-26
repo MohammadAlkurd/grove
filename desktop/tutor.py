@@ -95,14 +95,21 @@ def _context_dependent_memory_request(text):
 def memory_read_only(question):
     """Honor a lookup or a withdrawal even if a model proposes a write."""
     text = _typed_question(question).casefold().replace("’", "'")
+    action = r"\b(?:remember|save|store|record|forget|update|remove|delete|reorganize)\b"
     # A later instruction can withdraw an earlier request or ask for a new save.
-    for clause in reversed(re.split(r"[.!?]+|\n\s*\n", text)):
+    for clause in reversed(re.split(r"[.!?;]+|\n\s*\n", text)):
         if re.search(r"\b(?:do not|don't|dont|never|stop)\s+(?:save|remember|record|store)\b", clause):
             return True
-        if re.search(r"\b(?:do you (?:still )?remember|did you (?:save|record|store)|have you (?:saved|recorded|stored)"
-                     r"|(?:can|could) you remember (?:if|whether|what|which|when|how))\b", clause):
-            return True
-        if re.search(r"\b(?:remember|save|store|record|forget|update|remove|delete|reorganize)\b", clause):
+        lookup = re.search(
+            r"\b(?:do you (?:still )?remember|did you (?:save|record|store)|have you (?:saved|recorded|stored)"
+            r"|(?:can|could) you remember (?:if|whether|what|which|when|how))\b", clause)
+        if lookup:
+            # "and save X" gives a new instruction. "when I asked you to save X"
+            # is still part of the lookup.
+            directive = (r"(?:,|\b(?:and|but|then|please))\s+(?:(?:please|also|then|can you|could you)\s+)*"
+                         r"(?!remember (?:if|whether|what|which|when|how)\b)")
+            return not re.search(directive + action, clause[lookup.end():])
+        if re.search(action, clause):
             return False
     return False
 

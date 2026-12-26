@@ -108,6 +108,16 @@ class PdfPipelineTest(unittest.TestCase):
         self.assertFalse(_response_preference_request("Remember that I prefer concise answers. Do not save that."))
         self.assertTrue(_response_preference_request("Can you remember that I prefer concise answers?"))
         self.assertTrue(_response_preference_request("Do you remember my units? Please save that I prefer metric units."))
+        self.assertTrue(_response_preference_request(
+            "Do you remember my units, and please save that I prefer metric units?"))
+        self.assertTrue(_response_preference_request(
+            "Do you remember my old preference; update my saved preference for concise answers."))
+        self.assertFalse(_response_preference_request(
+            "Do you remember when I asked you to save that I prefer concise answers?"))
+        self.assertFalse(_response_preference_request(
+            "Do you remember my units and can you remember whether I prefer concise answers?"))
+        self.assertFalse(_response_preference_request(
+            "Do you remember my units, and save that I prefer metric units, but don't save that."))
         self.assertTrue(_context_dependent_memory_request(
             "Remember that I prefer answers in that format"))
         self.assertFalse(_context_dependent_memory_request(
@@ -1239,8 +1249,10 @@ class PdfPipelineTest(unittest.TestCase):
         ready = next(tool["function"] for tool in request["tools"]
                      if tool["function"]["name"] == "grove_ready")
         self.assertIn("memoryRequest", ready["parameters"]["properties"])
-        for question in ("Do you remember whether I prefer detailed answers?",
-                         "Remember that I prefer concise answers. Do not save that."):
+        for question, allow_save in (
+                ("Do you remember whether I prefer detailed answers?", False),
+                ("Remember that I prefer concise answers. Do not save that.", False),
+                ("Do you remember my units and save that I prefer metric units?", True)):
             with self.subTest(question=question):
                 written.clear()
                 outcome.clear()
@@ -1251,10 +1263,10 @@ class PdfPipelineTest(unittest.TestCase):
                 while time.time() < deadline and not outcome:
                     QTest.qWait(30)
                 self.assertFalse(outcome["error"])
-                self.assertNotIn("memoryRequest", outcome["session"])
+                self.assertEqual("memoryRequest" in outcome["session"], allow_save)
                 offered = {entry["function"]["name"]: entry["function"] for entry in written[0]["tools"]}
-                self.assertNotIn("grove_memory", offered)
-                self.assertNotIn("memoryRequest", offered["grove_ready"]["parameters"]["properties"])
+                self.assertEqual("grove_memory" in offered, allow_save)
+                self.assertEqual("memoryRequest" in offered["grove_ready"]["parameters"]["properties"], allow_save)
 
 
     def test_context_dependent_preference_uses_model_handoff(self):
