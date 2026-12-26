@@ -102,6 +102,24 @@ class LoopFilesTest(unittest.TestCase):
     def provider(self, server):
         return {"api": "openai", "port": server.server_port}
 
+    def test_download_suggests_a_new_filename_without_creating_it(self):
+        from unittest.mock import patch
+        from PySide6.QtCore import QStandardPaths
+        from PySide6.QtWidgets import QFileDialog
+
+        with patch.object(QStandardPaths, "writableLocation", return_value=str(self.home)):
+            with patch.object(QFileDialog, "exec", return_value=QFileDialog.Accepted):
+                for title, suffix, expected in [
+                    ("Harbor City History Exam.pdf", "pdf", "Harbor City History Exam.pdf"),
+                    ("../المراجعة #1", "pdf", "المراجعة #1.pdf"),
+                    ("Diagram", "png", "Diagram.png"),
+                ]:
+                    target = self.bridge.downloadDestination(title, suffix)
+                    self.assertEqual(Path(target.toLocalFile()), self.home / expected)
+                    self.assertFalse((self.home / expected).exists())
+            with patch.object(QFileDialog, "exec", return_value=QFileDialog.Rejected):
+                self.assertTrue(self.bridge.downloadDestination("Exam", "pdf").isEmpty())
+
     def send(self, server, question="make a pdf of the fraction notes", mcp=True, consent=False, mode="normal"):
         # course memory defaults ON: tests that don't opt in opt out explicitly
         self.bridge.setCourseEnabled(0, bool(consent), self.provider(server), "demo")
