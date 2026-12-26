@@ -528,10 +528,13 @@ fn request(turn: &Turn) -> Value {
                             "clear_thinking": true
                         });
                     }
-                } else if turn.provider.cloud == Some(Cloud::Openrouter)
-                    && turn.think.as_bool() == Some(false)
+                } else if turn.provider.cloud == Some(Cloud::Openrouter) && turn.think.is_boolean()
                 {
-                    body["reasoning_effort"] = json!("none");
+                    // OpenRouter accepts named reasoning efforts, not booleans.
+                    // True is the provider default; false needs the explicit off level.
+                    if turn.think.as_bool() == Some(false) {
+                        body["reasoning_effort"] = json!("none");
+                    }
                 } else {
                     body["reasoning_effort"] = turn.think.clone();
                 }
@@ -1482,6 +1485,9 @@ mod main_tests {
         turn.think = json!(false);
         let body = request(&turn);
         assert_eq!(body["reasoning_effort"], "none");
+        turn.think = json!(true);
+        let body = request(&turn);
+        assert!(body.get("reasoning_effort").is_none());
     }
 
     #[test]
