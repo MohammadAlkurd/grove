@@ -224,7 +224,7 @@ fn cloud_efforts(cloud: Cloud, id: &str) -> Vec<Value> {
             json!("high"),
         ];
     }
-    if cloud == Cloud::Openrouter && id.to_ascii_lowercase().contains("gemma-4-26b") {
+    if cloud == Cloud::Openrouter && id.to_ascii_lowercase().starts_with("google/gemma-4-") {
         // OpenRouter catalogues Gemma 4 with configurable reasoning and accepts
         // reasoning_effort: none/low/medium/high.
         return vec![json!("none"), json!("low"), json!("medium"), json!("high")];
