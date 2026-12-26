@@ -227,6 +227,8 @@ _PREFERENCE_DECLARATION = re.compile(
 _PREFERENCE_COMMAND = (r"(?:reset|remember|save|store|record|change|update|correct|replace|edit|"
                        r"remove|delete|forget|clear|add)\b")
 _PREFERENCE_REFUSAL = r"\b(?:do not|don['’]?t|never|stop)\s+" + _PREFERENCE_COMMAND
+_OTHER_PREFERENCE_ACTION = re.compile(
+    rf"\b(?:{_PREFERENCE_CONNECTOR}|folders?|notes?|skills?|create|link|move|unlink|{_PREFERENCE_COMMAND})\b", re.I)
 
 
 def _without_preference_help(text):
@@ -297,10 +299,21 @@ def preference_reset_tasks(text, scopes):
     return tasks
 
 
-def preference_reset_rules(text, scopes, resets):
-    """Plan locally only when every clause belongs to an unambiguous pin reset or addition."""
-    if not resets or preference_directives(text) != text:
+def preference_pin_rules(text, scopes, resets):
+    """Bind self-contained pin instructions. Leave mixed record operations to the planner."""
+    if preference_directives(text) != text:
         return None
+    if not resets:
+        # An explicit edit of one named pin needs no graph planning. Match
+        # the target in the command itself, not a mode mentioned in the rule.
+        edit = preference_edit_match(text)
+        if (len(scopes) != 1 or not edit or not preference_scopes(edit.group())
+                or not re.fullmatch(_PREFERENCE_LEAD, text[:edit.start()], re.I)):
+            return None
+        replacement = re.fullmatch(r"\s+(?:to|with)\s+(?:say\s+)?([^.!?;\n]+)[.!?]?", text[edit.end():], re.I)
+        if not replacement or _OTHER_PREFERENCE_ACTION.search(replacement[1]):
+            return None
+        return {scopes[0]: replacement[1]}
     rules = {}
     for part in _PREFERENCE_BOUNDARY.split(text):
         part = part.strip()
@@ -312,8 +325,7 @@ def preference_reset_rules(text, scopes, resets):
         rule = re.sub(r"^that\s+", "", part[command.end():].strip(), flags=re.I)
         # A second operation, qualification or record reference needs the full planner.
         if (not re.match(r"i\s+(?:prefer|like|want|need)\b", rule, re.I)
-                or re.search(rf"[,;:\n]|\b(?:{_PREFERENCE_CONNECTOR}|folders?|notes?|skills?|"
-                             rf"create|link|move|unlink|{_PREFERENCE_COMMAND})\b", rule, re.I)):
+                or re.search(r"[,;:\n]", rule) or _OTHER_PREFERENCE_ACTION.search(rule)):
             return None
         targets = preference_scopes(rule) or scopes
         if len(targets) != 1 or targets[0] in rules:

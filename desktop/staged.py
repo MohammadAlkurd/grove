@@ -38,7 +38,10 @@ def validate_plan(tasks):
             return None, "Task " + tid + " needs a depends list."
         for dep in depends:
             if dep not in seen:
-                return None, "Task " + tid + " depends on a missing or later task."
+                if not seen:
+                    return None, 'T1 is the first task. Use "depends": [] even when editing an existing record.'
+                return None, (f"{tid} can depend only on earlier tasks ({', '.join(sorted(seen))}). "
+                              'Use "depends": [] for an independent write. Record IDs are not dependencies.')
         seen.add(tid)
         normalized.append({
             "id": tid,

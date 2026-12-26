@@ -6,8 +6,8 @@ from PySide6.QtCore import QObject, QProcess, QTimer, Signal, Slot, Property
 from desktop.memory import SCOPE_NODES
 from desktop.staged import validate_plan, ready_batch, plan_finished, apply_replan, batch_size
 from desktop.tools import Tool, ToolRegistry
-from desktop.tutor import (preference_directives, preference_edit_match, preference_reset_match,
-                           preference_reset_rules, preference_reset_tasks, preference_scopes)
+from desktop.tutor import (preference_directives, preference_edit_match, preference_pin_rules,
+                           preference_reset_match, preference_reset_tasks, preference_scopes)
 
 OPEN_PER_ROUND = 4
 OPEN_PER_MESSAGE = 7
@@ -330,7 +330,7 @@ class Organizer(QObject):
         # The learner has already identified every write. Keep titles purely
         # descriptive and bind each task to its actual pin before generation.
         resets = preference_reset_tasks(self._original, scopes)
-        rules = preference_reset_rules(self._original, scopes, resets)
+        rules = preference_pin_rules(self._original, scopes, resets)
         if rules is None:
             return
         for scope in scopes:
@@ -879,11 +879,16 @@ class Organizer(QObject):
             return {"error": "Pinned memory is not available."}
         changes = [_canonical_change(change) for change in changes]
         bound = self._current_pins()
+        requested = self._preference_scopes()
+        resets = preference_reset_tasks(self._original, requested)
         for task, change in zip(self._current, changes):
             target = bound.get(task)
             if target and (not isinstance(change, dict) or change.get("op") != "pin"
                            or change.get("scope") != target):
                 return {"error": f'{task} requires op "pin" with scope "{target}".'}
+            if (target and isinstance(change.get("text"), str) and not change["text"].strip()
+                    and resets.get(target) != "Clear"):
+                return {"error": f"The requested replacement or reset for pin:{target} needs a new rule."}
         # A reset in one mode can accompany an addition to another. Normalize
         # each pin before validation so review and Apply see the same text.
         for index, change in enumerate(changes):
@@ -896,7 +901,6 @@ class Organizer(QObject):
                 return {"error": rejection}
         # The write target identifies a duplicate even when the model
         # paraphrases the rule. Check both staged and same-batch changes.
-        requested = self._preference_scopes()
         pin_tasks = {t["changes"][0]["scope"]: t["id"] for t in self._tasks
                      if t["changes"] and t["changes"][0]["op"] == "pin"}
         for tid, change in zip(self._current, changes):
@@ -924,7 +928,6 @@ class Organizer(QObject):
         # A model can copy the whole pin back despite an explicit reset.
         # Ask for a corrected replacement before offering that edit for review.
         if not self._corrections:
-            resets = preference_reset_tasks(self._original, requested)
             for change, item in zip(changes, prepared["review"][len(self._staged_ops):]):
                 if item["action"] != "pin" or not preference_reset_match(
                         self._original, scope=change["scope"], full=True):

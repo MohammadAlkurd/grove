@@ -218,7 +218,9 @@ fn native_plan_schema() -> Value {
                     "properties":{
                         "id":{"type":"string","description":"Task id T1 through T8 in order."},
                         "title":{"type":"string","maxLength":120,"description":"Short task title."},
-                        "depends":{"type":"array","maxItems":8,"items":{"type":"string"},"description":"Earlier task ids that must finish first; use an empty list when none."}
+                        "depends":{"type":"array","maxItems":7,
+                            "items":{"type":"string","enum":["T1","T2","T3","T4","T5","T6","T7"]},
+                            "description":"Earlier task IDs only. Use [] for the first task and all independent writes. Never include memory record IDs."}
                     },
                     "required":["id","title","depends"]
                 }
@@ -1885,7 +1887,7 @@ mod main_tests {
             .iter()
             .find(|tool| tool.wire_name == "grove_memory")
             .expect("memory tool");
-        assert!(memory.description.contains("memory planner"));
+        assert!(memory.description.contains("memoryRequest"));
         let variants = memory.schema["properties"]["changes"]["items"]["oneOf"]
             .as_array()
             .expect("conditional memory operation schemas");

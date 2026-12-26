@@ -278,17 +278,30 @@ class StagedTest(unittest.TestCase):
                 self.assertEqual(memory.note("teach"), "Start with an example.")
 
     def test_mode_qualified_edit_replaces_the_existing_preference(self):
-        plan = json.dumps({"action": "plan", "tasks": [
-            {"id": "T1", "title": "Update pin:guide", "depends": []}]})
         proposal = json.dumps({"action": "propose", "message": "Update Guide", "changes": [
             {"op": "pin", "scope": "guide", "text": "Give hints only."}]})
-        request = "Update the Guide mode preference to say I prefer hints, not full answers."
-        organizer, memory, _ = self.drive(
-            [plan, proposal], [request], memory_setup=lambda memory: memory.save("guide", "", "Give full answers."))
-        self.assertEqual([p["after"] for p in organizer.state["proposal"]], ["Give hints only."])
-        self.assertEqual(memory.note("guide"), "Give full answers.")
-        organizer.approve()
-        self.assertEqual(memory.note("guide"), "Give hints only.")
+        for request in ("Update the Guide mode preference to say I prefer hints, not full answers.",
+                        "Please change my guided mode preference to I want hints instead of answers."):
+            with self.subTest(request=request):
+                empty = proposal.replace("Give hints only.", "")
+                organizer, memory, written = self.drive(
+                    [empty, proposal], [request],
+                    memory_setup=lambda memory: memory.save("guide", "", "Give full answers."))
+                self.assertEqual(self.context_of(written[0])["currentPins"], {"T1": "guide"})
+                self.assertEqual([p["after"] for p in organizer.state["proposal"]], ["Give hints only."])
+                self.assertEqual(memory.note("guide"), "Give full answers.")
+                organizer.approve()
+                self.assertEqual(memory.note("guide"), "Give hints only.")
+
+    def test_record_id_is_not_a_task_dependency(self):
+        invalid = PLAN2.replace('"depends": []', '"depends": ["pin:all"]')
+        organizer, memory, written = self.drive([invalid, PLAN2, PROP1, PROP2])
+        error = self.context_of(written[1])["lastResult"]["error"]
+        self.assertIn("T1", error)
+        self.assertIn("[]", error)
+        self.assertEqual(len(organizer.state["proposal"]), 2)
+        organizer.discard()
+        self.assertEqual(memory.history(), [])
 
     def test_all_preferences_in_guide_only_targets_guide(self):
         def seed(memory):
