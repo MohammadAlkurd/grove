@@ -943,6 +943,16 @@ class PdfPipelineTest(unittest.TestCase):
         self.assertTrue(organizer._native_fallback)
         self.assertEqual(len(dispatched), 1)
 
+    def test_new_memory_session_clears_native_fallback(self):
+        from desktop.memory import PinnedMemory
+        from desktop.organizer import Organizer
+        organizer = Organizer(None, PinnedMemory(self.root / "memory-reset-native.db"), "worker")
+        organizer._send_native_tools = True
+        organizer._native_fallback = True
+        organizer.reset()
+        self.assertFalse(organizer._send_native_tools)
+        self.assertFalse(organizer._native_fallback)
+
     def test_memory_batch_count_error_explains_task_split(self):
         from desktop.memory import PinnedMemory
         from desktop.organizer import Organizer

@@ -1014,6 +1014,8 @@ class Organizer(QObject):
         self._invocations = []
         self._phase = ""
         self._send_think = None
+        self._send_native_tools = False
+        self._native_fallback = False
         self._tasks = []
         self._staged_ops = []
         self._staged_review = []
