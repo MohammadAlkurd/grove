@@ -437,10 +437,7 @@ class MemoryChat(QObject):
     @Property("QVariantMap", notify=changed)
     def state(self):
         return {"messages": [dict(m) for m in self._messages], "busy": self._agent is not None,
-                "proposal": list(self._staged[3]) if self._staged else [], "error": self._error, "trace": [],
-                "revising": False, "validationError": "", "finalOnly": False, "tasks": [], "current": [],
-                "paused": False, "handoff": None, "stagedCount": 1 if self._staged else 0,
-                "lastResultText": "", "retryable": False, "sessionLabel": ""}
+                "proposal": list(self._staged[3]) if self._staged else [], "error": self._error}
 
     @Property(str, notify=progressChanged)
     def liveThinking(self):
@@ -449,10 +446,6 @@ class MemoryChat(QObject):
     @Property("QVariantList", notify=progressChanged)
     def invocations(self):
         return [dict(step) for step in self._steps]
-
-    @Property(str, notify=progressChanged)
-    def phase(self):
-        return "receiving" if self._agent is not None else ""
 
     def _emit(self):
         self.progressChanged.emit()
@@ -513,11 +506,6 @@ class MemoryChat(QObject):
             agent.stop()
             self._messages.append({"role": "status", "text": "Stopped.", "trace": []})
             self._emit()
-
-    @Slot("QVariantMap", str)
-    @Slot("QVariantMap", str, "QVariant")
-    def resume(self, provider, model, think=None):
-        pass
 
     @Slot()
     def reset(self):

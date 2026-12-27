@@ -5,7 +5,7 @@ Item {
     id: chat
     readonly property var store: app.modelSettings
     readonly property var organizer: (typeof localChat === "undefined" || !localChat) ? null : localChat.organizer
-    readonly property var sessionState: organizer ? organizer.state : ({messages: [], busy: false, proposal: [], error: "", trace: [], revising: false, validationError: "", finalOnly: false})
+    readonly property var sessionState: organizer ? organizer.state : ({messages: [], busy: false, proposal: [], error: ""})
     readonly property bool useShared: store.prefs.shared || !store.prefs.memory
     readonly property var sessionProvider: useShared ? store.provider : (store.providers[store.memory.index] || store.provider)
     readonly property string sessionModel: useShared ? store.model : (store.memory.model || store.model)
@@ -13,21 +13,7 @@ Item {
     readonly property int columnWidth: Math.min(800, width - 56)
     property real busySince: 0
     property int busyElapsed: 0
-    readonly property string busyLabel: {
-        if (!sessionState.busy) return ""
-        const secs = busyElapsed
-        const phase = organizer && organizer.phase === "receiving" ? "Receiving reply" : "Waiting for the model"
-        const base = organizer && organizer.phase === "format"
-            ? "Correcting response format"
-            : sessionState.revising
-            ? "Revising proposal… " + sessionState.validationError
-            : sessionState.finalOnly
-                ? "Using opened memory"
-                : sessionState.trace.length > 1
-                    ? phase + "… opened " + sessionState.trace.join(" → ")
-                    : phase + "…"
-        return base + " · " + secs + "s"
-    }
+    readonly property string busyLabel: sessionState.busy ? "Working… · " + busyElapsed + "s" : ""
     onSessionStateChanged: {
         if (sessionState.busy && busySince === 0) {
             busySince = Date.now()
@@ -333,7 +319,7 @@ Item {
 
             // ---- live per-dispatch activity while the model works ----
             InvocationList {
-                visible: chat.sessionState.busy || chat.sessionState.paused || (!!chat.sessionState.error && entries.length > 0)
+                visible: chat.sessionState.busy || (!!chat.sessionState.error && entries.length > 0)
                 width: parent.width
                 collapseCompleted: true
                 entries: chat.organizer ? chat.organizer.invocations : []
@@ -354,61 +340,6 @@ Item {
                 }
             }
 
-            // ---- staged plan checklist ----
-            Column {
-                visible: (chat.sessionState.tasks || []).length > 0
-                width: parent.width
-                spacing: 5
-                property bool open: chat.sessionState.busy
-                readonly property int doneCount: (chat.sessionState.tasks || []).filter(t => t.status === "done").length
-                Row {
-                    spacing: 7
-                    Btn {
-                        objectName: "memoryPlanToggle"
-                        symbol: parent.parent.open ? "chevron-down" : "chevron-right"
-                        iconSize: 13; size: 13; gap: 6; pad: 8; height: 28
-                        text: "Plan · " + parent.parent.doneCount + "/" + (chat.sessionState.tasks || []).length
-                              + (chat.sessionState.stagedCount ? " · " + chat.sessionState.stagedCount + " staged" : "")
-                        fill: app.inset; ink: app.muted
-                        onClicked: parent.parent.open = !parent.parent.open
-                    }
-                }
-                Repeater {
-                    model: parent.open ? (chat.sessionState.tasks || []) : []
-                    Row {
-                        required property var modelData
-                        spacing: 7; leftPadding: 10
-                        Glyph {
-                            size: 13; anchors.verticalCenter: parent.verticalCenter
-                            name: modelData.status === "done" ? "check" : (chat.sessionState.current || []).indexOf(modelData.id) >= 0 ? "arrow-right" : "ellipsis"
-                            tint: modelData.status === "done" ? app.green : (chat.sessionState.current || []).indexOf(modelData.id) >= 0 ? app.green : app.muted
-                        }
-                        Txt {
-                            anchors.verticalCenter: parent.verticalCenter
-                            width: Math.min(parent.parent.width - 40, implicitWidth)
-                            elide: Text.ElideRight; textFormat: Text.PlainText
-                            text: modelData.id + " · " + modelData.title
-                            size: 13
-                            color: modelData.status === "done" ? app.muted : app.ink
-                            font.strikeout: modelData.status === "done"
-                        }
-                    }
-                }
-                Txt {
-                    visible: !!chat.sessionState.lastResultText
-                    width: parent.width; wrapMode: Text.Wrap; textFormat: Text.PlainText
-                    leftPadding: 10
-                    text: chat.sessionState.lastResultText || ""
-                    size: 12; color: app.muted
-                }
-                Txt {
-                    visible: !!(chat.sessionState.handoff && chat.sessionState.handoff.summary)
-                    width: parent.width; wrapMode: Text.Wrap; textFormat: Text.PlainText
-                    leftPadding: 10
-                    text: chat.sessionState.handoff ? chat.sessionState.handoff.summary + (chat.sessionState.handoff.next ? ", next: " + chat.sessionState.handoff.next : "") : ""
-                    size: 12; color: app.muted
-                }
-            }
             Item { width: 1; height: 2 }
         }
     }
@@ -433,7 +364,7 @@ Item {
                     font.family: app.sans; font.pixelSize: 15
                     wrapMode: TextEdit.Wrap
                     color: app.ink; placeholderTextColor: app.muted
-                    placeholderText: chat.sessionState.paused ? "Type a correction to continue the paused plan…" : "Ask for a change…"
+                    placeholderText: "Ask for a change…"
                     leftPadding: 6; topPadding: 5; background: null
                     Keys.onPressed: event => {
                         if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && !(event.modifiers & Qt.ShiftModifier)) {
@@ -457,7 +388,7 @@ Item {
                     symbol: chat.sessionState.busy ? "pause" : "send-horizontal"
                     iconSize: 17; ink: app.accentText; fill: app.green; over: app.pressedGreen
                     implicitHeight: 30; implicitWidth: 40; curve: 10
-                    tip: chat.sessionState.busy ? "Pause for a correction" : "Send   Enter"
+                    tip: chat.sessionState.busy ? "Stop" : "Send   Enter"
                     enabled: !!chat.organizer && (chat.sessionState.busy || editor.text.trim().length > 0)
                     onClicked: chat.send()
                 }
@@ -470,21 +401,6 @@ Item {
         viewport: stream
         anchors { right: stream.right; bottom: stream.bottom; rightMargin: 14; bottomMargin: 6 }
         onJumping: stream.nearBottom = true
-    }
-
-    // ---- paused indicator: the plan is suspended pending a typed correction ----
-    Row {
-        visible: !!chat.sessionState.paused
-        anchors { horizontalCenter: parent.horizontalCenter; bottom: composer.top; bottomMargin: 6 }
-        width: Math.min(chat.columnWidth, parent.width - 56)
-        spacing: 7
-        Glyph { name: "pause"; size: 13; tint: app.sine; anchors.verticalCenter: parent.verticalCenter }
-        Txt {
-            objectName: "memoryPausedLabel"
-            anchors.verticalCenter: parent.verticalCenter
-            text: "Paused. Correct or adjust the request below to resume"
-            color: app.sine; size: 12; textFormat: Text.PlainText
-        }
     }
 
     // ---- in-session error adjacent to composer ----
@@ -503,13 +419,6 @@ Item {
         Row {
             id: actions
             spacing: 8
-            Btn {
-                objectName: "memoryChatRetry"
-                visible: !!chat.sessionState.retryable
-                text: "Retry"; size: 12
-                onClicked: chat.organizer.resume(chat.sessionProvider, chat.sessionModel,
-                    chat.useShared ? store.effort : null)
-            }
             Btn {
                 objectName: "memoryChatEditRequest"
                 visible: !!chat.sessionState.error
