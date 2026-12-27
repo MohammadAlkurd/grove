@@ -4,7 +4,6 @@ import QtQuick.Controls.Basic
 Item {
     id: panel
     property string tab: "chat"
-    readonly property bool graphFull: tab === "graph" && graphView.full
     property var activityItems: []
     property string activityError: ""
     property int undoConfirm: -1

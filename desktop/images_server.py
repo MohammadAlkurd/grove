@@ -76,7 +76,6 @@ def fetch_url(url, deadline, redirects=0):
     """HTTPS-only verified fetch: resolve the host, refuse non-global
     addresses, CONNECT to the checked address with proper SNI and certificate
     validation, re-check every redirect. Returns (content_type, headers, body)."""
-    import http.client
     parts = urllib.parse.urlsplit(url)
     if parts.scheme != "https":
         raise ValueError("Only https image addresses are allowed.")
@@ -259,7 +258,7 @@ def _mime(ctype):
 
 def main():
     import base64
-    from mcp.server.fastmcp import FastMCP, Image
+    from mcp.server.fastmcp import FastMCP
     from mcp.types import ImageContent
 
     server = FastMCP("images")

@@ -39,12 +39,6 @@ QtObject {
     property int requestId: -1
     property bool ready: false
     property string error: ""
-    property string checkReport: ""
-    property bool checksRunning: false
-    property string checkStatus: ""
-    property int resumeCase: 0
-    property string runKey: ""
-    readonly property string checkKey: JSON.stringify([key, effort])
     property var options: []
     property string vision: "unknown"
     property bool toolSupport: false
@@ -139,17 +133,6 @@ QtObject {
             store.vision = store.ready && entries[0].vision === true ? "yes"
                 : entries.length && entries[0].vision === false ? "no" : "unknown"
             store.toolSupport = store.ready && entries[0].tools === true
-        }
-        function onCheckUpdate(text, done) {
-            store.checkReport = text
-            store.checksRunning = !done
-        }
-        function onCheckStatus(status) {
-            store.checkStatus = status
-            if (status.indexOf("Running ") === 0) store.checksRunning = true
-        }
-        function onCheckResume(caseNumber) {
-            store.resumeCase = caseNumber
         }
         function onCredentialsChanged(cloud, safeError) {
             if (!safeError && store.provider.cloud === cloud) store.refresh()

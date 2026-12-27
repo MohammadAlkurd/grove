@@ -5,7 +5,6 @@ Copies dedupe by size+sha256 inside their folder, never follow symlinks
 and rename atomically so a crash never leaves half a file."""
 import hashlib
 import os
-import shutil
 import tempfile
 from pathlib import Path
 

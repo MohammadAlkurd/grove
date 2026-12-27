@@ -16,7 +16,7 @@ Column {
     property bool adding: false
     property bool connecting: false
     property bool connected: false
-    property var offered: []        // tools from inspect: {name, description, supported}
+    property var offered: []        // tools from inspect: {name, description}
     property var picked: ({})       // tool name -> bool
     property string formError: ""
     property bool pasteMode: false
@@ -102,7 +102,7 @@ Column {
                     panel.connected = true
                     panel.offered = result.tools || []
                     const chosen = {}
-                    for (const tool of panel.offered) chosen[tool.name] = tool.supported
+                    for (const tool of panel.offered) chosen[tool.name] = true
                     panel.picked = chosen
                 }
             } else if (purpose.indexOf("test:") === 0) {
@@ -112,9 +112,8 @@ Column {
                     panel.testResult = "Failed: " + result.error
                 } else {
                     const tools = result.tools || []
-                    const yes = tools.filter(t => t.supported).length
                     panel.testResult = tools.length
-                        ? "Connected — " + yes + " of " + tools.length + " tool(s) usable: "
+                        ? "Connected — " + tools.length + " tool(s): "
                           + tools.map(t => t.name).join(", ")
                         : "Connected, but the server offers no tools."
                 }
@@ -460,9 +459,7 @@ Column {
                     required property var modelData
                     objectName: "offer-" + modelData.name
                     text: panel.readableTool(modelData.name)
-                    tip: modelData.supported ? (modelData.description || "")
-                        : "Uses a schema Grove cannot validate"
-                    enabled: !!modelData.supported
+                    tip: modelData.description || ""
                     checked: !!panel.picked[modelData.name]
                     onClicked: {
                         const next = Object.assign({}, panel.picked)

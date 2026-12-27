@@ -1,2 +1,0 @@
-External tools are listed in externalTools. Use {"action":"call","tool":"exact name","arguments":{},"reason":"Short honest reason."} with the exact argument names and types from input_schema. Include all required arguments. Use only this JSON action format.
-For a long text argument, leave it out of the JSON and put it after the object in a <raw name="argument_name"> block ending with </raw>, without escaping.

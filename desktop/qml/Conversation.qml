@@ -40,9 +40,6 @@ Item {
         }
         app.lastUsage = usage
     }
-    function scrollToReply() {
-        Qt.callLater(() => thread.contentY = Math.max(0, thread.contentHeight-thread.height))
-    }
     property int followIndex: -1
     function beginFollow() {
         followIndex = (app.chat.messages || []).length - 1
@@ -68,7 +65,6 @@ Item {
     }
     // ---- course memory: per-chat opt-in, provider-scoped consent enforced by the bridge ----
     property var courseInfo: ({})
-    property bool courseOpen: false
     property var liveInvocations: []
     property bool mcpOn: false
     property var mcpReview: ({})
@@ -107,7 +103,6 @@ Item {
         const next = !courseEnabled()
         localChat.setCourseEnabled(app.current, next, app.modelSettings.provider, app.modelSettings.model)
         refreshCourse()
-        courseOpen = next
     }
     Connections {
         target: typeof localChat === "undefined" ? null : localChat
@@ -543,7 +538,6 @@ Item {
                 id: enlargedImage
                 objectName: "enlargedSentImage"
                 anchors.fill: parent
-                readonly property bool imageReady: status === Image.Ready
                 source: sentImagePopup.picture.source || ""
                 fillMode: Image.PreserveAspectFit
                 smooth: true
@@ -971,255 +965,69 @@ Item {
         anchors { right: thread.right; bottom: thread.bottom; rightMargin: 14; bottomMargin: 6 }
         onJumping: pane.userScrolled()
     }
-    // ---- course memory strip: active records, misses, lesson, capture review ----
+    // ---- staged memory change: Apply/Discard sit outside the scroll area ----
     Rectangle {
         id: courseStrip
         objectName: "courseStrip"
-        visible: pane.courseEnabled() && !!(
-            (pane.courseInfo.records || []).length || (pane.courseInfo.misses || []).length
-            || pane.courseInfo.capture || pane.courseInfo.suggestion || pane.courseInfo.routeError
-            || (pane.courseInfo.lesson || []).length)
+        readonly property var capture: pane.courseEnabled() ? pane.courseInfo.capture : null
+        visible: !!capture
         anchors { horizontalCenter: parent.horizontalCenter; bottom: composer.top; bottomMargin: 6 }
         width: pane.columnWidth
-        height: visible ? Math.min(220, courseColumn.implicitHeight + 14 + (captureActions.visible ? captureActions.height + 13 : 0)) : 0
+        height: visible ? Math.min(220, captureCard.implicitHeight + 53) : 0
         color: app.inset; radius: 12; border.color: app.edge
         clip: true
         Flickable {
-        clip: true
-        anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
-        height: parent.height - (captureActions.visible ? captureActions.height + 13 : 0)
-        contentHeight: courseColumn.implicitHeight
-        boundsBehavior: Flickable.StopAtBounds
-        Column {
-            id: courseColumn
-            x: 10; y: 7; width: parent.width - 20; spacing: 6
-            Row {
-                visible: !pane.courseInfo.capture
-                spacing: 7; width: parent.width
-                Btn {
-                    objectName: "coursePanelToggle"
-                    symbol: pane.courseOpen ? "chevron-down" : "chevron-right"
-                    iconSize: 12; size: 12; gap: 5; pad: 6; height: 24
-                    fill: "transparent"; ink: app.muted
-                    text: {
-                        const info = pane.courseInfo
-                        const records = (info.records || []).length
-                        const misses = (info.misses || []).length
-                        let label = "Course memory · "
-                        if (info.routing) label += "searching…"
-                        else if (info.routeError) label += "lookup failed"
-                        else label += records ? records + " record" + (records === 1 ? "" : "s") : "no records"
-                        if (misses) label += " · " + misses + " missing"
-                        return label
-                    }
-                    onClicked: pane.courseOpen = !pane.courseOpen
-                }
-            }
-            // ---- formula/rule suggestion: visible even with the strip collapsed ----
+            clip: true
+            anchors { left: parent.left; right: parent.right; top: parent.top; bottom: captureActions.top; bottomMargin: 6 }
+            contentHeight: captureCard.implicitHeight + 7
+            boundsBehavior: Flickable.StopAtBounds
             Column {
-                objectName: "suggestionCard"
-                visible: !!pane.courseInfo.suggestion
-                width: parent.width; spacing: 5
+                id: captureCard
+                objectName: "captureCard"
+                x: 10; y: 7; width: parent.width - 20; spacing: 5
                 Txt {
                     width: parent.width; wrapMode: Text.Wrap; textFormat: Text.PlainText
-                    text: "Remember this formula or rule?"
+                    text: "Save to memory?"
                     size: 12; weight: Font.DemiBold
                 }
                 Txt {
-                    objectName: "suggestionText"
+                    objectName: "captureRequest"
+                    visible: !!(courseStrip.capture && courseStrip.capture.request)
                     width: parent.width; wrapMode: Text.Wrap; textFormat: Text.PlainText
-                    text: "\u201C" + (pane.courseInfo.suggestion || "") + "\u201D"
-                    size: 12; color: app.muted
-                }
-                Row {
-                    spacing: 8
-                    Btn {
-                        objectName: "suggestionAccept"
-                        text: "Plan save"; size: 12; ink: app.accentText; fill: app.green; over: app.pressedGreen
-                        implicitHeight: 26
-                        tip: "Plan capturing this verbatim into course memory. Nothing is saved before you review and Apply"
-                        onClicked: {
-                            localChat.decideSuggestion(app.current, app.modelSettings.provider, app.modelSettings.model, true)
-                            pane.courseOpen = true
-                            pane.refreshCourse()
-                        }
-                    }
-                    Btn {
-                        objectName: "suggestionDecline"
-                        text: "Not now"; size: 12; ink: app.muted
-                        implicitHeight: 26
-                        onClicked: {
-                            localChat.decideSuggestion(app.current, app.modelSettings.provider, app.modelSettings.model, false)
-                            pane.refreshCourse()
-                        }
-                    }
-                }
-            }
-            Column {
-                visible: pane.courseOpen
-                width: parent.width; spacing: 6
-                Txt {
-                    width: parent.width; wrapMode: Text.Wrap; textFormat: Text.PlainText
-                    visible: !!pane.courseInfo.selectionNote && !pane.courseInfo.routing
-                    text: pane.courseInfo.selectionNote || ""
+                    text: courseStrip.capture ? "Tutor asked: " + (courseStrip.capture.request || "") : ""
                     size: 12; color: app.muted
                 }
                 Repeater {
-                    model: pane.courseOpen ? (pane.courseInfo.records || []) : []
+                    model: courseStrip.capture ? (courseStrip.capture.proposal || []) : []
                     Column {
                         required property var modelData
+                        readonly property bool edit: !!(modelData.before && modelData.before !== "(empty)")
                         width: parent.width; spacing: 2
-                        property bool expand: false
-                        Row {
-                            spacing: 6
-                            Btn {
-                                objectName: "courseRecordToggle"
-                                symbol: "book-open"; iconSize: 12; size: 12; gap: 5; pad: 4; height: 22
-                                fill: "transparent"; ink: app.green
-                                text: modelData.title
-                                onClicked: parent.parent.expand = !parent.parent.expand
-                            }
+                        Txt {
+                            text: modelData.label || ((modelData.action || "") + " · " + (modelData.title || modelData.scope || ""))
+                            size: 12; color: app.green; textFormat: Text.PlainText
                         }
                         Txt {
-                            visible: parent.expand
+                            visible: parent.edit
                             width: parent.width - 12; leftPadding: 12
                             wrapMode: Text.Wrap; textFormat: Text.PlainText
-                            text: modelData.text || "(empty)"
+                            text: "Before: " + (modelData.before || "")
+                            size: 12; color: app.sine
+                        }
+                        Txt {
+                            width: parent.width - 12; leftPadding: 12
+                            wrapMode: Text.Wrap; textFormat: Text.PlainText
+                            text: (parent.edit ? "After: " : "") + (modelData.after || modelData.text || "")
                             size: 12; color: app.muted
                         }
                     }
                 }
-                Txt {
-                    visible: !!pane.courseInfo.routeError
-                    width: parent.width; wrapMode: Text.Wrap; textFormat: Text.PlainText
-                    text: "Course lookup failed: " + (pane.courseInfo.routeError || "")
-                    size: 12; color: app.sine
-                }
-                Repeater {
-                    model: pane.courseOpen ? (pane.courseInfo.misses || []) : []
-                    Txt {
-                        required property string modelData
-                        width: parent.width; wrapMode: Text.Wrap; textFormat: Text.PlainText
-                        text: "Missing rule: " + modelData + ". Supply it and the tutor can propose saving it"
-                        size: 12; color: app.sine
-                    }
-                }
-                Column {
-                    visible: (pane.courseInfo.lesson || []).length > 0
-                    width: parent.width; spacing: 3
-                    Repeater {
-                        model: pane.courseInfo.lesson || []
-                        Row {
-                            required property string modelData
-                            required property int index
-                            spacing: 6
-                            Glyph {
-                                size: 12; anchors.verticalCenter: parent.verticalCenter
-                                name: index + 1 < (pane.courseInfo.step || 1) ? "check" : index + 1 === (pane.courseInfo.step || 1) ? "arrow-right" : "ellipsis"
-                                tint: index + 1 === (pane.courseInfo.step || 1) ? app.green : app.muted
-                            }
-                            Txt {
-                                anchors.verticalCenter: parent.verticalCenter
-                                text: modelData; size: 12; textFormat: Text.PlainText
-                                color: index + 1 === (pane.courseInfo.step || 1) ? app.ink : app.muted
-                            }
-                        }
-                    }
-                }
             }
-                // ---- memory-agent review: visible even with the strip collapsed ----
-                Column {
-                    id: captureCard
-                    objectName: "captureCard"
-                    visible: !!pane.courseInfo.capture
-                    width: parent.width; spacing: 5
-                    property var capture: pane.courseInfo.capture
-                    Txt {
-                        width: parent.width; wrapMode: Text.Wrap; textFormat: Text.PlainText
-                        text: "Save to memory?"
-                        size: 12; weight: Font.DemiBold
-                    }
-                    Txt {
-                        objectName: "captureRequest"
-                        visible: !!(parent.capture && parent.capture.kind === "request" && parent.capture.request)
-                        width: parent.width; wrapMode: Text.Wrap; textFormat: Text.PlainText
-                        text: parent.capture ? "Tutor asked: " + (parent.capture.request || "") : ""
-                        size: 12; color: app.muted
-                    }
-                    Repeater {
-                        model: parent.capture ? (parent.capture.proposal || []) : []
-                        Column {
-                            required property var modelData
-                            width: parent.width; spacing: 2
-                            // every row expands by default: the learner must see the
-                            // full text being saved — creates included — before Apply
-                            property bool expand: true
-                            Row {
-                                spacing: 6
-                                Btn {
-                                    symbol: "pencil"; iconSize: 11; size: 12; gap: 5; pad: 4; height: 22
-                                    fill: "transparent"; ink: app.green
-                                    text: modelData.label || ((modelData.action || "") + " · " + (modelData.title || modelData.scope || ""))
-                                    onClicked: parent.parent.expand = !parent.parent.expand
-                                }
-                            }
-                            Txt {
-                                visible: parent.expand && !!(modelData.before && modelData.before !== "(empty)")
-                                width: parent.width - 12; leftPadding: 12
-                                wrapMode: Text.Wrap; textFormat: Text.PlainText
-                                text: "Before: " + (modelData.before || "")
-                                size: 12; color: app.sine
-                            }
-                            Txt {
-                                visible: parent.expand
-                                width: parent.width - 12; leftPadding: 12
-                                wrapMode: Text.Wrap; textFormat: Text.PlainText
-                                text: (modelData.before && modelData.before !== "(empty)" ? "After: " : "")
-                                    + (modelData.after || modelData.text || "")
-                                size: 12; color: app.muted
-                            }
-                        }
-                    }
-                    Txt {
-                        visible: !!(parent.capture && parent.capture.error)
-                        width: parent.width; wrapMode: Text.Wrap; textFormat: Text.PlainText
-                        text: parent.capture ? (parent.capture.error || "") : ""
-                        size: 12; color: app.sine
-                    }
-                    InvocationList {
-                        width: parent.width
-                        entries: parent.capture ? (parent.capture.invocations || []) : []
-                    }
-                    Row {
-                        spacing: 8
-                        visible: !!(captureCard.capture && !(captureCard.capture.proposal || []).length
-                                    && ["failed", "timeout"].indexOf(captureCard.capture.status || "") !== -1)
-                        Btn {
-                            objectName: "captureRetry"
-                            visible: !!(captureCard.capture && captureCard.capture.retryable)
-                            text: "Retry"; size: 12; ink: app.accentText; fill: app.green; over: app.pressedGreen
-                            implicitHeight: 26
-                            tip: "Continue the same memory request without discarding validated work"
-                            onClicked: { localChat.retryCapture(app.current, app.modelSettings.provider, app.modelSettings.model); pane.refreshCourse() }
-                        }
-                        Btn {
-                            objectName: "captureDismiss"
-                            text: "Dismiss"; size: 12; ink: app.sine
-                            implicitHeight: 26
-                            onClicked: { localChat.dismissCapture(app.current); pane.refreshCourse() }
-                        }
-                    }
-                }
         }
-        }
-        // ---- Apply/Discard are pinned OUTSIDE the scroll area: always fully
-        // visible while a proposal waits, never clipped by the 220px cap ----
         Row {
             id: captureActions
             anchors { left: parent.left; leftMargin: 10; bottom: parent.bottom; bottomMargin: 7 }
             spacing: 8
-            visible: !!(pane.courseInfo.capture && (pane.courseInfo.capture.proposal || []).length > 0)
-            height: visible ? 26 : 0
             Btn {
                 objectName: "captureApply"
                 text: "Apply"; size: 12; ink: app.accentText; fill: app.green; over: app.pressedGreen

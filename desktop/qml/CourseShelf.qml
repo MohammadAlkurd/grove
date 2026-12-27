@@ -210,9 +210,6 @@ FocusScope {
         linkReview = null; linkError = ""
     }
     property var pageDataCache: ({})
-    function pageData() {
-        return pageDataCache
-    }
     function refreshPage() {
         if (mode !== "reader" || !current.path) { pageDataCache = ({}); return }
         if (current.kind !== "text") { pageDataCache = ({}); return }

@@ -21,12 +21,20 @@ so no path ever crosses the model boundary in either direction.
 import asyncio
 import base64
 import hashlib
+import importlib.util
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
 from contextlib import AsyncExitStack
 from pathlib import Path
+
+try:
+    from desktop import mcp_config
+except ImportError:  # run as a script from desktop/
+    import mcp_config
 
 DISCOVERY_TIMEOUT = 12
 CALL_TIMEOUT = 25
@@ -35,11 +43,6 @@ MAX_SCHEMA = 4000
 MAX_ERROR_DETAIL = 1500
 MAX_PDF_BYTES = 20 * 1024 * 1024
 MAX_FILES_PER_CALL = 2
-
-
-def config_path():
-    root = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
-    return Path(root) / "grove" / "mcp.json"
 
 
 def documents_dir():
@@ -57,71 +60,21 @@ def documents_dir():
     return Path.home() / "Documents"
 
 
-def valid_url(url):
-    if not isinstance(url, str) or not url:
-        return False
-    match = re.match(r"^(https?)://([^/:]+)(?::\d+)?(/|$)", url)
-    if not match:
-        return False
-    scheme, host = match.group(1), match.group(2).lower().strip("[]")
-    if scheme == "https":
-        return True
-    return host in ("127.0.0.1", "localhost", "::1")
-
-
 def load_config():
+    """Valid configured servers only, plus the exact config bytes."""
     try:
-        raw = config_path().read_bytes()
+        raw = mcp_config.config_path().read_bytes()
     except OSError:
         return {}, b""
-    try:
-        data = json.loads(raw)
-    except ValueError:
-        return {}, raw
-    if not isinstance(data, dict) or not isinstance(data.get("mcpServers"), dict):
-        return {}, raw
-    servers = {}
-    for name, server in data["mcpServers"].items():
-        # strict shape: dotted server names would collide with the server.tool
-        # namespace, and malformed lists must never become substring allowlists
-        if not isinstance(name, str) or not name or "." in name:
-            continue
-        if not isinstance(server, dict):
-            continue
-        has_command = isinstance(server.get("command"), str) and bool(server.get("command"))
-        has_url = isinstance(server.get("url"), str) and bool(server.get("url"))
-        if has_command == has_url:
-            continue  # exactly one transport: both or neither is rejected
-        tools = server.get("tools") or []
-        if not (isinstance(tools, list) and all(isinstance(t, str) and t for t in tools)) or not tools:
-            continue
-        if has_command:
-            args, env_keys = server.get("args") or [], server.get("envKeys") or []
-            if not (isinstance(args, list) and all(isinstance(a, str) for a in args)):
-                continue
-            if not (isinstance(env_keys, list) and all(isinstance(k, str) for k in env_keys)):
-                continue
-        if has_url:
-            if not valid_url(server["url"]):
-                continue
-            header_keys = server.get("headerKeys") or {}
-            if not (isinstance(header_keys, dict) and all(
-                    isinstance(h, str) and isinstance(k, str) and h and k for h, k in header_keys.items())):
-                continue
-        servers[name] = server
-    return servers, raw
-
-
-def env_var_name(server_name, key):
-    """Namespaced per-server variable the helper receives secrets through —
-    two servers naming the same KEY never receive each other's value."""
-    return "GROVE_MCP_" + str(server_name).encode().hex().upper() + "__" + key
+    data, _error = mcp_config.read_config()
+    servers = (data or {}).get("mcpServers") or {}
+    return {n: s for n, s in servers.items() if not mcp_config.validate_server(n, s)}, raw
 
 
 def secret_value(server_name, key):
     """This server's own secret: the namespaced variable first, then a plain
     exported one (same value for everyone by definition)."""
-    return os.environ.get(env_var_name(server_name, key)) or os.environ.get(key, "")
+    return os.environ.get(mcp_config.env_var_name(server_name, key)) or os.environ.get(key, "")
 
 
 def secrets_of(config):
@@ -204,76 +157,6 @@ def tool_binding(raw_config, spec):
         raw_config + json.dumps(spec, sort_keys=True).encode()).hexdigest()
 
 
-def normalize_schema(schema):
-    """Collapse anyOf/oneOf of exactly [X, {"type":"null"}] (nullable marker) to
-    X, recursively. Anything else unsupported is left as-is and later omitted."""
-    if not isinstance(schema, dict):
-        return schema
-    out = dict(schema)
-    for union in ("anyOf", "oneOf"):
-        variants = out.get(union)
-        if isinstance(variants, list) and len(variants) == 2:
-            nulls = [v for v in variants if isinstance(v, dict) and v.get("type") == "null" and len(v) == 1]
-            others = [v for v in variants if v not in nulls]
-            if len(nulls) == 1 and len(others) == 1 and isinstance(others[0], dict):
-                collapsed = dict(others[0])
-                for key, value in out.items():
-                    if key != union and key not in collapsed:
-                        collapsed[key] = value
-                return normalize_schema(collapsed)
-    for key, value in out.items():
-        if key == "properties" and isinstance(value, dict):
-            out[key] = {k: normalize_schema(v) for k, v in value.items()}
-        elif key == "items":
-            out[key] = normalize_schema(value)
-    return out
-
-
-def _supported_shape(schema, depth=0):
-    """Mirror of the app's supported schema subset, for --inspect reporting."""
-    if depth > 4 or not isinstance(schema, dict):
-        return False
-    kind = schema.get("type")
-    if kind not in {"string", "integer", "number", "boolean", "null", "array", "object"}:
-        return False
-    allowed = {"type", "description", "properties", "required", "items", "enum",
-               "minItems", "maxItems", "minLength", "maxLength", "minimum", "maximum",
-               "additionalProperties"}
-    if not set(schema.keys()) <= allowed:
-        return False
-    if kind == "object":
-        properties = schema.get("properties", {})
-        if not isinstance(properties, dict):
-            return False
-        return all(_supported_shape(sub, depth + 1) for sub in properties.values())
-    if kind == "array":
-        items = schema.get("items")
-        return items is None or _supported_shape(items, depth + 1)
-    return True
-
-
-def _strip_meta(schema):
-    """Mirror of the app's meta stripping ($schema/title/default) so inspect
-    reports the same support verdict as the flow."""
-    if not isinstance(schema, dict):
-        return schema
-    out = {}
-    for key, value in schema.items():
-        if key in ("$schema", "title", "default"):
-            continue
-        if key == "properties" and isinstance(value, dict):
-            out[key] = {k: _strip_meta(v) for k, v in value.items()}
-        elif key == "items":
-            out[key] = _strip_meta(value)
-        else:
-            out[key] = value
-    return out
-
-
-def inspect_supported(schema):
-    return _supported_shape(_strip_meta(normalize_schema(schema)))
-
-
 # ---- PDF file extraction ----------------------------------------------------
 def sanitize_filename(name):
     # printable Unicode stays (an Arabic title must not become "document");
@@ -327,25 +210,16 @@ def write_pdf(blob, base_name, folder):
 
 
 def pdf_pages(path):
-    info = shutil_which("pdfinfo")
+    info = shutil.which("pdfinfo")
     if not info:
         return None
     try:
-        import subprocess
         result = subprocess.run([info, str(path)], capture_output=True, text=True, timeout=5)
         match = re.search(r"^Pages:\s+(\d+)", result.stdout, re.MULTILINE)
         if match:
             return int(match.group(1))
     except Exception:
         pass
-    return None
-
-
-def shutil_which(binary):
-    for folder in os.environ.get("PATH", "/usr/bin:/bin").split(":"):
-        candidate = Path(folder) / binary
-        if candidate.is_file() and os.access(candidate, os.X_OK):
-            return str(candidate)
     return None
 
 
@@ -472,7 +346,7 @@ async def discover(config, raw_config, secrets, stack):
             for tool in listing.tools:
                 if tool.name not in (server.get("tools") or []):
                     continue  # configured allowlist only, exact names
-                schema = normalize_schema(tool.inputSchema if isinstance(tool.inputSchema, dict) else {})
+                schema = tool.inputSchema if isinstance(tool.inputSchema, dict) else {}
                 description = (tool.description or "")[:600]
                 # discovery metadata is untrusted server output: a tool that
                 # leaks a configured secret never becomes visible at all
@@ -493,9 +367,7 @@ async def discover(config, raw_config, secrets, stack):
 async def run():
     config, raw_config = load_config()
     secrets = secrets_of(config)
-    try:
-        from mcp import ClientSession, StdioServerParameters  # noqa: F401
-    except ImportError:
+    if importlib.util.find_spec("mcp") is None:
         emit({"tools": [], "error": "MCP support is not installed."})
         return
     async with AsyncExitStack() as stack:
@@ -565,29 +437,12 @@ async def inspect_one():
         return
     name = entry.get("name")
     server = {key: value for key, value in entry.items() if key != "name"}
-    if not isinstance(name, str) or not name or "." in name:
-        emit({"error": "Server names must be nonempty and contain no dots."})
+    secrets = secrets_of({name: server})
+    problem = mcp_config.validate_server(name, dict(server, tools=["any"]))
+    if problem:
+        emit({"error": problem})
         return
-    secrets = []
-    for key in server.get("envKeys") or []:
-        value = secret_value(name, key)
-        if value:
-            secrets.append(value)
-    for key in (server.get("headerKeys") or {}).values():
-        value = secret_value(name, key)
-        if value:
-            secrets.append(value)
-    has_command = isinstance(server.get("command"), str) and bool(server.get("command"))
-    has_url = isinstance(server.get("url"), str) and bool(server.get("url"))
-    if has_command == has_url:
-        emit({"error": "Give either a command or a URL, not both."})
-        return
-    if has_url and not valid_url(server["url"]):
-        emit({"error": "Only https URLs (http only on localhost)."})
-        return
-    try:
-        from mcp import ClientSession  # noqa: F401
-    except ImportError:
+    if importlib.util.find_spec("mcp") is None:
         emit({"error": "MCP support is not installed."})
         return
     try:
@@ -601,8 +456,7 @@ async def inspect_one():
                 description = (tool.description or "")[:600]
                 if contains_secret(json.dumps(schema) + description, secrets):
                     continue
-                tools.append({"name": tool.name, "description": description,
-                              "supported": inspect_supported(schema)})
+                tools.append({"name": tool.name, "description": description})
             emit({"tools": tools})
     except Exception as error:
         emit({"error": safe_error(error, secrets)})
