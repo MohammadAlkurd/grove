@@ -692,6 +692,19 @@ class ThinkingContinuityTest(LoopFilesTest):
         posts = self.step_posts(written)[before:]
         self.assertNotIn("interruptedThinking", self.context_of(posts[0]))
 
+    def test_first_step_overflow_retries_without_planner_thinking(self):
+        written = []
+        server = make_loop_server(written, steps=[READY, READY], overflow_steps={1})
+        server.intent_thinking = "The learner requested a PDF."
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.send(server)
+        self.assertEqual(self.wait_terminal(), "finished")
+        first, retry = self.step_contexts(written)
+        self.assertEqual(first["plannerThinking"], server.intent_thinking)
+        self.assertNotIn("plannerThinking", retry)
+        self.assertEqual(len(server.intent_posts), 1)
+
     def test_overflow_drops_thinking_retries_once_then_user_message(self):
         written = []
         steps = [self.call_with_thinking("deep thinking here"), READY, READY]

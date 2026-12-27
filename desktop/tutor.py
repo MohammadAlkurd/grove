@@ -2668,8 +2668,6 @@ class CourseMemory(QObject):
                 if state.get("interrupted_thinking") and not state.get("interrupted_used"):
                     state["interrupted_used"] = True  # exactly once, then discarded
                     context["interruptedThinking"] = state["interrupted_thinking"]
-            if state.get("overflow_retried"):
-                pass  # thinking deliberately dropped on the overflow retry pass
             tools = [] if preference_only else external_tools()
             if tools:
                 context["externalTools"] = tools
@@ -3653,11 +3651,9 @@ class CourseMemory(QObject):
                         self.changed.emit()
                         dispatch()
                         return
-                    if (_is_context_overflow(stderr) and state.get("keep_thinking")
-                            and not state.get("overflow_retried")
-                            and (state.get("interrupted_thinking") or any(
-                                str(r.get("label", "")).startswith("Step ") and r.get("thinking")
-                                for r in activity))):
+                    if (_is_context_overflow(stderr) and not state.get("overflow_retried")
+                            and any(key in context for key in
+                                    ("plannerThinking", "earlierThinking", "interruptedThinking"))):
                         # the carried thinking may be what tipped the context over:
                         # drop it and retry this same step once — never summarising
                         state["overflow_retried"] = True
