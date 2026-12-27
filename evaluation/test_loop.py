@@ -324,9 +324,9 @@ class LoopTest(unittest.TestCase):
         self.addCleanup(server.shutdown)
         provider = self.provider(server)
         self.bridge.setCourseEnabled(0, True, provider, "demo")
-        for records, attached in (("none", False), ("none", True), ("read", False), ("read", True)):
-            with self.subTest(records=records, attached=attached):
-                server.intent = {"records": records, "document": "read"}
+        for lookup, attached in (("none", False), ("none", True), ("read", False), ("read", True)):
+            with self.subTest(lookup=lookup, attached=attached):
+                server.intent = {"noteLookup": lookup, "document": "read"}
                 written.clear()
                 self.terminal.clear()
                 question = "Where did I put the spare thermometer according to my Orion lab notes?"
@@ -478,7 +478,7 @@ class LoopTest(unittest.TestCase):
                  json.dumps({"action": "ready", "keep": [note["id"]], "reason": "course and web both apply"})]
         written = []
         server = make_loop_server(written, steps=steps)
-        server.intent = {"web": "search", "records": "read"}
+        server.intent = {"web": "search", "noteLookup": "read"}
         self.addCleanup(server.shutdown)
         self.send(server, question="amber readings online and in my notes", consent=True)
         self.wait_for(lambda: self.bridge.mcpReview() or None, "review")
@@ -534,7 +534,7 @@ class LoopTest(unittest.TestCase):
             READY])
         self.addCleanup(server2.shutdown)
         # same port impossible — update consent to the new server
-        server2.intent = {"records": "read", "services": ["web"]}
+        server2.intent = {"noteLookup": "read", "services": ["web"]}
         self.bridge.setCourseEnabled(0, True, self.provider(server2), "demo")
         self.terminal.clear()
         self.bridge.send({"provider": self.provider(server2), "model": "demo", "mode": "normal",
@@ -622,7 +622,7 @@ class LoopTest(unittest.TestCase):
         steps = [call_step(), json.dumps({"action": "open", "ids": [note["id"]]}),
                  json.dumps({"action": "ready", "keep": [note["id"]]})]
         server = make_loop_server(written, steps=steps)
-        server.intent = {"web": "search", "records": "read"}
+        server.intent = {"web": "search", "noteLookup": "read"}
         self.addCleanup(server.shutdown)
         self.send(server, question="Search online and check my Amber course convention.", consent=True)
         self.wait_for(self.bridge.mcpReview, "web search approval")
@@ -1347,7 +1347,7 @@ class LoopTest(unittest.TestCase):
         steps = [json.dumps({"action": "open", "ids": [note["id"]], "reason": "read it"}),
                  json.dumps({"action": "open", "ids": [note["id"]], "reason": "read it again"})]
         server = make_loop_server(written, steps=steps)
-        server.intent = {"records": "read"}
+        server.intent = {"noteLookup": "read"}
         self.addCleanup(server.shutdown)
         self.send(server, mcp=False, consent=True)
         self.assertEqual(self.wait_terminal(), "finished")

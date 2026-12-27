@@ -4163,7 +4163,7 @@ class CourseMemory(QObject):
                 finish({}, error)
                 return
             intent = result
-            if course and (not intent or intent.read or intent.writable or intent.records == "read"):
+            if course and (not intent or intent.read or intent.writable or intent.note_lookup):
                 standalone = not (images or shelf) and question == _typed_question(question)
                 lookup.update(self._topic_lookup(question, None if images else messages, standalone=standalone))
             if intent:
@@ -4173,7 +4173,7 @@ class CourseMemory(QObject):
                 # Some models classify a saved note as a document. Let
                 # already matched course records participate in selection
                 # alongside the PDF, even when the document is missing.
-                notes_requested = course and (intent.records == "read"
+                notes_requested = course and (intent.note_lookup
                                               or (intent.read and bool(lookup.get("knowledge"))))
                 linked_book = intent.read and not shelf_items and course and self._memory.book_ref_entries()
                 ongoing_lesson = (not intent.needs_tools and not intent.read and

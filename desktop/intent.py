@@ -9,7 +9,8 @@ from desktop.memory import SCOPE_NODES
 _PIN_ACTIONS = ("add", "replace", "reset", "clear", "uncertain")
 _PIN_TARGETS = (*SCOPE_NODES, "current")
 _CHOICES = {
-    "records": ("none", "write", "read", "cancel"),
+    "records": ("none", "write", "cancel"),
+    "noteLookup": ("none", "read"),
     "web": ("none", "search"),
     "document": ("none", "read", "whole"),
 }
@@ -28,6 +29,7 @@ class Intent:
     pin_actions: tuple[tuple[str, str], ...] = ()
     record_request: str = ""
     services: tuple[str, ...] = ()
+    note_lookup: bool = False
     preference_from_history: bool = False
 
     @property
@@ -40,7 +42,7 @@ class Intent:
         jobs = []
         if self.read:
             jobs.append("document reader")
-        if self.records == "read":
+        if self.note_lookup:
             jobs.append("memory reader")
         if self.web:
             jobs.append("web researcher")
@@ -225,6 +227,7 @@ def _parse(reply, choices, mode, ranges, spans, question, schema):
     return Intent(scopes=tuple(actions), pin_actions=tuple(actions.items()),
                   preference_from_history=any(item.get("source") == "exchange" for item in data["preferences"]),
                   record_request=record_request, services=tuple(dict.fromkeys(services)),
+                  note_lookup=data["noteLookup"] == "read",
                   records=data["records"], web=data["web"] == "search",
                   read=read, ranges=tuple(ranges) if read else (), clarification=clarification,
                   delivery=data.get("delivery", "none"), whole_document=document == "whole")

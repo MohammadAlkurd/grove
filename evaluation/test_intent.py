@@ -6,7 +6,7 @@ from desktop.intent import Intent, IntentResolver, classification_text
 
 
 def result(**values):
-    return json.dumps({"preferences": [], "records": "none", "web": "none",
+    return json.dumps({"preferences": [], "records": "none", "noteLookup": "none", "web": "none",
                        "document": "none", **values})
 
 
@@ -58,7 +58,7 @@ class IntentTest(unittest.TestCase):
         self.assertEqual(intent.scopes, ("guide", "all"))
         self.assertEqual(intent.records, "write")
         self.assertTrue(intent.writable)
-        self.assertFalse(self.resolve("Where did I keep my data?", result(records="read")).writable)
+        self.assertFalse(self.resolve("Where did I keep my data?", result(noteLookup="read")).writable)
 
     def test_scopes_and_operations_come_from_the_classifier(self):
         for question in ("Clear the shared preference and always give hints in Normal",
@@ -83,6 +83,7 @@ class IntentTest(unittest.TestCase):
         for question, expected in cases:
             with self.subTest(question=question):
                 reply = result(delivery=expected.delivery, records=expected.records,
+                               noteLookup="read" if expected.note_lookup else "none",
                                recordRequests=expected.record_request.splitlines())
                 actual = self.resolve(question, reply, pdf_creator=True)
                 self.assertEqual(actual, expected)
@@ -90,11 +91,12 @@ class IntentTest(unittest.TestCase):
 
     def test_unused_export_excerpts_cannot_block_reading_or_request_a_write(self):
         question = "Where do my lab notes say the spare thermometer goes?"
-        for records in ("read", "none", "cancel"):
-            with self.subTest(records=records):
-                reply = result(delivery="none", records=records, recordRequests=[question])
+        for records, note_lookup in (("none", True), ("none", False), ("cancel", False), ("cancel", True)):
+            with self.subTest(records=records, note_lookup=note_lookup):
+                reply = result(delivery="none", records=records,
+                               noteLookup="read" if note_lookup else "none", recordRequests=[question])
                 intent = self.resolve(question, reply, pdf_creator=True)
-                self.assertEqual(intent, Intent(records=records))
+                self.assertEqual(intent, Intent(records=records, note_lookup=note_lookup))
                 self.assertFalse(intent.writable)
                 self.assertEqual(len(self.calls), 1)
 
@@ -122,6 +124,13 @@ class IntentTest(unittest.TestCase):
         self.assertEqual(intent, Intent(records="cancel", web=True, read=True, ranges=((5, 7),)))
         self.assertFalse(intent.writable)
         self.assertFalse(Intent(scopes=("guide",), records="cancel").writable)
+
+    def test_note_lookup_is_independent_of_storage_cancellation(self):
+        intent = self.resolve("Don't save anything; look up my note about the lab.",
+                              result(records="cancel", noteLookup="read"))
+        self.assertEqual(intent, Intent(records="cancel", note_lookup=True))
+        self.assertIn("memory reader", intent.roles)
+        self.assertFalse(intent.writable)
 
     def test_physical_bounds_and_gaps_come_from_the_learner(self):
         for text, expected in [
@@ -183,8 +192,8 @@ class IntentTest(unittest.TestCase):
 
     def test_compatible_endpoint_without_structured_output(self):
         intent = self.resolve("What did we measure?", ("", "The provider returned HTTP 422."),
-                              "```json\n" + result(records="read") + "\n```")
-        self.assertEqual(intent.records, "read")
+                              "```json\n" + result(noteLookup="read") + "\n```")
+        self.assertTrue(intent.note_lookup)
         self.assertTrue(self.calls[0][1])
         self.assertIsNone(self.calls[1][1])
 

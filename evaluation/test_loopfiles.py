@@ -123,7 +123,7 @@ class LoopFilesTest(unittest.TestCase):
                 self.assertTrue(self.bridge.downloadDestination("Exam", "pdf").isEmpty())
 
     def send(self, server, question="make a pdf of the fraction notes", mcp=True, consent=False, mode="normal"):
-        server.intent = {"delivery": "file", "records": "read" if consent else "none"}
+        server.intent = {"delivery": "file", "noteLookup": "read" if consent else "none"}
         # course memory defaults ON: tests that don't opt in opt out explicitly
         self.bridge.setCourseEnabled(0, bool(consent), self.provider(server), "demo")
         self.terminal.clear()
