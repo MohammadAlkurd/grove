@@ -21,6 +21,9 @@ def serve_intent(handler, body):
     handler.send_response(200)
     handler.send_header("Content-Type", "text/event-stream")
     handler.end_headers()
-    chunk = json.dumps({"choices": [{"delta": {"content": json.dumps(reply)}, "finish_reason": "stop"}]})
+    delta = {"content": json.dumps(reply)}
+    if getattr(server, "intent_thinking", ""):
+        delta["reasoning_content"] = server.intent_thinking
+    chunk = json.dumps({"choices": [{"delta": delta, "finish_reason": "stop"}]})
     handler.wfile.write(("data: " + chunk + "\n\n").encode())
     return True

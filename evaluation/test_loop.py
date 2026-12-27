@@ -283,9 +283,13 @@ class LoopTest(unittest.TestCase):
                           "messages": [{"role": "user", "content": "Find the latest amber readings."}]})
         self.assertEqual(self.wait_terminal(), "finished")
         planner, = server.intent_posts
+        planner_wire = json.dumps(planner)
         self.assertIn("Grove's planner", planner["messages"][0]["content"])
+        self.assertIn("Unrelated handout", planner_wire)
+        self.assertIn("metadata only", planner_wire)
+        self.assertNotIn(str(self.xdg / "handout.pdf"), planner_wire)
         self.assertNotIn("tools", planner)
-        self.assertNotIn(str(self.server_script), json.dumps(planner))
+        self.assertNotIn(str(self.server_script), planner_wire)
         first, retry = self.step_posts(written)
         context = self.context_of(first)
         self.assertEqual(context["roles"], ["service operator"])
@@ -448,6 +452,7 @@ class LoopTest(unittest.TestCase):
         written = []
         server = make_loop_server(written, steps=[call_step(), READY])
         server.intent = {"web": "search"}
+        server.intent_thinking = "The request needs live evidence."
         self.addCleanup(server.shutdown)
         self.send(server, question="search online for amber readings", consent=True)
         review = self.wait_for(lambda: self.bridge.mcpReview() or None, "review")
@@ -461,6 +466,7 @@ class LoopTest(unittest.TestCase):
         self.bridge.decideMcp("once")
         self.assertEqual(self.wait_terminal(), "finished")
         first = self.context_of(self.step_posts(written)[0])
+        self.assertEqual(first.get("plannerThinking"), "The request needs live evidence.")
         self.assertIn("externalTools", first)
         steps = self.step_posts(written)
         self.assertNotIn("already returned sources", steps[0]["messages"][-1]["content"])

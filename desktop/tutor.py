@@ -2167,7 +2167,7 @@ class CourseMemory(QObject):
             "key": key, "generation": 0, "events": [], "done": done,
             "miss_count_at_start": len(chat.misses), "think": think,
             "course": bool(course), "mcp": bool(mcp), "flow": flow,
-            "steps": [], "assistant_steps": [], "ext_records": [], "ext_counter": 0,
+            "steps": [], "assistant_steps": [], "planner_thinking": "", "ext_records": [], "ext_counter": 0,
             "calls_used": 0, "declined_tools": declined_tools if declined_tools is not None else set(),
             "call_history": [],
             "stage": None, "stage_rejections": 0, "model_calls": 0, "native_tools": bool(native_tools),
@@ -2663,6 +2663,8 @@ class CourseMemory(QObject):
                     carried.pop(0)
                 if carried:
                     context["earlierThinking"] = carried
+                if state.get("planner_thinking"):
+                    context["plannerThinking"] = state["planner_thinking"]
                 if state.get("interrupted_thinking") and not state.get("interrupted_used"):
                     state["interrupted_used"] = True  # exactly once, then discarded
                     context["interruptedThinking"] = state["interrupted_thinking"]
@@ -4009,8 +4011,20 @@ class CourseMemory(QObject):
                     "context": "{}", "messages": messages, "think": think,
                     "vision": state.get("vision", "unknown")}
             if mode == "intent":
-                turn["context"] = json.dumps({"pdfCreator": pdf_creator, "services": services,
-                                              "course": course, "shelf": bool(shelf_items)})
+                artifacts = [{"title": item["title"], "kind": item["kind"],
+                              "pages": item["count"], "location": "shelf"}
+                             for item in shelf_items]
+                if course and self._memory:
+                    artifacts += [{"title": str(entry.get("title") or "")[:120],
+                                   "kind": "document", "location": "library"}
+                                  for entry in self._memory.book_ref_entries()
+                                  if str(entry.get("title") or "").strip()]
+                artifacts = artifacts[:8]
+                context = {"pdfCreator": pdf_creator, "services": services,
+                           "course": course, "shelf": bool(shelf_items)}
+                if artifacts:
+                    context["artifacts"] = artifacts
+                turn["context"] = json.dumps(context)
             if schema is not None:
                 turn["intent_schema"] = schema
 
@@ -4212,6 +4226,10 @@ class CourseMemory(QObject):
                 finish({}, error)
                 return
             intent = result
+            planner_rows = [row for row in activity
+                            if row.get("label") == "Intent" and not row.get("running") and row.get("thinking")]
+            if planner_rows:
+                state["planner_thinking"] = planner_rows[-1]["thinking"][-THINKING_CARRY_CHARS:]
             if course and (not intent or intent.read or intent.writable or intent.note_lookup):
                 standalone = not (images or shelf) and question == _typed_question(question)
                 lookup.update(self._topic_lookup(question, None if images else messages, standalone=standalone))
