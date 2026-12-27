@@ -13,6 +13,7 @@ import time
 from pathlib import Path
 
 import jsonschema
+from referencing import Registry
 from PySide6.QtCore import QObject, QProcess, Property, Signal, Slot
 
 from desktop import books
@@ -382,7 +383,11 @@ class Agent(QObject):
         spec = self.tools.get(name)
         if spec is None:
             return done(f"Unknown tool {name}. Available: {', '.join(self.tools)}.")
-        problem = next(jsonschema.Draft202012Validator(spec["input_schema"]).iter_errors(args), None)
+        try:  # an empty registry: schema $refs never trigger network fetches
+            validator = jsonschema.Draft202012Validator(spec["input_schema"], registry=Registry())
+            problem = next(validator.iter_errors(args), None)
+        except Exception:
+            return done(f"{name} has a tool schema Grove cannot check.")
         if problem:
             where = "/".join(map(str, problem.absolute_path))
             return done(f"Invalid arguments: {where + ': ' if where else ''}{problem.message}. "
