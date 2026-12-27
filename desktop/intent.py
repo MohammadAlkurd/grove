@@ -173,7 +173,12 @@ def _pin_actions(items, mode, fields):
         scope = item["scope"]
         if scope == "current":
             scope = mode
-        if scope not in SCOPE_NODES or scope in actions:
+        if scope in actions:
+            raise ValueError(
+                f"Scope {scope} appears twice. Describe its final change in one action. "
+                "A reset already includes the new defaults. Keep other requested scopes."
+            )
+        if scope not in SCOPE_NODES:
             raise ValueError("Choose a single action per valid preference scope.")
         actions[scope] = item["action"]
     return actions

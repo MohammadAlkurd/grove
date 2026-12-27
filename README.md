@@ -18,6 +18,14 @@ Grove is a Linux desktop app for experimenting with model-independent tutoring h
 
 Grove is experimental. **Multi-step planning is a weakness.** The planner can assign several jobs in one turn, but a small model may skip a job or mix up the outputs. For more reliable results, ask for one job per message. For example, ask for a summary of pages 2–3, check the citations, then ask for a quiz PDF based on that summary. Request any change to course memory separately.
 
+### Gemma 4 26B A4B with the specialist planner
+
+With Ollama at temperature 0 and thinking off, Gemma matched the expected routing on **18/20** requests from the earlier set, up from **16/20** before the final prompt revision. It scored **11/16** on a second set. These checks covered preference destinations, course records, web search, document scope and pages, clarification and file delivery. They stopped before tool execution and did not grade the exact preference edits.
+
+On the first set, Gemma split a Guide reset and its new default into two edits for the same destination. Grove asked for clarification. A PDF plus a folder also triggered an extra chat reply in the plan. On the second set, three misses selected the whole document. The other two treated a one-time hint as a preference and chose a note lookup when the request also forbade saving. The planner has a single field for reading records and cancelling writes, so it cannot express both at once.
+
+In separate live checks, Gemma cited the correct readings on pages 2–3, retrieved a saved lab note and created a two-question exam with the correct answers on a separate page.
+
 ### Earlier local baseline
 
 These measurements predate the switch to job-specific prompts. Each model ran the same 20 requests through Ollama at temperature 0 with thinking off. A request passed when the entire routing decision matched the expected one, including any page selection, preference destination and file delivery choice. The test stopped before tool execution.
