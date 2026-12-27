@@ -1993,11 +1993,13 @@ class ChatBridge(QObject):
         self.streamReset.emit()
 
     def _agent_failed(self, agent, error):
+        agent.deleteLater()
         if agent is self._agent:
             self._agent = None
             self.failed.emit(error)
 
     def _agent_finished(self, agent, event):
+        agent.deleteLater()
         if agent is not self._agent:
             return
         self._agent = None
