@@ -36,7 +36,6 @@ TEXT_SIZE_CAP = 5 * 1024 * 1024
 _chunk_cache = {}
 
 
-
 def _chunk(text, target=TEXT_TARGET, hard=TEXT_HARD_MAX):
     """Split plain text/Markdown into virtual pages cut at the whitespace
     character nearest to `target` (either side), never beyond `hard`. A page
@@ -71,11 +70,6 @@ def _chunk(text, target=TEXT_TARGET, hard=TEXT_HARD_MAX):
         while pos < n and text[pos] in " \t\n\r":
             pos += 1
     return pages or [(0, "")]
-
-
-def chunk_text(text, target=TEXT_TARGET, hard=TEXT_HARD_MAX):
-    """Page texts only; see _chunk for the cutting rules."""
-    return [page for _start, page in _chunk(text, target, hard)]
 
 
 def _text_pages(path):
@@ -299,23 +293,6 @@ def render_page_png(path, page, width):
         return png
     finally:
         document.close()
-
-
-def parse_pages(value):
-    """12, "12", "12-14", "12,13,14" or [12, 13] as ordered unique page numbers; [] if malformed."""
-    parts = value if isinstance(value, list) else str(value).split(",") if isinstance(value, str) else [value]
-    pages = []
-    for part in parts:
-        if isinstance(part, float) and part.is_integer():
-            part = int(part)
-        match = re.fullmatch(r"\s*(\d{1,6})\s*(?:[-–]\s*(\d{1,6})\s*)?", str(part))
-        if isinstance(part, bool) or not match:
-            return []
-        first, last = int(match[1]), int(match[2] or match[1])
-        if last < first:
-            return []
-        pages.extend(range(first, min(last, first + 19) + 1))
-    return list(dict.fromkeys(pages))
 
 
 def read_page(path, page, visual=False):

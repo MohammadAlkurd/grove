@@ -1,2 +1,0 @@
-Use only the tools listed for this step, even if earlier replies describe different availability. Match the declared schema and send only what the request needs. Never send personal details, saved notes or textbook passages outside this computer. Only tools marked local run here.
-Respect declined calls. Use results in externalRecords as evidence. If lastToolError reports a failure, correct the cause before retrying or finish with the available evidence. Never invent sources or links.

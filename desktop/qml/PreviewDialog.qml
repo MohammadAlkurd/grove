@@ -263,29 +263,8 @@ FocusScope {
         id: settings
         Column {
             spacing: 14
-            property var revealTarget: null
             objectName: "settingsPage"
             readonly property var store: app.modelSettings
-            function revealChecks(section) {
-                revealTarget = section
-                revealTimer.restart()
-            }
-            Timer {
-                id: revealTimer
-                interval: 60; repeat: true
-                property int ticks: 0
-                onTriggered: {
-                    const section = parent.revealTarget
-                    if (!section) { stop(); return }
-                    const p = section.mapToItem(settingsFlickable.contentItem, 0, 0)
-                    const bottom = p.y + section.height
-                    const maxY = Math.max(0, settingsFlickable.contentHeight - settingsFlickable.height)
-                    settingsFlickable.contentY = Math.max(0, Math.min(bottom - settingsFlickable.height, maxY))
-                    ticks += 1
-                    if (ticks >= 8) { stop(); ticks = 0 }
-                }
-                onRunningChanged: if (running) ticks = 0
-            }
             ProviderPicker {
                 width: parent.width
                 editingMemory: app.memoryActive && !app.modelSettings.prefs.shared
@@ -296,111 +275,6 @@ FocusScope {
                 text: "Tools"
                 hint: "Search, PDFs, MCP servers"
                 onClicked: app.dialog = "tools"
-            }
-            Column {
-                width: parent.width; spacing: 8
-                property bool open: false
-                Btn {
-                    objectName: "testModelToggle"
-                    width: parent.width; start: true
-                    symbol: "check-check"
-                    text: "Test this model"
-                    trailing: parent.open ? "chevron-down" : "chevron-right"
-                    ink: app.muted
-                    onClicked: {
-                        parent.open = !parent.open
-                        if (parent.open) revealChecks(checksSection)
-                    }
-                }
-                Column {
-                    id: checksSection
-                    visible: parent.open
-                    width: parent.width; spacing: 6
-                Column {
-                    width: parent.width; spacing: 6
-                    Txt { text: "Prompt checks"; weight: Font.DemiBold; size: 15 }
-                    Txt {
-                        objectName: "promptCheckStatus"
-                        width: parent.width; elide: Text.ElideRight; textFormat: Text.PlainText
-                        text: store.checkStatus; visible: text.length > 0
-                        color: store.checksRunning ? app.green : app.muted; size: 13
-                    }
-                    Txt {
-                        width: parent.width; elide: Text.ElideRight
-                        text: store.model + "  ·  " + store.provider.name + "  ·  Effort: " + store.label(store.effort)
-                        color: app.muted; size: 13
-                    }
-                    Txt {
-                        width: parent.width; wrapMode: Text.Wrap; color: app.muted; size: 13
-                        lineHeight: 1.2; textFormat: Text.PlainText
-                        text: "Sends six sample questions, none of your data."
-                    }
-                    Row {
-                        spacing: 8
-                        Btn {
-                            objectName: "resumePromptChecks"
-                            text: "Resume from case " + store.resumeCase
-                            visible: store.resumeCase > 0 && store.runKey === store.checkKey
-                            enabled: app.pendingChat === -1 && !store.checksRunning && store.ready
-                            implicitHeight: 32; size: 13; ink: app.green
-                            onClicked: {
-                                store.checkStatus = "Running..."
-                                store.checksRunning = true
-                                revealChecks(checksSection)
-                                localChat.resumeChecks(store.provider, store.model, store.effort)
-                            }
-                        }
-                        Btn {
-                            objectName: "runPromptChecks"
-                            text: store.checksRunning ? (store.checkStatus || "Running...") : (store.resumeCase > 0 && store.runKey === store.checkKey) ? "Start over" : "Run 6 prompt checks"
-                            symbol: "check-check"; fill: app.green; ink: app.accentText; over: app.pressedGreen
-                            implicitHeight: 32; size: 13
-                            enabled: app.pendingChat === -1 && !store.checksRunning && store.ready
-                            onClicked: {
-                                store.checkReport = ""
-                                store.checkStatus = "Running..."
-                                store.checksRunning = true
-                                revealChecks(checksSection)
-                                store.runKey = store.checkKey
-                                localChat.startChecks(store.provider, store.model, store.effort)
-                            }
-                        }
-                        Btn {
-                            objectName: "copyPromptChecks"
-                            text: "Copy results"; visible: store.checkReport.length > 0; ink: app.green
-                            implicitHeight: 32; size: 13
-                            onClicked: {
-                                checkOutput.selectAll()
-                                checkOutput.copy()
-                                checkOutput.deselect()
-                                app.toast("Prompt check results copied")
-                            }
-                        }
-                        Btn {
-                            objectName: "stopPromptChecks"
-                            text: "Stop"; visible: store.checksRunning; ink: app.sine
-                            implicitHeight: 32; size: 13
-                            onClicked: localChat.stopChecks()
-                        }
-                    }
-                    ScrollView {
-                        id: checksScroll
-                        objectName: "promptCheckScroll"
-                        width: parent.width; height: 168; clip: true
-                        visible: store.checksRunning || store.checkReport.length > 0
-                        TextArea {
-                            id: checkOutput
-                            objectName: "promptCheckOutput"
-                            width: checksScroll.availableWidth
-                            text: store.checkReport
-                            readOnly: true; selectByMouse: true
-                            wrapMode: TextEdit.Wrap; textFormat: TextEdit.PlainText
-                            color: app.ink; font.family: app.sans; font.pixelSize: 13
-                            background: Rectangle { color: app.inset; border.color: app.line; radius: 9 }
-                        }
-                    }
-                }
-                }
             }
             Rectangle { width: parent.width; height: 1; color: app.line }
             Column {

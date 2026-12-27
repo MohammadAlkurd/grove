@@ -1,0 +1,180 @@
+"""Unified agent harness: planner guide, native tool loop, bounded page reads,
+staged memory, JSON fallback. A scripted OpenAI-compatible server plays the model."""
+import json
+import os
+import tempfile
+import threading
+import time
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+os.environ.setdefault("QT_QUICK_BACKEND", "software")
+from PySide6.QtWidgets import QApplication  # noqa: E402
+
+from desktop.memory import PinnedMemory  # noqa: E402
+
+APP = QApplication.instance() or QApplication([])
+
+
+def make_server(script, written):
+    """script items: {"text": str, "think": str} or {"call": (name, args), "think": str}."""
+    class Mock(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(json.dumps({"data": [{"id": "demo"}]}).encode())
+
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            written.append(body)
+            step = script.pop(0) if script else {"text": "done"}
+            deltas = []
+            if step.get("think"):
+                deltas.append({"reasoning_content": step["think"]})
+            if "call" in step:
+                name, args = step["call"]
+                deltas.append({"tool_calls": [{"index": 0, "id": "x", "function": {
+                    "name": name, "arguments": json.dumps(args)}}]})
+            else:
+                deltas.append({"content": step["text"]})
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            for i, delta in enumerate(deltas):
+                last = i == len(deltas) - 1
+                chunk = {"choices": [{"delta": delta, "finish_reason": "stop" if last else None}]}
+                self.wfile.write(("data: " + json.dumps(chunk) + "\n\n").encode())
+            self.wfile.flush()
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Mock)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
+class AgentTest(unittest.TestCase):
+    def setUp(self):
+        from desktop.grove import ChatBridge
+        self.tmp = tempfile.TemporaryDirectory()
+        self.memory = PinnedMemory(Path(self.tmp.name) / "memory.db")
+        self.bridge = ChatBridge(memory=self.memory)
+        self.written, self.result, self.errors, self.text = [], [], [], []
+        self.bridge.finished.connect(lambda r, _parts: self.result.append(r))
+        self.bridge.failed.connect(self.errors.append)
+        self.bridge.delta.connect(self.text.append)
+        self.bridge.streamReset.connect(self.text.clear)
+
+    def tearDown(self):
+        self.bridge.close()
+        self.server.shutdown()
+        self.tmp.cleanup()
+
+    def run_turn(self, script, question="hi", mode="normal", native=True, shelf=None, course=False):
+        self.server = make_server(list(script), self.written)
+        self.bridge.setCourseEnabled(0, course, {}, "demo")
+        self.bridge.send({"provider": {"api": "openai", "port": self.server.server_port}, "model": "demo",
+                          "mode": mode, "context": "{}", "files": [], "nativeTools": native,
+                          "shelf": shelf or [], "chatIndex": 0,
+                          "messages": [{"role": "user", "content": question}]})
+        deadline = time.time() + 20
+        while not (self.result or self.errors) and time.time() < deadline:
+            APP.processEvents()
+            time.sleep(0.01)
+        self.assertFalse(self.errors, self.errors)
+        self.assertTrue(self.result, "turn never finished")
+        return "".join(self.text)
+
+    def system(self, body):
+        return body["messages"][0]["content"]
+
+    def test_planner_guides_agent_and_sees_mode(self):
+        answer = self.run_turn([{"text": "GUIDE: ask one question", "think": "PLANNER-SECRET"},
+                                {"text": "What do you notice?"}], mode="guide")
+        self.assertEqual(answer, "What do you notice?")
+        plan, step = self.written
+        self.assertIn("Grove's planner", self.system(plan))
+        self.assertIn("Guide:", self.system(plan))
+        self.assertNotIn("tools", plan)
+        self.assertIn("GUIDE: ask one question", self.system(step))
+        self.assertNotIn("PLANNER-SECRET", json.dumps(step))
+
+    def test_long_document_read_in_bounded_groups(self):
+        book = Path(self.tmp.name) / "chapter4.txt"
+        book.write_text(" ".join(f"Page{n:02d}topic " + "word " * 590 for n in range(1, 11)))
+        shelf = [{"id": "sh1", "path": str(book), "title": "Chapter 4", "count": 10, "kind": "text"}]
+        script = [{"text": "Read the whole chapter in groups."},
+                  {"call": ("read_document", {"document": "sh1", "first_page": 1, "last_page": 10}),
+                   "think": "start at page 1"},
+                  {"call": ("read_document", {"document": "sh1", "first_page": 5, "last_page": 10})},
+                  {"call": ("read_document", {"document": "sh1", "first_page": 9, "last_page": 10})},
+                  {"text": "Summary [Page 1]"}]
+        answer = self.run_turn(script, "summarise chapter 4", shelf=shelf)
+        self.assertEqual(answer, "Summary [Page 1]")
+        first_result = self.written[2]["messages"][-1]
+        self.assertEqual(first_result["role"], "tool")
+        self.assertIn("pages 1-4 of", first_result["content"])
+        self.assertIn("read pages 5-8 next", first_result["content"])
+        calls = self.written[2]["messages"][-2]["tool_calls"]
+        self.assertEqual(calls[0]["id"], first_result["tool_call_id"])
+        self.assertIn("start at page 1", self.system(self.written[2]))
+        final = self.written[-1]["messages"]
+        self.assertEqual([m["role"] for m in final[1:]], ["user"] + ["assistant", "tool"] * 3)
+        self.assertIn("pages 9-10 of", final[-1]["content"])
+
+    def test_memory_change_is_staged_until_apply(self):
+        script = [{"text": "save the note"},
+                  {"call": ("memory_read", {"ids": ["root"]})},
+                  {"call": ("memory_change", {"changes": [{"op": "create", "id": "new1", "parent": "root",
+                                                          "kind": "note", "title": "Exam", "text": "Friday"}]})},
+                  {"text": "Staged; click Apply."}]
+        self.run_turn(script, "remember my exam is Friday", course=True)
+        self.assertIn("Staged for review", self.written[3]["messages"][-1]["content"])
+        titles = lambda: [n["title"] for n in self.memory.children("root")]
+        self.assertNotIn("Exam", titles())
+        self.assertEqual(self.bridge.courseState(0)["capture"]["status"], "pending_approval")
+        self.bridge.approveCapture(0)
+        self.assertIn("Exam", titles())
+
+    def test_invalid_arguments_return_to_model(self):
+        script = [{"text": "plan"}, {"call": ("memory_read", {"ids": "root"})}, {"text": "ok"}]
+        self.run_turn(script, course=True)
+        self.assertIn("Invalid arguments", self.written[2]["messages"][-1]["content"])
+
+    def test_json_fallback_calls_tool_without_showing_json(self):
+        book = Path(self.tmp.name) / "notes.txt"
+        book.write_text("Alpha beta gamma")
+        shelf = [{"id": "sh1", "path": str(book), "title": "Notes", "count": 1, "kind": "text"}]
+        call = json.dumps({"tool": "read_document", "arguments": {"document": "sh1", "first_page": 1}})
+        answer = self.run_turn([{"text": "plan"}, {"text": call}, {"text": "Alpha."}],
+                               native=False, shelf=shelf)
+        self.assertEqual(answer, "Alpha.")
+        self.assertNotIn("tools", self.written[1])
+        self.assertIn('"tool": "<name>"', self.system(self.written[1]))
+        self.assertIn("Alpha beta gamma", self.written[2]["messages"][-1]["content"])
+
+    def test_memory_tab_uses_same_loop_with_memory_prompt(self):
+        self.server = make_server([{"text": "plan"},
+                                   {"call": ("memory_change", {"changes": [{"op": "create", "id": "new1",
+                                    "parent": "root", "kind": "note", "title": "Goal", "text": "A"}]})},
+                                   {"text": "Review it."}], self.written)
+        chat = self.bridge.organizer
+        chat.send({"api": "openai", "port": self.server.server_port}, "demo", "save goal A", None, True)
+        deadline = time.time() + 20
+        while chat.state["busy"] and time.time() < deadline:
+            APP.processEvents()
+            time.sleep(0.01)
+        self.assertIn("This chat is focused on the learner's saved memory", self.system(self.written[1]))
+        self.assertIn("Staged for review", self.written[2]["messages"][-1]["content"])
+        self.assertEqual(chat.state["messages"][-1]["text"], "Review it.")
+        self.assertTrue(chat.state["proposal"])
+        self.assertNotIn("Goal", [n["title"] for n in self.memory.children("root")])
+        chat.approve()
+        self.assertIn("Goal", [n["title"] for n in self.memory.children("root")])
+
+
+if __name__ == "__main__":
+    unittest.main()

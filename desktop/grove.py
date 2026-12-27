@@ -9,22 +9,18 @@ from itertools import count
 from pathlib import Path
 
 from PySide6.QtCore import QByteArray, QBuffer, QIODevice, QObject, Property, QProcess, QRunnable, QSaveFile, QStandardPaths, Qt, QThreadPool, QTimer, QUrl, Signal, Slot
-from PySide6.QtGui import QImage, QImageReader
+from PySide6.QtGui import QDesktopServices, QImage, QImageReader
 from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtWidgets import QApplication, QFileDialog
 
-from evaluation.check_modes import CASES, make_turn
 
-from desktop.intent import IntentResolver
 from desktop.memory import PinnedMemory
-from desktop.qtutil import delete_later, _safe_emit
-from desktop.tutor import _sanitize as _sanitize_error
-from desktop.tutor import (MISSING_PDF, WEB_UNAVAILABLE, NativeCallStripper, StepJsonFilter, convert_native_call,
-                           missing_pdf_source, web_lookup_requested)
+from desktop.qtutil import delete_later
+from desktop import agent as agentmod
+from desktop import books
 from desktop.mcp_flow import McpFlow, mcp_configured
 from desktop import mcp_config
 from desktop.vault import Vault, VaultError
-
 
 
 DESKTOP = Path(__file__).resolve().parent
@@ -106,6 +102,11 @@ def add_files(message, files):
         message.setdefault("images", []).append(read_image(path))
 
 
+class CourseFlags(QObject):
+    """QML watches this for course strip refreshes."""
+    changed = Signal()
+
+
 class ChatBridge(QObject):
     delta = Signal(str)
     streamReset = Signal()
@@ -113,9 +114,6 @@ class ChatBridge(QObject):
     finished = Signal("QVariantMap", "QVariantList")
     failed = Signal(str)
     catalogReady = Signal(int, "QVariantList", str)
-    checkUpdate = Signal(str, bool)
-    checkStatus = Signal(str)
-    checkResume = Signal(int)
     credentialsChanged = Signal(str, str)
     pinProposal = Signal(str, str)
     memoryChanged = Signal()
@@ -134,13 +132,10 @@ class ChatBridge(QObject):
         self._organizer = None
         self._course = None
         self._captures = {}
-        self._course_turn = None
-        self._turn_memory = None
+        self._agent = None
+        self._course_off = set()
         self._turn_records = []
         self._turn_invocations = []
-        self._native_reentered = True  # disabled unless a step-loop turn opts in
-        self._turn_reenter = None
-        self._turn_step_tools = []
         self._turn_files = []
         from desktop.sessions import Sessions
         self._sessions = Sessions()
@@ -155,21 +150,14 @@ class ChatBridge(QObject):
         self._mcp_flow = None
         self._book_plan = None
         if memory is not None:
-            from desktop.organizer import Organizer
-            from desktop.tutor import CourseMemory
-            self._organizer = Organizer(self, memory, WORKER, staged=not legacy_organizer)
-            self._course = CourseMemory(self, memory, WORKER)
-            self.memoryChanged.connect(self._course.invalidate)
+            self._organizer = agentmod.MemoryChat(self, memory, WORKER)
+            self._course = CourseFlags(self)
         self.pin_process = None
         self.pin_cloud = ""
         self.pin_generation = 0
         self._vault_inbox = []
         self._vault_pending = 0
         self.vaultTaskDone.connect(self._handle_vault_task)
-        self.worker = QProcess(self)
-        self.worker.readyReadStandardOutput.connect(self.read_events)
-        self.worker.finished.connect(self.complete)
-        self.worker.errorOccurred.connect(self.process_error)
         self.math = QProcess(self)
         self.math.finished.connect(self.math_complete)
         self.math.errorOccurred.connect(self.math_error)
@@ -180,8 +168,6 @@ class ChatBridge(QObject):
         self.lookup_clouds = {}
         self._session_keys = {}
         self._cf_account = ""
-        self.checks = None
-        self.paused_checks = None
         self.paste_ids = count(1)
         if self.vault:
             self.vault.wallet_available()  # probe once on the main thread; workers reuse the cache
@@ -313,18 +299,9 @@ class ChatBridge(QObject):
         cloud = self._cloud_name(cloud)
         if not cloud:
             return
-        if self.checks and self.checks["provider"].get("cloud") == cloud:
-            self.stopChecks()
-        if self.paused_checks and self.paused_checks["provider"].get("cloud") == cloud:
-            self.paused_checks = None
-            _safe_emit(self.checkResume, 0)
         organizer = getattr(self, "_organizer", None)
         if organizer is not None and getattr(organizer, "_session_cloud", "") == cloud:
             organizer.stop()
-        for capture in list(self._captures.values()):
-            planner = getattr(capture, "organizer", None)  # direct changes make no model calls
-            if planner is not None and getattr(planner, "_session_cloud", "") == cloud:
-                planner.stop()
         # the credential in-flight work relied on is gone: cancel BOTH the loop
         # and any pending discovery/review/call, emit exactly one failure and
         # never start an answer — even when both were active at once
@@ -335,8 +312,9 @@ class ChatBridge(QObject):
             flow.cancel()
             self.mcpActivityChanged.emit()
             disconnect_failure = "The provider connection changed during lookup."
-        if self._course_turn is not None and self._course_turn.get('provider', {}).get('cloud') == cloud:
-            self.cancel_course_route()
+        if self._agent is not None and self._agent.turn["provider"].get("cloud") == cloud:
+            self._agent.stop()
+            self._agent = None
             disconnect_failure = "The provider connection changed during lookup."
         if disconnect_failure:
             self._close_turn_invocation("", "Provider disconnected")
@@ -354,15 +332,6 @@ class ChatBridge(QObject):
         if self.pin_cloud == cloud:
             self.cancelPin()
 
-    @Slot(str, str, result=bool)
-    def connectCloudflare(self, account, token):
-        account = account.strip()
-        if not re.fullmatch(r"[a-fA-F0-9]{32}", account) or not token.strip():
-            return False
-        self.setSessionKey("cloudflare", "")
-        self._cf_account = account
-        self.setSessionKey("cloudflare", token)
-        return True
 
     def _provider(self, provider):
         provider = dict(provider)
@@ -420,11 +389,6 @@ class ChatBridge(QObject):
             self.memoryChanged.emit()
         return result
 
-    @Slot(str, result="QVariantList")
-    def memoryChildren(self, node):
-        if not self.memory:
-            return []
-        return self.memory.children(str(node))
 
     @Slot(result=str)
     def memoryProblem(self):
@@ -452,39 +416,21 @@ class ChatBridge(QObject):
     def courseMemory(self):
         return self._course
 
-    def _provider_key(self, provider, model):
-        return json.dumps([provider.get("api"), provider.get("port"), provider.get("cloud"),
-                           provider.get("account_id", ""), model])
 
     @Slot(int, bool, "QVariantMap", str)
     def setCourseEnabled(self, index, enabled, provider, model):
         if not self._course:
             return
-        key = self._provider_key(self._provider(dict(provider)), model)
-        chat = self._course.chat(index)
-        if chat.consent_key != key:
-            # the consent key changed: any capture running under the old
-            # provider/model consent is closed with the rest of the state
-            capture = self._captures.pop(index, None)
-            if capture:
-                capture.close()
-        self._course.set_enabled(index, enabled, key)
-        # the toggle decides this chat explicitly (an off survives provider and
-        # model switches) and becomes the default for new chats
-        self._course.chat(index).explicit_off = not enabled
+        (self._course_off.discard if enabled else self._course_off.add)(index)
         settings = self._mcp_settings()
         settings.setValue("ui/courseOn", "1" if enabled else "0")
         settings.sync()
+        self._course.changed.emit()
 
     @Slot(int, "QVariantMap", str, result=bool)
     def courseEnabledFor(self, index, provider, model):
-        """Whether a turn sent now would use course memory: on by default,
-        off only when the learner explicitly turned it off for this chat.
-        Consent-derived state is still keyed and reset internally at send."""
-        if not self._course:
-            return False
-        chat = self._course.chat(index)
-        if chat.explicit_off:
+        """Course memory is on by default; off only when turned off for this chat."""
+        if not self._course or not isinstance(index, int) or index < 0 or index in self._course_off:
             return False
         return self._mcp_settings().value("ui/courseOn", "1") == "1"
 
@@ -740,8 +686,6 @@ class ChatBridge(QObject):
         return QDesktopServices.openUrl(QUrl.fromLocalFile(folder))
 
     # ---- saved chats (sessions) -------------------------------------------------
-    def _sessions_ready(self):
-        return getattr(self, "_sessions", None) is not None
 
     @Slot(result="QVariantMap")
     def sessionsInfo(self):
@@ -1056,7 +1000,6 @@ class ChatBridge(QObject):
         path = str(path)
         if not self._file_openable(path):
             return False
-        from PySide6.QtGui import QDesktopServices
         return bool(QDesktopServices.openUrl(QUrl.fromLocalFile(path)))
 
     @Slot(str, result=bool)
@@ -1065,7 +1008,6 @@ class ChatBridge(QObject):
         if not self._file_openable(path):
             return False
         folder = str(Path(path).parent)
-        from PySide6.QtGui import QDesktopServices
         return bool(QDesktopServices.openUrl(QUrl.fromLocalFile(folder)))
 
     @Slot(str, str, result=QUrl)
@@ -1175,29 +1117,15 @@ class ChatBridge(QObject):
     def courseState(self, index):
         if not self._course or not self.memory:
             return {}
-        chat = self._course.chat(index)
         capture = self._captures.get(index)
-        return {
-            # display state follows the default-on rule: the first send adopts
-            # the consent key internally, but the toggle already shows reality
-            "enabled": not chat.explicit_off,
-            "routing": self._course.is_routing(index),
-            "records": [{"id": n["id"], "title": n["title"], "text": n.get("text", "")}
-                        for n in chat.selected.values() if n["id"] != "root"],
-            "selectionNote": chat.selection_note,
-            "misses": [m["rule"] for m in chat.misses],
-            "lesson": list(chat.lesson),
-            "step": chat.step,
-            "routeError": chat.route_error,
-            "captureStatus": capture.state().get("status") if capture else chat.capture_status,
-            "capture": capture.state() if capture else None,
-            "suggestion": chat.suggestion,
-        }
+        return {"enabled": index not in self._course_off, "routing": False, "records": [],
+                "selectionNote": "", "misses": [], "lesson": [], "step": 0, "routeError": "",
+                "captureStatus": capture.status if capture else "",
+                "capture": capture.state() if capture else None, "suggestion": ""}
 
     @Slot(int)
     def dropCourseChat(self, index):
-        if self._course:
-            self._course.drop(index)
+        self._course_off.discard(index)
         capture = self._captures.pop(index, None)
         if capture:
             capture.close()
@@ -1207,74 +1135,23 @@ class ChatBridge(QObject):
         except OSError:
             pass
 
-    def _start_capture(self, index, provider, model, missing, rule, full=False, think=None, native_tools=False,
-                       intent=None):
-        """Shared lifecycle for rule captures and memory-agent handoffs: same
-        provider/model only, never cross-provider, and an existing in-flight or
-        pending-review capture is never overwritten."""
-        if not self.memory or not rule.strip():
-            return None
-        from desktop.tutor import RuleCapture
-        existing = self._captures.get(index)
-        if existing is not None:
-            if existing.state().get("status") in ("requested", "planning", "pending_approval"):
-                return None  # never overwrite in-flight or pending review work
-            existing.close()
-            del self._captures[index]
-        capture = RuleCapture(self, self.memory, WORKER, index, full=full, intent=intent)
-        capture.changed.connect(self.courseCaptureChanged)
-        self._captures[index] = capture
-        capture.send(self._provider(dict(provider)), model,
-                     missing.strip()[:200] or "the missing rule", rule.strip()[:4000 if full else 1200],
-                     think=think, native_tools=native_tools)
+    def _stage_change(self, index, ops, opened, head, review, reason):
+        old = self._captures.pop(index, None)
+        if old:
+            old.close()
+        self._captures[index] = agentmod.StagedChange(self, self.memory, ops, opened, head, review, reason)
         self.courseCaptureChanged.emit()
-        return capture
-
-    @Slot(int, "QVariantMap", str, str, str)
-    def captureRule(self, index, provider, model, missing, rule):
-        """Background independent staged organizer for this chat, same provider/model
-        only — never cross-provider. Receives just the rule, never the chat. An
-        existing pending capture is never overwritten."""
-        self._start_capture(index, provider, model, missing, rule, full=False)
-
-    def requestMemory(self, index, provider, model, request, think=None, native_tools=False, intent=None):
-        """The tutor's memory-agent handoff: a full (but still Apply-gated and
-        head-guarded) staged organizer session receiving only the request."""
-        return self._start_capture(index, provider, model, "the tutor's request", request,
-                                   full=True, think=think, native_tools=native_tools, intent=intent)
 
     @Slot(int, "QVariantMap", str, bool)
     def decideSuggestion(self, index, provider, model, accept):
-        """The learner answers the 'remember this formula?' prompt. The offer is
-        only honored while course memory is still enabled for the same
-        provider/model and the exact suggestion is still pending; it is always
-        cleared afterwards. Accepting only STARTS the staged capture — nothing
-        is saved before the ordinary review/Apply."""
-        if not self._course or not self.memory:
-            return
-        chat = self._course.chat(index)
-        suggestion = chat.suggestion
-        key = self._provider_key(self._provider(dict(provider)), str(model))
-        enabled = self._course.enabled(index, key)
-        chat.suggestion = ""
-        self.courseCaptureChanged.emit()
-        if not accept or not suggestion or not enabled:
-            return
-        self.captureRule(index, dict(provider), str(model),
-                         "Learner-supplied course formula or convention", suggestion)
+        pass
 
     courseCaptureChanged = Signal()
 
     @Slot(int)
     def approveCapture(self, index):
         capture = self._captures.get(index)
-        if not capture:
-            return
-        error = capture.approve()
-        chat = self._course.chat(index) if self._course else None
-        if chat is not None:
-            chat.capture_status = capture.status
-        if not error:
+        if capture and not capture.approve():
             capture.close()
             del self._captures[index]
         self.courseCaptureChanged.emit()
@@ -1284,47 +1161,20 @@ class ChatBridge(QObject):
         capture = self._captures.pop(index, None)
         if capture:
             capture.discard()
-            chat = self._course.chat(index) if self._course else None
-            if chat is not None:
-                chat.capture_status = capture.status
             capture.close()
         self.courseCaptureChanged.emit()
 
     @Slot(int, "QVariantMap", str)
     def retryCapture(self, index, provider, model):
-        """Manually continue a failed staged memory request without discarding
-        the validated work Python already owns; never an automatic provider retry."""
-        capture = self._captures.get(index)
-        if not capture:
-            return
-        capture.retry(self._provider(dict(provider)), str(model))
-        chat = self._course.chat(index) if self._course else None
-        if chat is not None:
-            chat.capture_status = capture.status
-        self.courseCaptureChanged.emit()
+        pass
 
     @Slot(int)
     def dismissCapture(self, index):
-        """Drop a failed, paused or otherwise terminal capture so a fresh rule
-        can be captured later; never interrupts live capture work."""
-        capture = self._captures.get(index)
-        if not capture:
-            return
-        if capture.state().get("status") in ("requested", "planning", "pending_approval"):
-            return
-        capture.close()
-        del self._captures[index]
+        capture = self._captures.pop(index, None)
+        if capture:
+            capture.close()
         self.courseCaptureChanged.emit()
 
-    @Slot(str, result="QVariantMap")
-    def bookInfo(self, url):
-        """Local PDF facts for the link dialog. The path never leaves this machine."""
-        from desktop import books as bookmod
-        path = QUrl(str(url)).toLocalFile() if QUrl(str(url)).isLocalFile() else str(url)
-        try:
-            return bookmod.load_info(path)
-        except bookmod.BookError as error:
-            return {"error": str(error)}
 
     @Slot(str, result=bool)
     def textBookEligible(self, url):
@@ -1997,200 +1847,18 @@ class ChatBridge(QObject):
         return key
 
 
-    def _check_text(self, status="running"):
-        state = self.checks
-        sections = "\n\n".join(state["sections"])
-        effort = state["think"]
-        if effort is None:
-            effort_label = "default"
-        elif isinstance(effort, bool):
-            effort_label = "on" if effort else "off"
-        else:
-            effort_label = effort
-        return (f"Prompt checks — {state['model']} · effort {effort_label}\n"
-                "Six synthetic cases only; no chat history or memory store.\n\n"
-                + (sections + "\n\n" if sections else "")
-                + f"Completion status: {status}\n")
-
-    def _finish_checks(self, status, process=None):
-        if not self.checks:
-            return
-        _safe_emit(self.checkStatus, status)
-        text = self._check_text(status)
-        _safe_emit(self.checkUpdate, text, True)
-        self.checks = None
-        if process:
-            delete_later(process)
-
-    def _start_check_case(self):
-        state = self.checks
-        if not state:
-            return
-        index = state["index"]
-        if index >= len(CASES):
-            self._finish_checks("complete")
-            return
-        process = None
-        try:
-            turn = make_turn(index, state["history"], self._provider(state["provider"]), state["model"])
-            if state["think"] is not None:
-                turn["think"] = state["think"]
-            state["case_messages"] = list(turn["messages"])
-            process = QProcess(self)
-            state["process"] = process
-            process.finished.connect(lambda *_args, p=process: self._check_case_done(p))
-            process.errorOccurred.connect(
-                lambda error, p=process: self._check_case_done(p) if error == QProcess.FailedToStart else None)
-            _safe_emit(self.checkStatus, f"Running {index + 1}/{len(CASES)}: {CASES[index][0]}")
-            process.start(str(WORKER), [])
-            process.write(json.dumps(turn, ensure_ascii=False).encode("utf-8"))
-            process.closeWriteChannel()
-        except Exception:
-            if process and process.state() != QProcess.NotRunning:
-                process.kill()
-            self._finish_checks("failed; could not run the check. Remaining checks skipped", process)
-
-    def _check_case_done(self, process):
-        state = self.checks
-        if not state or process is not state.get("process"):
-            delete_later(process)
-            return
-        state["process"] = None
-        if state["cancelled"]:
-            self._finish_checks("cancelled; remaining checks skipped", process)
-            return
-        if process.exitCode() != 0:
-            error = bytes(process.readAllStandardError()).decode(errors="replace")
-            match = re.search(r"(?:cloud provider returned http|http status)\s*:?\s*(\d{3})", error, re.IGNORECASE)
-            code = match.group(1) if match else ""
-            if code in {"502", "503", "504"}:
-                advice = "Service temporarily unavailable. Wait before retrying."
-            elif code == "429":
-                advice = "Rate limit or quota reached. Wait or check limits."
-            elif code in {"401", "403"}:
-                advice = "Check provider access and session key."
-            else:
-                advice = "Check the model, session key and quota."
-            case_number = state["index"] + 1
-            mode = CASES[state["index"]][0]
-            detail = f"HTTP {code}" if code else "no HTTP status"
-            transient = code in {"429", "502", "503", "504"}
-            if transient and state["index"] >= 1:
-                snapshot = dict(state)
-                snapshot.pop("case_messages", None)
-                snapshot["provider"] = dict(snapshot["provider"])
-                snapshot["provider"].pop("token", None)
-                snapshot["provider"].pop("account_id", None)
-                snapshot["history"] = [dict(message) for message in snapshot["history"]]
-                snapshot["sections"] = list(snapshot["sections"])
-                snapshot["process"] = None
-                self.paused_checks = snapshot
-                _safe_emit(self.checkResume, case_number)
-            self._finish_checks(
-                f"failed at case {case_number}/{len(CASES)} ({mode}, {detail}); "
-                f"{advice} Remaining checks skipped", process)
-            return
-        try:
-            events = [json.loads(line) for line in bytes(process.readAllStandardOutput()).decode().splitlines()]
-            reply = "".join(event.get("text", "") for event in events)
-            if not reply.strip() or not events[-1].get("done") or events[-1].get("done_reason") == "length":
-                raise ValueError("incomplete")
-        except (ValueError, IndexError):
-            self._finish_checks("failed; incomplete reply. Remaining checks skipped", process)
-            return
-        mode, question, expected = CASES[state["index"]]
-        attribution = ""
-        if state["provider"].get("cloud") == "openrouter":
-            reported = events[-1].get("reported_model") or "not reported"
-            attribution = f"Reported model: {reported}\n"
-        state["sections"].append(
-            f"Case {state['index'] + 1}/{len(CASES)} · {mode}\n"
-            f"Question: {question}\n"
-            f"Expectation: {expected}\n"
-            f"Answer:\n{reply}\n"
-            + attribution
-            + "Case status: complete")
-        state["history"] = state.pop("case_messages") + [{"role": "assistant", "content": reply}]
-        state["index"] += 1
-        delete_later(process)
-        _safe_emit(self.checkUpdate, self._check_text(), False)
-        self._start_check_case()
-
-    @Slot("QVariantMap", str, "QVariant")
-    def startChecks(self, provider, model, think):
-        if self.checks:
-            return
-        if not isinstance(think, (bool, str)):
-            think = None
-        self.paused_checks = None
-        _safe_emit(self.checkResume, 0)
-        try:
-            provider = dict(provider)
-            provider.pop("token", None)
-            provider.pop("account_id", None)
-            self.checks = {
-                "provider": provider,
-                "model": model,
-                "think": think,
-                "index": 0,
-                "history": [],
-                "sections": [],
-                "process": None,
-                "cancelled": False,
-            }
-            self._start_check_case()
-        except Exception:
-            self.checks = None
-            status = "failed; could not start checks"
-            self.checkStatus.emit(status)
-            self.checkUpdate.emit(
-                f"Prompt checks — {model}\n"
-                "Six synthetic cases only; no chat history or memory store.\n\n"
-                f"Completion status: {status}\n", True)
-
-    @Slot("QVariantMap", str, "QVariant")
-    def resumeChecks(self, provider, model, think):
-        if self.checks or not self.paused_checks:
-            return
-        if not isinstance(think, (bool, str)):
-            think = None
-        provider = dict(provider)
-        provider.pop("token", None)
-        provider.pop("account_id", None)
-        snapshot = self.paused_checks
-        if provider != snapshot["provider"] or model != snapshot["model"] or think != snapshot["think"]:
-            return
-        self.checks = snapshot
-        self.paused_checks = None
-        _safe_emit(self.checkResume, 0)
-        self._start_check_case()
-
-    @Slot()
-    def stopChecks(self):
-        if not self.checks:
-            return
-        self.checks["cancelled"] = True
-        process = self.checks.get("process")
-        if process and process.state() != QProcess.NotRunning:
-            process.kill()
-        else:
-            self._finish_checks("cancelled; remaining checks skipped")
-
     def close(self):
         if self._mcp_flow is not None:
             self._mcp_flow.cancel()
             self._mcp_flow = None
-        self.stopChecks()
         self.stop()
         self.cancelPin()
         if self._organizer is not None:
             self._organizer.close()
-        if self._course is not None:
-            self._course.close()
         for capture in self._captures.values():
             capture.close()
         self._captures = {}
-        processes = list(self.lookups) + [self.worker, self.math]
+        processes = list(self.lookups) + [self.math]
         if self.pin_process:
             processes.append(self.pin_process)
         for process in processes:
@@ -2243,21 +1911,15 @@ class ChatBridge(QObject):
 
     @Slot("QVariantMap")
     def send(self, turn):
+        """One planner call, then one tool loop until the model answers in text."""
         turn = dict(turn)
         turn["provider"] = self._provider(turn["provider"])
         self._turn_provider = dict(turn["provider"] or {})
         self._turn_model = str(turn.get("model", ""))
-        turn["mcp"] = bool(turn.get("mcp"))  # popped below before any worker wire
         self._turn_invocations = []  # chat switches never leak another turn's activity
-        # A provider or attachment failure can finish before _start_turn.
-        self.result = None
-        self.answer = ""
-        self._turn_records = []
-        self._turn_files = []
-        self._turn_images = []
-        # A direct answer must never resume a previous turn's tool loop.
-        self._turn_reenter = None
-        self._turn_step_tools = []
+        self._turn_t0, self._turn_ttft = time.monotonic(), None
+        self.result, self.answer, self.cancelled = None, "", False
+        self._turn_records, self._turn_files, self._turn_images = [], [], []
         try:
             snapshot_files = turn.pop("files")
             self._library_import_attachments(snapshot_files)
@@ -2266,347 +1928,89 @@ class ChatBridge(QObject):
             self.failed.emit(str(error))
             return
         index = turn.pop("chatIndex", -1)
-        # the course opt-in is only captured here as a consent snapshot;
-        # what the turn actually uses is decided inside the step loop itself.
-        course_index = -1
-        self._turn_memory = None  # consent snapshot for the memory-agent handoff
-        self._turn_route_mem_request = None  # route-selected planner handoff; consumed at answer finish
-        if (self._course and isinstance(index, int) and index >= 0
-                and turn.get("mode") in ("normal", "teach", "guide") and self.memory):
-            key = self._provider_key(turn["provider"], turn.get("model", ""))
-            # course memory is on by default: adopt this turn's provider/model
-            # key (resetting consent-derived state on a switch) unless the
-            # learner explicitly turned it off for this chat
-            chat_now = self._course.chat(index)
-            if chat_now.explicit_off:
-                course_wanted = False
-            else:
-                course_wanted = self._mcp_settings().value("ui/courseOn", "1") == "1"
-            if chat_now.consent_key and chat_now.consent_key != key:
-                # a model/provider switch closes running captures exactly like
-                # the toggle path does — consent-derived state never crosses over
-                capture = self._captures.pop(index, None)
-                if capture:
-                    capture.close()
-            self._course.set_enabled(index, course_wanted, key)
-            if self._course.enabled(index, key):
-                self._turn_memory = {"index": index, "provider": dict(turn["provider"]),
-                                     "model": turn.get("model", ""), "key": key,
-                                     "think": turn.get("think"),
-                                     "nativeTools": bool(turn.get("nativeTools"))}
-                course_index = index
-                # a new turn must not show the previous turn's selection as if
-                # it were live; the internal record cache survives for reuse
-                chat = self._course.chat(index)
-                chat.selected = {}
-                chat.selection_note = ""
-                chat.suggestion = ""
-                self._course.changed.emit()
-        # ONE step loop per turn: the model picks a tool, sees the result and
-        # picks again — course records, textbook pages, external MCP calls and
-        # small memory changes are all actions inside the same loop. Shelf
-        # documents are user-attached chat material, not memory: they engage
-        # the document pipeline even when Course memory is off.
+        course_on = bool(self.memory) and self.courseEnabledFor(index, {}, "")
         mcp_on = bool(turn.pop("mcp", False)) and mcp_configured()
-        course_on = course_index >= 0
-        shelf = []
-        for entry in (turn.pop("shelf", None) or []):
-            if isinstance(entry, dict) and entry.get("kind") == "image":
-                continue  # visual material: the model already saw the picture itself
-            if isinstance(entry, dict) and entry.get("path") and entry.get("id"):
-                shelf.append({"id": str(entry["id"]), "path": str(entry["path"]),
-                              "title": str(entry.get("title") or "")[:120],
-                              "count": int(entry.get("count") or 0),
-                              "kind": "text" if entry.get("kind") == "text" else "pdf",
-                              "outline": entry.get("outline") or []})
-        tutoring = turn.get("mode") in ("normal", "teach", "guide")
-        latest = next((msg for msg in reversed(turn["messages"]) if msg.get("role") == "user"), {})
-        question = latest.get("content", "")
-        # Conversation can carry the active page on its original user message.
-        has_page_image = any(msg.get("role") == "user" and msg.get("images") for msg in turn["messages"])
-        if self._course and tutoring and self.memory:
-            recent = []
-            for message in turn["messages"][:-1][-6:]:
-                if message.get("role") in ("user", "assistant") and message.get("content"):
-                    recent.append({"role": message["role"],
-                                   "content": str(message["content"])[:1200]})
-            turn.pop("viewing", None)
-            # Re-entry after a native tool call shares the original decision
-            # and any denials. Never reclassify the tutor's wire reminders.
-            declined_tools = set()
-            intent_resolver = IntentResolver()
-
-            def run_route(injected_call=None):
-                # a fresh turn state per pass; a re-entered pass (converted native
-                # call in the final answer) repeats validation and approval exactly
-                # like a model-chosen step — discovery fingerprints persist, so
-                # always-allowed tools do not ask twice
-                self._course_turn = turn
-                self._course_index = index
-                self._loop_course = course_on
-                flow = None
-                if mcp_on:
-                    if self._mcp_flow is not None:
-                        self._mcp_flow.cancel()
-                    flow = McpFlow(self, WORKER)
-                    self._mcp_flow = flow
-                    flow.changed.connect(self.mcpActivityChanged)
-                self._course.route(index, turn["provider"], turn.get("model", ""), question,
-                                   lambda session, error: self._course_routed(turn, session, error),
-                                   messages=recent, think=turn.get("think"),
-                                   images=turn["messages"][-1].get("images"),
-                                   has_page_image=has_page_image,
-                                   course=course_on, mcp=mcp_on, flow=flow,
-                                   invocations=self._turn_invocations,
-                                   vision=str(turn.get("vision") or "unknown"),
-                                   mode=turn.get("mode") or "normal",
-                                   shelf=shelf,
-                                   injected_call=injected_call,
-                                   intent_resolver=intent_resolver,
-                                   declined_tools=declined_tools,
-                                   native_tools=bool(turn.get("nativeTools")),
-                                   keep_thinking=True,  # always on: multi-step gathering needs the continuity
-                                   interrupted_thinking=(getattr(self, "_interrupted", {}) or {}).pop(index, "")
-                                   if injected_call is None else "")
-
-            self._native_reentered = False
-            self._turn_reenter = run_route
-            run_route()
-            return
-        # Standalone bridges without a course router have no tool access.
-        if (tutoring and not shelf and not snapshot_files and not has_page_image
-                and missing_pdf_source(question, None)):
-            self._start_turn(turn, lookup_notice=MISSING_PDF)
-            return
-        if tutoring and web_lookup_requested(question):
-            if not (snapshot_files or has_page_image or shelf):
-                self._start_turn(turn, lookup_notice=WEB_UNAVAILABLE)
-                return
+        documents = [{"id": str(e["id"]), "path": str(e["path"]), "title": str(e.get("title") or "Document")[:120],
+                      "pages": int(e.get("count") or 0)}
+                     for e in turn.pop("shelf", None) or []
+                     if isinstance(e, dict) and e.get("path") and e.get("id") and e.get("kind") != "image"]
+        for ref in self.memory.book_ref_entries()[:8] if course_on else []:
             try:
-                context = json.loads(turn.get("context") or "{}") or {}
-            except ValueError:
-                context = {}
-            context["mcpUnavailable"] = WEB_UNAVAILABLE
-            turn["context"] = json.dumps(context, ensure_ascii=False)
-        self._start_turn(turn)
-
-    def _course_routed(self, turn, session, error):
-        if self._course_turn is not turn:
-            return  # superseded or cancelled while routing
-        self._course_turn = None
-        index = getattr(self, "_course_index", -1)
-        loop_course = bool(getattr(self, "_loop_course", False) and session.get("courseContext", True))
-        chat = self._course.chat(index) if (self._course and index >= 0 and loop_course) else None
-        if self._turn_memory and "canWrite" in session:
-            self._turn_memory["readOnly"] = bool(session.get("withdrawn"))
-            self._turn_memory["studyOnly"] = not session.get("canWrite")
-            self._turn_memory["intent"] = session.get("intent")
-        if self._mcp_flow is not None:
-            # the loop is over: discovery/review state must not linger into the answer
-            flow = self._mcp_flow
-            self._mcp_flow = None
-            if flow.discovered:
-                # kept for one purpose only: converting a native tool call that
-                # surfaces in the final answer back into the step loop
-                allowed = {item["name"] for item in (session or {}).get("externalToolsAvailable", [])}
-                # Once the file card exists, a model repeating its PDF tool
-                # syntax in the final answer must not create another copy.
-                self._turn_step_tools = [
-                    tool for tool in flow.tools_context() if tool.get("name") in allowed
-                    and not (session.get("files") and tool.get("local")
-                             and tool["name"].rpartition(".")[-1] == "create_pdf")]
-            flow.cancel()
-            self.mcpActivityChanged.emit()
+                pages = books.load_info(ref["path"])["count"]
+            except (books.BookError, OSError):
+                continue
+            documents.append({"id": ref["id"], "path": ref["path"], "title": ref["title"][:120], "pages": pages})
+        tools = agentmod.document_tools(documents)
+        if course_on:
+            tools += agentmod.MemoryTools(self.memory, lambda *staged: self._stage_change(index, *staged)).tools()
         try:
-            base = json.loads(turn.get("context") or "{}")
+            pins = (json.loads(turn.get("context") or "{}") or {}).get("pinnedPreferences")
         except ValueError:
-            base = {}
-        self._turn_images = []
-        if session and session.get("images"):
-            # chosen pictures: metadata into context, png bytes onto the wire
-            # copy only when the model can see them (visible), never history
-            chosen = [img for img in session["images"] if isinstance(img, dict) and img.get("data")]
-            self._turn_images = chosen[:3]
-            if self._turn_images:
-                import base64 as _b64
-                payload = [(img.get("title") or "image", _b64.b64decode(img["data"]))
-                           for img in self._turn_images if img.get("data")]
+            pins = None
+        notes = ["Learner preferences (follow them):\n" + json.dumps(pins, ensure_ascii=False)] if pins else []
+        notes.append("Documents:\n" + "\n".join(f"- {d['id']}: {d['title']} ({d['pages']} pages)" for d in documents)
+                     if documents else "No documents are attached. If the learner refers to one, "
+                                       "ask them to add it to Course material.")
+        mode = turn.get("mode") if turn.get("mode") in agentmod.MODES else "normal"
 
-                if payload:
-                    try:
-                        from desktop import sessionfiles
-                        chat_key = "chat-" + str(index if isinstance(index, int) and index >= 0 else 0)
-                        for pos, (title, data) in enumerate(payload):
-                            try:
-                                stored = sessionfiles.store_bytes(chat_key, data, (title or "image")[:100] + ".png")
-                                if pos < len(self._turn_images):
-                                    self._turn_images[pos]["temporaryPath"] = str(stored)
-                                title_clean = (title or "image")[:100]
-                                QTimer.singleShot(0, self, lambda st=str(stored), t=title_clean: self.tempFileCreated.emit({
-                                    "path": st, "title": t, "count": 1, "kind": "image",
-                                    "outline": [], "temporary": True}))
-                            except (OSError, ValueError):
-                                pass
-                    except OSError:
-                        pass
-            base["images"] = [{"id": img.get("id", ""), "title": img.get("title", ""),
-                               "description": img.get("description", ""),
-                               "source": img.get("source", ""), "visible": bool(img.get("visible"))}
-                              for img in self._turn_images]
-            visible_pngs = [img["data"] for img in self._turn_images if img.get("visible")]
-            if visible_pngs and turn.get("messages"):
-                final = dict(turn["messages"][-1])
-                final["images"] = list(final.get("images") or []) + visible_pngs
-                turn["messages"] = list(turn["messages"][:-1]) + [final]
-        if session and session.get("externalRecords"):
-            # every piece of kept evidence reaches the final answer — even when
-            # a later step failed: the failure is visible on the step entry and
-            # the tutor is told what is genuinely available rather than nothing
-            base["externalRecords"] = list(session["externalRecords"])
-        if session and session.get("mcpUnavailable"):
-            base["mcpUnavailable"] = session["mcpUnavailable"]
-        if session and session.get("documentUnavailable"):
-            base["documentUnavailable"] = ("No document was supplied. Use the available notes or sources. "
-                                           "Only if a separate document is needed, ask for it. "
-                                           + session["documentUnavailable"])
-        if session and session.get("lastThinking"):
-            base["lastThinking"] = str(session["lastThinking"])[:1600]
-        if session and session.get("externalToolsAvailable"):
-            base["externalTools"] = [
-                {"name": str(t.get("name", ""))[:80], "purpose": str(t.get("purpose", ""))[:140],
-                 "local": bool(t.get("local"))}
-                for t in session["externalToolsAvailable"]
-                if isinstance(t, dict) and t.get("name")]
-        if session and session.get("unavailableRequest"):
-            base["unavailableRequest"] = str(session["unavailableRequest"])[:80]
-        if session and session.get("files"):
-            # created documents: names and page counts reach the model, paths
-            # stay in bridge state only and never enter any prompt or history
-            base["files"] = [{"name": str(f.get("name", ""))[:120],
-                              "pages": f.get("pages") if isinstance(f.get("pages"), int) else None}
-                             for f in session["files"]]
-        if session.get("expectedPdfs") and not session.get("fileOnly"):
-            base["pdfReceiptShown"] = True
-        if session and not error and session.get("directChange") and index >= 0 and self.memory:
-            # placed exactly once, as the answer starts: a direct change staged
-            # this turn beats any rule capture from the same turn and clears a
-            # pending suggestion so the learner is never asked twice
-            direct = session["directChange"]
-            existing = self._captures.get(index)
-            if existing is not None:
-                existing.close()
-                del self._captures[index]
-            target_chat = self._course.chat(index) if self._course else None
-            if target_chat is not None and target_chat.suggestion:
-                target_chat.suggestion = ""
-            from desktop.tutor import DirectChange
-            capture = DirectChange(self, self.memory, index, direct["ops"], direct["opened"],
-                                   direct["head"], direct["review"], direct["reason"])
-            capture.changed.connect(self.courseCaptureChanged)
-            self._captures[index] = capture
-            self.courseCaptureChanged.emit()
-        include_session = loop_course or bool(session and (
-            session.get("stepNotes") or session.get("bookPages") or session.get("bookImages")))
-        if session and not error and include_session:
-            records = [
-                {"id": n["id"], "title": n["title"], "text": n.get("text", ""), "kind": n.get("kind", "")}
-                for n in (session.get("records") or {}).values()
-                if n["id"] != "root" and not n["id"].startswith("pin:")
-            ]
-            session_data = {"records": records}
-            for key in ("missing", "observation", "question", "lesson", "step", "assume",
-                        "observations", "questions", "inspected", "stepNotes"):
-                if key in session:
-                    session_data[key] = session[key]
-            # textbook pages read this turn are untrusted reference context;
-            # rendered page images are ephemeral: they travel on the turn and
-            # are appended only to the FINAL answer's user message (after MCP),
-            # never persisted, cached or sent to the retrieval planner
-            if session.get("bookPages"):
-                session_data["bookPages"] = [
-                    {"title": str(pg.get("title", "")), "page": int(pg.get("page") or 0),
-                     "label": str(pg.get("label", "")), "text": str(pg.get("text", ""))[:3500]}
-                    for pg in session["bookPages"] if isinstance(pg, dict)]
-            if session.get("bookImages"):
-                images_now = [img for img in session["bookImages"] if isinstance(img, str)]
-                turn["bookImages"] = images_now
-                if images_now:
-                    # the final answer must know the attachments are page images:
-                    # without this it denies ever seeing the page content
-                    session_data["bookPageImages"] = len(images_now)
-            if isinstance(session.get("suggestion"), str) and chat is not None:
-                chat.suggestion = session["suggestion"]
-                self._course.changed.emit()  # the suggestion card appears live
-            # a supplied rule is honored only when it is verbatim text from the
-            # learner's latest message AND resolves a previously recorded miss;
-            # anything else is dropped rather than treated as fact
-            rule = session.get("rule")
-            if isinstance(rule, str) and rule.strip() and not session.get("assume"):
-                latest_user = ""
-                for message in reversed(turn["messages"]):
-                    if message.get("role") == "user":
-                        latest_user = message.get("content", "")
-                        break
-                # only a miss from an EARLIER turn counts: a miss reported in this
-                # very route can never resolve itself
-                at_start = session.get("missCountAtStart", len(chat.misses) if chat else 0)
-                prior = chat.misses[:at_start] if chat else []
-                if prior and rule.strip() in latest_user:
-                    session_data["rule"] = rule.strip()
-                    resolved = prior[-1]
-                    chat.misses = [m for m in chat.misses if m is not resolved]
-                    if rule.strip() not in chat.supplied_rules:
-                        chat.supplied_rules.append(rule.strip())
-                        chat.supplied_rules = chat.supplied_rules[-4:]
-                    if index >= 0 and session.get("canCaptureRule", session.get("canWrite", True)):
-                        self.captureRule(index, turn["provider"], turn.get("model", ""),
-                                         resolved["rule"], rule.strip())
-            # capture lifecycle is part of future tutor context so the tutor can
-            # truthfully say whether the rule was saved; the last status survives
-            # in chat state even after the capture object is gone
-            capture = self._captures.get(index)
-            if capture is not None:
-                status = capture.state().get("status", "requested")
-                if chat is not None:
-                    chat.capture_status = status
-                session_data["ruleCapture"] = status
-            elif chat is not None and chat.capture_status:
-                session_data["ruleCapture"] = chat.capture_status
-            if chat is not None and chat.supplied_rules:
-                session_data["suppliedRules"] = list(chat.supplied_rules)
-            base["session"] = session_data
-            # Document evidence can be supplied with Course memory switched off.
-            turn["session"] = loop_course
-        turn["context"] = json.dumps(base, ensure_ascii=False)
-        if session and not error and not session.get("directChange"):
-            request = session.get("memoryRequest")
-            if isinstance(request, str) and request.strip():
-                self._turn_route_mem_request = request.strip()
-                if self._turn_memory:
-                    self._turn_memory["typedRequest"] = session.get("typedRequest", False)
-        # Normal answers can survive lookup failures. A context limit that
-        # persists after the no-thinking retry also prevents the answer.
-        if error and ("Context limit reached" in error or session.get("intentFailed")):
-            self._close_turn_invocation("", error)
-            self.failed.emit(error)
-            return
-        if session.get("expectedPdfs"):
-            # A failed export has no grounded answer to generate in chat.
-            if session.get("fileOnly") and error and not self._turn_files:
-                self.failed.emit("No PDF was created. " + error)
+        def begin(flow=None):
+            if self.cancelled:
                 return
-            self._start_turn(turn, expected_pdfs=session["expectedPdfs"], file_only=bool(session.get("fileOnly")))
-            return
-        if session and session.get("lookupNotice"):
-            self._start_turn(turn, lookup_notice=session["lookupNotice"])
-            return
-        self._start_turn(turn)
+            if flow is not None:
+                tools.extend(agentmod.mcp_tools(flow, self.noteFile))
+            agent = self._agent = agentmod.Agent(self, WORKER, turn, tools, mode=mode,
+                                                 context="\n\n".join(notes), steps=self._turn_invocations)
+            agent.delta.connect(self._agent_delta)
+            agent.reset.connect(self._agent_reset)
+            agent.thinking.connect(self.thinkingDelta)
+            agent.changed.connect(self.mcpActivityChanged)
+            agent.finished.connect(lambda event: self._agent_finished(agent, event))
+            agent.failed.connect(lambda error: self._agent_failed(agent, error))
+            agent.start()
 
-    def cancel_course_route(self):
-        if self._course is not None and getattr(self, "_course_index", -1) >= 0:
-            self._course.cancel(self._course_index)
-        self._course_turn = None
-        self._course_index = -1
+        if not mcp_on:
+            return begin()
+        if self._mcp_flow is not None:
+            self._mcp_flow.cancel()
+        flow = self._mcp_flow = McpFlow(self, WORKER)
+        flow.changed.connect(self.mcpActivityChanged)
+        flow.discover(turn, self._turn_invocations, begin)
+
+    def _agent_delta(self, piece):
+        if self._turn_ttft is None:
+            self._turn_ttft = time.monotonic() - self._turn_t0
+        self.answer += piece
+        self.delta.emit(piece)
+
+    def _agent_reset(self):
+        self.answer = ""
+        self.streamReset.emit()
+
+    def _agent_failed(self, agent, error):
+        if agent is self._agent:
+            self._agent = None
+            self.failed.emit(error)
+
+    def _agent_finished(self, agent, event):
+        if agent is not self._agent:
+            return
+        self._agent = None
+        event = dict(event)
+        event["elapsedMs"] = int((time.monotonic() - self._turn_t0) * 1000)
+        if self._turn_ttft is not None:
+            event["ttftMs"] = int(self._turn_ttft * 1000)
+        event["model"] = self._turn_model
+        if self._turn_provider.get("name"):
+            event["provider"] = self._turn_provider["name"]
+        event.pop("tool_call", None)
+        self.result = event
+        if any(marker in self.answer for marker in (r"\(", r"\[", "$")):
+            self.math.start("node", ["--max-old-space-size=96", str(DESKTOP / "math.mjs")])
+            self.math.write(self.answer.encode())
+            self.math.closeWriteChannel()
+            self.timeout.start()
+        else:
+            self.finished.emit(self.result, [])
 
     mcpActivityChanged = Signal()
 
@@ -2980,174 +2384,6 @@ class ChatBridge(QObject):
     def mcpInstallHint(self):
         return "python3 -m venv .venv-mcp && .venv-mcp/bin/pip install mcp"
 
-    def _start_turn(self, turn, *, expected_pdfs=0, file_only=False, lookup_notice=""):
-        self._turn_t0 = time.monotonic()
-        self._turn_ttft = None
-        self.result = None
-        self.answer = ""
-        self._raw_answer = ""
-        self.cancelled = False
-        # Strip memory tags even on study-only turns. A handoff also needs
-        # permission for this provider and a classified write request.
-        from desktop.tutor import MemoryRequestFilter
-        agent_available = False
-        consent = getattr(self, "_turn_memory", None)
-        if consent and self._course and self._course.enabled(consent["index"], consent["key"]):
-            agent_available = True
-            try:
-                base_ctx = json.loads(turn.get("context") or "{}") or {}
-            except ValueError:
-                base_ctx = {}
-            capture = self._captures.get(consent["index"])
-            chat = self._course.chat(consent["index"])
-            status = capture.state().get("status") if capture else (chat.capture_status or "")
-            busy = capture is not None and status in ("requested", "planning", "pending_approval")
-            agent = {"available": not (busy or consent.get("readOnly") or consent.get("studyOnly"))}
-            if status:
-                agent["status"] = status
-            base_ctx["memoryAgent"] = agent
-            turn["context"] = json.dumps(base_ctx, ensure_ascii=False)
-        self._memfilter = MemoryRequestFilter(agent_available)
-        self._nativefilter = NativeCallStripper()
-        self._stepjsonfilter = StepJsonFilter()
-        self._turn_mem_request = None
-        records = []
-        try:
-            base = json.loads(turn.get("context") or "{}") or {}
-            session = base.get("session") or {}
-            for record in session.get("records") or []:
-                if isinstance(record, dict) and record.get("id"):
-                    records.append({"id": str(record["id"]), "title": str(record.get("title", "")),
-                                    "text": str(record.get("text", ""))})
-            for page in session.get("bookPages") or []:
-                if isinstance(page, dict) and (page.get("text") or page.get("page")):
-                    text = str(page.get("text", "")) or "(No extractable text on this page.)"
-                    records.append({"id": "bookpage:" + str(page.get("page", "")),
-                                    "title": "{} — PDF page {} (printed {})".format(
-                                        str(page.get("title", ""))[:60], page.get("page", ""), page.get("label", "")),
-                                    "text": text})
-            for record in base.get("externalRecords") or []:
-                if isinstance(record, dict) and record.get("id"):
-                    display = str(record.get("text", ""))
-                    provenance = []
-                    if record.get("tool"):
-                        provenance.append("via " + str(record["tool"]))
-                    urls = [str(u) for u in (record.get("sources") or []) if isinstance(u, str)]
-                    if urls:
-                        provenance.append("sources: " + ", ".join(urls[:6]))
-                    if provenance:
-                        display = display + "\n\n" + " · ".join(provenance) if display else " · ".join(provenance)
-                    records.append({"id": str(record["id"]), "title": str(record.get("title", "")),
-                                    "text": display})
-        except (ValueError, TypeError):
-            records = []
-        self._turn_records = records
-        if expected_pdfs:
-            # Use the same distinct files as the Open buttons, even if the
-            # model returned ready or ran out of calls before creating them all.
-            labels = []
-            for info in self._turn_files:
-                pages = info.get("pages")
-                count = f" ({pages} {'page' if pages == 1 else 'pages'})" if pages else ""
-                labels.append(info["name"] + count)
-            files = " and ".join(labels)
-            if not labels:
-                self.answer = "No PDF was created."
-            elif len(labels) < expected_pdfs:
-                self.answer = f"Created {len(labels)} of {expected_pdfs} requested PDFs. Only {files} is available."
-            else:
-                self.answer = f"Created {files}."
-            if not file_only:
-                self.answer += "\n\n"
-                self.delta.emit(self.answer)
-        if file_only or lookup_notice:
-            if lookup_notice:
-                self.answer = lookup_notice
-            # A separate typed change can go to review without sending a
-            # factual file receipt or a declined lookup back to the model.
-            self._finish_memfilter()
-            if expected_pdfs and self._turn_mem_request:
-                self.answer += " Preparing your memory change for review. Choose Apply to save it."
-            self.result = {"done": True, "done_reason": "stop"}
-            self.delta.emit(self.answer)
-            self.finished.emit(self.result, [])
-            self._handoff_memory_request()
-            return
-        # Attach page images and the current memory state only to the wire
-        # copy of the final question. Neither belongs in history or MCP.
-        book_images = turn.pop("bookImages", None) or []
-        read_only = agent_available and consent.get("readOnly")
-        preparing_change = agent_available and self._turn_route_mem_request
-        if (book_images or read_only or preparing_change or expected_pdfs) and turn.get("messages"):
-            final = dict(turn["messages"][-1])
-            if book_images:
-                final["images"] = list(final.get("images") or []) + list(book_images)
-            if expected_pdfs:
-                final["content"] += (f"\n\n[Grove: I already showed the result of the file request "
-                                     f"({len(self._turn_files)} of {expected_pdfs} created). "
-                                     "Answer only the remaining chat question. Start directly with the "
-                                     "explanation, omitting file creation, download links and quiz text.]")
-            if read_only:
-                final["content"] += ("\n\n[Grove: Memory is read-only this turn. No note was changed. "
-                                     "Ignore withdrawn edits and omit memory requests or save confirmations. "
-                                     "Answer every remaining part of the learner's request directly.]")
-            elif preparing_change:
-                final["content"] += ("\n\n[Grove: Nothing has been saved yet. Tell the learner the memory "
-                                     "change is being prepared for review and they must choose Apply to save it. "
-                                     "Answer any other questions directly.]")
-                intent = consent.get("intent")
-                if intent and intent.scopes:
-                    targets = ", ".join("All modes" if scope == "all" else scope.title()
-                                        for scope in intent.scopes)
-                    active = turn["mode"].title()
-                    final["content"] += (f"\n[Grove: The learner selected {active} for this conversation. "
-                                         f"The proposed preference applies to {targets} after Apply. "
-                                         "Keep tutoring in the selected mode. Only the mode button switches modes. "
-                                         "Do not offer to switch modes through chat.]")
-            turn = dict(turn, messages=[*turn["messages"][:-1], final])
-        self._turn_invocations.append({"label": "Answer", "running": True, "kind": "answer",
-                                       "thinking": "", "summary": "Answering…", "error": ""})
-        self.worker.start(str(WORKER), [])
-        self.worker.write(json.dumps(turn, ensure_ascii=False).encode("utf-8"))
-        self.worker.closeWriteChannel()
-
-    def read_events(self):
-        while self.worker.canReadLine():
-            event = json.loads(bytes(self.worker.readLine()))
-            thinking = event.pop("thinking", "")
-            if thinking:
-                current = self._turn_invocations[-1] if self._turn_invocations else None
-                if current is not None and current.get("running"):
-                    room = 65536 - len(current["thinking"])
-                    if room > 0:
-                        current["thinking"] += thinking[:room]
-                self.thinkingDelta.emit(thinking)
-            if event["text"]:
-                piece = event["text"]
-                self._raw_answer = getattr(self, "_raw_answer", "") + piece
-                if getattr(self, "_nativefilter", None) is not None:
-                    piece = self._nativefilter.feed(piece)
-                if piece and getattr(self, "_stepjsonfilter", None) is not None:
-                    piece = self._stepjsonfilter.feed(piece)
-                if piece and getattr(self, "_memfilter", None) is not None:
-                    piece = self._memfilter.feed(piece)
-                if piece:
-                    if getattr(self, "_turn_ttft", None) is None:
-                        self._turn_ttft = time.monotonic() - getattr(self, "_turn_t0", time.monotonic())
-                    self.answer += piece
-                    self.delta.emit(piece)
-            if event["done"]:
-                event["elapsedMs"] = int((time.monotonic() - getattr(self, "_turn_t0", time.monotonic())) * 1000)
-                ttft = getattr(self, "_turn_ttft", None)
-                if ttft is not None:
-                    event["ttftMs"] = int(ttft * 1000)
-                if getattr(self, "_turn_model", ""):
-                    event["model"] = self._turn_model
-                pname = (getattr(self, "_turn_provider", None) or {}).get("name", "")
-                if pname:
-                    event["provider"] = pname
-                self.result = event
-
     def _close_turn_invocation(self, summary="", error=""):
         if not self._turn_invocations:
             return
@@ -3163,234 +2399,34 @@ class ChatBridge(QObject):
                 current["error"] = error
             current["summary"] = error or summary or "Done"
 
-    def _finish_nativefilter(self):
-        """Flush the native tool-call stripper: held-back text that never
-        became a wrapper is still visible answer and must be emitted."""
-        filter_ = getattr(self, "_nativefilter", None)
-        if filter_ is None:
-            return
-        tail, _stripped = filter_.finish()
-        if tail:
-            if getattr(self, "_stepjsonfilter", None) is not None:
-                tail = self._stepjsonfilter.feed(tail)
-            if tail and getattr(self, "_memfilter", None) is not None:
-                tail = self._memfilter.feed(tail)
-            if tail:
-                self.answer += tail
-                self.delta.emit(tail)
-        self._nativefilter = None
-
-    def _finish_stepjsonfilter(self):
-        """Flush the step-JSON filter: undecided held-back text flushes through
-        as prose; a confirmed step-protocol object stays suppressed and the
-        user-facing text trapped inside it becomes the answer instead — the
-        raw JSON never reaches the bubble."""
-        filter_ = getattr(self, "_stepjsonfilter", None)
-        if filter_ is None:
-            return
-        tail, trapped = filter_.finish()
-        if trapped:
-            # the whole reply was a step object: recover, never show it raw
-            piece = trapped
-            if getattr(self, "_memfilter", None) is not None:
-                piece = self._memfilter.feed(piece)
-            if piece:
-                self.answer += piece
-                self.delta.emit(piece)
-            self._stepjsonfilter = None
-            return
-        if tail:
-            if getattr(self, "_memfilter", None) is not None:
-                tail = self._memfilter.feed(tail)
-            if tail:
-                self.answer += tail
-                self.delta.emit(tail)
-        self._stepjsonfilter = None
-
-    def _finish_memfilter(self):
-        """Drain the stream filter: emit any held-back non-tag text, capture a
-        valid handoff, annotate malformed ones. Returns nothing."""
-        filter_ = getattr(self, "_memfilter", None)
-        if filter_ is None:
-            return
-        tail, request = filter_.finish()
-        route_request = getattr(self, "_turn_route_mem_request", None)
-        self._turn_route_mem_request = None
-        if tail:
-            self.answer += tail
-            self.delta.emit(tail)
-        consent = getattr(self, "_turn_memory", None) or {}
-        if consent.get("readOnly") or consent.get("studyOnly"):
-            return
-        # Keep the specialist's resolved rule when the learner accepted a
-        # previous offer, even if the final tutor summarizes it as "save that".
-        intent = consent.get("intent")
-        if route_request and (consent.get("typedRequest") or (intent and intent.preference_from_history)):
-            request = route_request
-        if request or route_request:
-            self._turn_mem_request = request or route_request
-            if not self.answer.strip():
-                # an empty bubble would look like a failure: say what is happening
-                self.answer = "I'm preparing that memory change for your review."
-                self.delta.emit(self.answer)
-        elif filter_.malformed:
-            self._close_turn_invocation("Memory request was malformed; nothing was sent")
-
-    def _handoff_memory_request(self):
-        """Dispatch a validated handoff exactly once, after a successful finish
-        only — never on stop, worker failure or a length-limited reply."""
-        request = getattr(self, "_turn_mem_request", None)
-        self._turn_mem_request = None
-        if not request:
-            return
-        if self.result and self.result.get("done_reason") == "length":
-            return
-        consent = getattr(self, "_turn_memory", None)
-        if not consent or not self._course or not self._course.enabled(consent["index"], consent["key"]):
-            return  # consent was revoked or the provider changed mid-turn
-        index = consent["index"]
-        capture = self._captures.get(index)
-        if capture is not None and capture.state().get("status") in ("requested", "planning", "pending_approval"):
-            current = self._turn_invocations[-1] if self._turn_invocations else None
-            if current is not None:
-                current["summary"] = "Memory agent is busy with an earlier request"
-            return
-        started = self.requestMemory(index, consent["provider"], consent["model"], request,
-                                     intent=consent.get("intent"),
-                                     think=consent.get("think"),
-                                     native_tools=bool(consent.get("nativeTools")))
-        if started is not None:
-            chat = self._course.chat(index)
-            if chat.suggestion:
-                chat.suggestion = ""  # the handoff wins; never ask twice
-                self._course.changed.emit()
-
-    def _try_native_final_reentry(self):
-        """The final answer sometimes carries a recognisable native tool call
-        instead of prose (small models fall back to training-time syntax). When
-        it converts cleanly against this turn's discovered tools, act on it:
-        clear the raw reply and re-enter the step loop once with the call as
-        the chosen action — validation, approval and execution identical to a
-        model-chosen step. True when the turn was superseded."""
-        if getattr(self, "_native_reentered", True):
-            return False
-        raw = getattr(self, "_raw_answer", "") or self.answer
-        if not self.result or not raw.strip() or self.cancelled:
-            return False
-        tools = getattr(self, "_turn_step_tools", None) or []
-        reenter = getattr(self, "_turn_reenter", None)
-        if not tools or reenter is None:
-            return False
-        converted = convert_native_call(raw, tools)
-        if converted is None or not isinstance(converted.get("arguments"), dict):
-            return False
-        discovered = {str(t.get("name", "")) for t in tools if isinstance(t, dict)}
-        if converted.get("tool") not in discovered:
-            return False  # not a call to anything real: strip, never re-enter
-        self._native_reentered = True
-        self._turn_mem_request = None  # the discarded reply's handoff dies with it
-        self._close_turn_invocation("Reply carried a tool call; acting on it")
-        self.answer = ""
-        self._turn_ttft = None
-        self.streamReset.emit()
-        reenter({"action": "call", "tool": converted["tool"], "arguments": converted["arguments"]})
-        return True
-
-    def complete(self):
-        self.read_events()
-        self._finish_nativefilter()
-        self._finish_stepjsonfilter()
-        self._finish_memfilter()
-        if not self.cancelled and self.result and self._try_native_final_reentry():
-            return  # the re-entered step loop owns the turn now
-        if (not self.cancelled and self.result and not self.answer.strip()
-                and any(marker in (getattr(self, "_raw_answer", "") or "")
-                        for marker in ("<|tool_call", "<tool_call", "<call:"))):
-            # the whole reply was a native tool-call wrapper that could not be
-            # converted into a real call: never show it raw, never stay blank
-            self.answer = "The model's reply was a tool call that could not be understood."
-            self.delta.emit(self.answer)
-        if self.cancelled:
-            self._close_turn_invocation("", "Stopped")
-            self.failed.emit("Stopped.")
-        elif self.result and any(marker in self.answer for marker in (r"\(", r"\[", "$")):
-            self.math.start("node", ["--max-old-space-size=96", str(DESKTOP / "math.mjs")])
-            self.math.write(self.answer.encode())
-            self.math.closeWriteChannel()
-            self.timeout.start()
-        elif self.result:
-            self._close_turn_invocation("Answered")
-            self.finished.emit(self.result, [])
-            self._handoff_memory_request()
-        else:
-            error = bytes(self.worker.readAllStandardError()).decode(errors="replace")
-            safe = _sanitize_error(error, bool((getattr(self, "_turn_provider", None) or {}).get("cloud")))
-            self._close_turn_invocation("", safe or "The model stopped unexpectedly.")
-            self.failed.emit(safe or "The model stopped unexpectedly.")
-
     def math_complete(self):
         self.timeout.stop()
         try:
             parts = json.loads(bytes(self.math.readAllStandardOutput()))
         except ValueError:
             parts = []
-        self._close_turn_invocation("Answered")
         self.finished.emit(self.result, parts)
-        self._handoff_memory_request()
 
     def math_error(self, error):
         if error == QProcess.FailedToStart:
             self.timeout.stop()
-            self._close_turn_invocation("Answered")
             self.finished.emit(self.result, [])
-            self._handoff_memory_request()
-
-    def process_error(self, error):
-        if error == QProcess.FailedToStart:
-            self._close_turn_invocation("", "Worker failed to start")
-            self.failed.emit("Could not start Grove's chat worker. Run the Grove launcher.")
 
     @Slot()
     def stop(self):
-        # cancel whatever the turn is doing — loop, discovery, review, call,
-        # summary or the answer itself — then emit exactly one terminal signal
-        thinking = "".join(row.get("thinking", "") for row in self._turn_invocations
-                           if str(row.get("label", "")).startswith(("Step", "Answer"))).strip()
-        partial = (getattr(self, "_raw_answer", "") or "").strip()
-        if thinking or partial:
-            # the learner stopped this reply — maybe because it was going wrong:
-            # the next message hears what was being thought, once, then it is gone
-            capture = thinking[-1800:]
-            if partial:
-                capture = (capture + "\n[partial reply]\n" + partial[-400:]).strip()
-            index = getattr(self, "_course_index", -1)
-            if not isinstance(index, int) or index < 0:
-                index = 0
-            if not hasattr(self, "_interrupted"):
-                self._interrupted = {}
-            self._interrupted[index] = capture[-2000:]
-        pending_terminal = False
+        """Cancel the turn wherever it is and emit exactly one terminal signal."""
+        busy = self._agent is not None or self._mcp_flow is not None
+        self.cancelled = True
         if self._mcp_flow is not None:
-            flow = self._mcp_flow
-            self._mcp_flow = None
+            flow, self._mcp_flow = self._mcp_flow, None
             flow.cancel()
-            self.cancelled = True
-            pending_terminal = True
             self.mcpActivityChanged.emit()
-        if self._course_turn is not None:
-            # user stopped while the step loop was still running
-            self._course_turn = None
-            if self._course:
-                for index in list(self._course._routes):
-                    self._course.cancel(index)
-            self.cancelled = True
-            pending_terminal = True
+        if self._agent is not None:
+            agent, self._agent = self._agent, None
+            agent.stop()
         if self.math.state() != QProcess.NotRunning:
             self.math.kill()
-        if self.worker.state() != QProcess.NotRunning:
-            self.cancelled = True
-            self.worker.kill()  # complete() emits the single terminal signal
-        elif pending_terminal:
+        if busy:
             self._close_turn_invocation("", "Stopped")
             self.failed.emit("Stopped.")
 

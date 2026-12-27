@@ -90,7 +90,6 @@ Column {
         localChat.forgetProvider(item.cloud)
     }
     Component.onCompleted: browse(selection.index)
-    Component.onDestruction: if (store.checksRunning && typeof localChat !== "undefined") localChat.stopChecks()
     Connections {
         target: typeof localChat === "undefined" ? null : localChat
         function onCatalogReady(id, items, error) {
@@ -116,7 +115,7 @@ Column {
             picker.keyConnected = localChat.hasSessionKey(cloud)
             if (picker.keyConnected) picker.browse(picker.providerIndex)
             else if (wasConnected)
-                picker.problem = "Key forgotten. Any running prompt checks for this provider were cancelled; cloud results already in flight are ignored."
+                picker.problem = "Key forgotten."
         }
     }
     component Note: Txt {

@@ -1,7 +1,0 @@
-{"action":"propose","message":"<brief description of this change>","changes":[{"op":"create","id":"new1","parent":"root","kind":"folder","title":"<requested title>","text":""}]}
-Other supported changes:
-{"op":"create","id":"new2","parent":"new1","kind":"note","title":"Topic","text":"Reference material"}
-{"op":"edit","id":"ordinary-node-id","text":"full replacement"}
-{"op":"link","parent":"opened-parent-id","target":"opened-target-id"}
-{"op":"unlink","parent":"opened-parent-id","target":"opened-target-id"}
-Submit exactly one change for each current task, in the same order. Use folder for groups, note for facts and skill for procedures. Preserve the learner's exact fact and any explicitly supplied wording. Create includes the parent link. Assign fresh new1, new2, etc. Existing targets and parents must be opened. Never edit or move built-in folders. Unlink only on explicit request. Use titles up to 80 characters and content up to 3000. Escape newlines in JSON strings.

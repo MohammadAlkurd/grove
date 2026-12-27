@@ -199,19 +199,6 @@ def images_spec():
             "tools": ["find_images", "fetch_image"]}
 
 
-def is_builtin_images(server):
-    if not isinstance(server, dict) or not server.get("command"):
-        return False
-    try:
-        command = os.path.realpath(server.get("command", ""))
-        args = server.get("args") or []
-        script = os.path.realpath(args[0]) if args else ""
-        return (command == os.path.realpath(str(VENV_PYTHON))
-                and script == os.path.realpath(str(IMAGES_SERVER)) and len(args) == 1)
-    except (OSError, IndexError):
-        return False
-
-
 def latex_spec():
     """The built-in PDF creator preset entry."""
     return {

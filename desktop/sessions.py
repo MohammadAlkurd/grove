@@ -263,9 +263,6 @@ class Sessions:
         out = sorted(found.values(), key=lambda row: -(row["updated"] or 0))
         return out[:limit]
 
-    def message_count(self, chat_id):
-        row = self._execute("SELECT COUNT(*) FROM messages WHERE chat_id=?", (chat_id,))
-        return row.fetchone()[0] if row else 0
 
     # ---- blobs ------------------------------------------------------------------
     def save_blob(self, sha256, data):

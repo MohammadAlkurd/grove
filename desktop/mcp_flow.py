@@ -26,16 +26,13 @@ from pathlib import Path
 from PySide6.QtCore import QObject, QProcess, QSettings, QTimer, Signal
 
 from desktop.tools import ToolError, Tool, ToolRegistry
-from desktop.qtutil import delete_later
-from desktop.tutor import _sanitize
 from desktop import mcp_config
 from desktop.mcp_client import normalize_schema
 
 
-
 TIMEOUT_MS = 90_000
 CALL_BUDGET_S = 40
-MAX_RESULT_FOR_SUMMARY = 12000
+MAX_RESULT_TEXT = 12000
 MAX_ERROR_DETAIL = 1200
 VENV_PYTHON = Path(__file__).resolve().parent.parent / ".venv-mcp" / "bin" / "python"
 CLIENT = Path(__file__).resolve().parent / "mcp_client.py"
@@ -84,7 +81,6 @@ def _settings():
     return QSettings(str(Path(root) / "grove" / "mcp-approvals.ini"), QSettings.IniFormat)
 
 
-
 def sanitize_image(item):
     """Decode through QImageReader (allocation limit), drop anything that is
     not a real still image, scale the longest side to 1280 and re-encode PNG.
@@ -92,7 +88,7 @@ def sanitize_image(item):
     its first frame because only frame 0 is read."""
     import base64
     from PySide6.QtCore import QBuffer, QByteArray, QIODevice
-    from PySide6.QtGui import QImage, QImageReader
+    from PySide6.QtGui import QImageReader
     try:
         raw = base64.b64decode(item.get("data", "") or "")
     except Exception:
@@ -134,7 +130,6 @@ def sanitize_image(item):
     if isinstance(source, str) and source.startswith(("http://", "https://")):
         clean["source"] = source[:500]
     return clean
-
 
 
 TOOL_TITLES = {
@@ -336,15 +331,6 @@ class McpFlow(QObject):
                 entry["local"] = True
         return described
 
-    def is_local_tool(self, name):
-        try:
-            data, _error = mcp_config.read_config()
-            return str(name).partition(".")[0] in mcp_config.local_servers(data)
-        except Exception:
-            return False
-
-    def has_tool(self, name):
-        return self.discovered and name in self.registry.names()
 
     # ---- approval -----------------------------------------------------------
     def _fingerprint(self, tool):
@@ -520,77 +506,16 @@ class McpFlow(QObject):
             if clean:
                 images.append(clean)
         frozen["images"] = images
-        text = str(result.get("text", ""))[:MAX_RESULT_FOR_SUMMARY]
+        text = str(result.get("text", ""))[:MAX_RESULT_TEXT]
         if images and not text.strip():
             # image-only results need no condensing model pass
-            titles = [img.get("title", "")[:40] for img in images if img.get("title")]
             self._close(entry, frozen["tool"] + " fetched " + str(len(images)) + " image(s)")
             self._exec_finish(None, "", images=images)
             return
         self._close(entry, frozen["tool"] + " returned %d chars" % len(text))
-        self._summarize(frozen, text)
-
-    def _summarize(self, frozen, text):
-        self.phase = "summarizing"
-        question = ""
-        for message in reversed((self.turn or {}).get("messages") or []):
-            if message.get("role") == "user":
-                question = message.get("content", "")
-                break
-        context = {"question": question[:2000], "tool": frozen["tool"], "result": text}
-        wire = {
-            "provider": self.turn["provider"], "model": self.turn.get("model", ""),
-            "mode": "mcpsummary",
-            "context": json.dumps(context, ensure_ascii=False),
-            "messages": [{"role": "user", "content": question[:2000]}],
-        }
-        if self.turn.get("think") is not None:
-            wire["think"] = self.turn["think"]
-        entry = self._open("Read results", "Condensing result into evidence…")
-        self._run_model(wire, entry, lambda e, reply, error: self._summary_ready(e, reply, error, frozen, text))
-
-    def _summary_ready(self, entry, reply, error, frozen, text):
-        if error:
-            self._close(entry, "Summary failed", error)
-            self._exec_finish(None, error)
-            return
-        parsed = None
-        candidate = reply.strip()
-        fence = re.fullmatch(r"```(?:json)?[ \t]*\r?\n(.*?)\r?\n```", candidate, re.DOTALL | re.IGNORECASE)
-        if fence:
-            candidate = fence.group(1).strip()
-        if candidate.startswith("{"):
-            try:
-                parsed = json.loads(candidate)
-            except (ValueError, RecursionError):
-                parsed = None
-        wellformed = (isinstance(parsed, dict)
-                      and isinstance(parsed.get("keep"), bool)
-                      and (parsed["keep"] is not True
-                           or (isinstance(parsed.get("title"), str)
-                               and isinstance(parsed.get("text"), str)
-                               and isinstance(parsed.get("sources"), list))))
-        if not wellformed:
-            self._close(entry, "Malformed summary", "The MCP summary was malformed.")
-            self._exec_finish(None, "The MCP summary was malformed.")
-            return
-        if parsed["keep"] is not True or not parsed["text"].strip():
-            self._close(entry, "Nothing worth keeping")
-            self._exec_finish(None, "Lookup returned no useful evidence.")
-            return
-        title = parsed["title"][:200] or "External evidence"
-        body = parsed["text"][:1600]
-        # citations must be whole http(s) URLs literally present in the result —
-        # never a prefix of a longer URL, never truncated into validity
-        present = set(re.findall(r"https?://[^\s)\]\"'<>]+", text))
-        sources = []
-        for url in parsed["sources"]:
-            if (isinstance(url, str) and len(url) <= 400 and url in present):
-                sources.append(url)
-        record = {"kind": "external", "title": title,
-                  "text": body, "tool": frozen["tool"], "sources": sources[:6]}
-        self._close(entry, "Kept: " + title)
-        self._exec_finish(record, "")
+        sources = list(dict.fromkeys(re.findall(r"https?://[^\s)\]\"'<>]+", text)))[:6]
+        self._exec_finish({"kind": "external", "title": frozen["tool"], "text": text,
+                           "tool": frozen["tool"], "sources": sources}, "")
 
     def _exec_finish(self, record, error, declined="", images=None):
         done, self._exec_done = self._exec_done, None
@@ -610,61 +535,6 @@ class McpFlow(QObject):
         if done is not None:
             done({"records": records, "files": files, "error": "",
                   "tool": (self._exec_frozen or {}).get("tool", "")})
-
-    # ---- model worker -------------------------------------------------------
-    def _run_model(self, wire, entry, ready):
-        generation = self._generation
-        process = QProcess(self)
-        self._process = process
-        self._events = []
-        self._invocation = entry
-
-        def drain():
-            if generation != self._generation or self._process is not process:
-                return
-            appended = False
-            while process.canReadLine():
-                line = bytes(process.readLine()).decode("utf-8", errors="replace")
-                try:
-                    event = json.loads(line)
-                except ValueError:
-                    event = {"invalid": True}
-                self._events.append(event)
-                piece = event.get("thinking") if isinstance(event, dict) else None
-                if isinstance(piece, str) and piece:
-                    room = 65536 - len(entry["thinking"])
-                    if room > 0:
-                        entry["thinking"] += piece[:room]
-                        appended = True
-            if appended:
-                self.changed.emit()
-
-        def complete():
-            drain()
-            if generation != self._generation or self._process is not process:
-                delete_later(process)
-                return
-            self._process = None
-            self._timer.stop()
-            events = self._events
-            failed_start = process.error() == QProcess.FailedToStart
-            exit_code = process.exitCode()
-            stderr = bytes(process.readAllStandardError()).decode(errors="replace")
-            delete_later(process)
-            if failed_start or exit_code != 0 or not events or not events[-1].get("done"):
-                cloud = bool((self.turn.get("provider") or {}).get("cloud"))
-                ready(entry, "", _sanitize(stderr or "worker failed", cloud))
-                return
-            reply = "".join(e.get("text", "") for e in events if isinstance(e.get("text"), str))
-            ready(entry, reply, "")
-
-        process.finished.connect(complete)
-        process.errorOccurred.connect(lambda error: complete() if error == QProcess.FailedToStart else None)
-        process.readyReadStandardOutput.connect(drain)
-        self._timer.start(TIMEOUT_MS)
-        process.start(str(self.worker), [])
-        process.write(json.dumps(wire, ensure_ascii=False).encode("utf-8"))
-        process.closeWriteChannel()
 
     def _on_timeout(self):
         if self._process is not None:

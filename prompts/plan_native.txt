@@ -1,3 +1,0 @@
-Invoke plan with one task per requested write. Creating a record includes its title, content and parent link in the SAME task. A folder alone takes one task. A folder with one note takes two tasks. The first task always has an empty depends list. Only include earlier task IDs in depends.
-Use unique IDs T1 through T8. Cover the request with at most eight writes. If it cannot fit, ask how to split it. Group knowledge in folders, store facts in notes and reusable procedures in skills. Reuse suitable existing records.
-When replanning, return the updated list. Keep unchanged task IDs, titles and dependencies exactly, including completed tasks. Replace only affected work. A correction takes precedence over the earlier request.

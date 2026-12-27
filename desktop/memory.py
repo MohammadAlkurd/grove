@@ -782,27 +782,6 @@ class PinnedMemory:
         except (OSError, sqlite3.Error):
             return "Could not save the memory changes."
 
-    def book_ref(self, node_id):
-        """Private file mapping for a linked textbook node, or None. Local use
-        only: the path must never enter prompts, history or the graph."""
-        if self._broken():
-            return None
-        try:
-            db = self._connect()
-            try:
-                row = db.execute(
-                    "SELECT path, mtime_ns, size, start, visual FROM book_refs WHERE node_id=?",
-                    (str(node_id),)).fetchone()
-                if not row:
-                    return None
-                return {"path": row[0], "mtime_ns": row[1], "size": row[2],
-                        "start": row[3], "visual": bool(row[4])}
-            except sqlite3.Error:
-                return None
-            finally:
-                db.close()
-        except (OSError, sqlite3.Error):
-            return None
 
     def book_ref_entries(self):
         """Every linked-textbook mapping with its node title, for duplicate
