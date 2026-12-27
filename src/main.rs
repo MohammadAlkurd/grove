@@ -1058,7 +1058,7 @@ fn intent_prompt(turn: &Turn) -> String {
         );
     }
     if ctx["course"] == true {
-        prompt.push_str("\nCourse memory is enabled. Choose records read when the task needs a saved method or facts.");
+        prompt.push_str("\nCourse memory is enabled. Set noteLookup to \"read\" when the task needs a saved method or facts.");
     }
     if turn.messages.len() > 1 {
         prompt.push_str("\nUse the preceding exchange only to understand what the learner refers to, accepts or cancels. Do not repeat earlier jobs.");
