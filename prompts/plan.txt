@@ -1,4 +1,5 @@
-Plan before any change. Return a short ordered task list, not the change contents. Each task corresponds to ONE write, including each separate preference slot. Include dependencies on earlier task IDs. Do not create tasks for reads, review or approval.
-{"action":"plan","tasks":[{"id":"T1","title":"Create course folder","depends":[]},{"id":"T2","title":"Add reference note","depends":["T1"]}]}
-Use unique IDs T1 through T8. Cover the request with at most eight writes. If it cannot fit, ask how to split it. Always-on preferences belong in the existing all, normal, teach or guide pins. Group knowledge in folders, store facts in notes and reusable procedures in skills. Reuse suitable existing records.
+Return one task per requested write. Creating a record includes its title, content and parent link in the SAME task. A folder alone takes one task. A folder with one note takes two tasks. The first task always has an empty depends list.
+{"action":"plan","tasks":[{"id":"T1","title":"<describe the requested write>","depends":[]}]}
+Add T2 only for a different record. Put "T1" in its depends list if it requires the first write.
+Use unique IDs T1 through T8. Cover the request with at most eight writes. If it cannot fit, ask how to split it. Group knowledge in folders, store facts in notes and reusable procedures in skills. Reuse suitable existing records.
 When replanning, return the updated list. Keep unchanged task IDs, titles and dependencies exactly, including completed tasks. Replace only affected work. A correction takes precedence over the earlier request.

@@ -32,7 +32,7 @@ Rectangle {
                 required property var modelData
                 readonly property bool isMemory: modelData[2] === "memory"
                 readonly property bool memoryPending: isMemory && typeof localChat !== "undefined"
-                    && localChat.organizer.state.proposal.length > 0
+                    && localChat && localChat.organizer && localChat.organizer.state.proposal.length > 0
                 Layout.fillWidth: true; implicitHeight: app.height > 775 ? 42 : 36
                 start: true; gap: 13; pad: 14; text: modelData[0]; symbol: modelData[1]
                 hint: modelData[2] === "search" ? "Ctrl K" : ""; over: navHover

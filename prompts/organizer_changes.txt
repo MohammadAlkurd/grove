@@ -14,6 +14,6 @@ Graph knowledge and procedures use these operations:
 {"op":"edit","id":"ordinary-node-id","text":"full replacement"}
 {"op":"link","parent":"opened-parent-id","target":"opened-target-id"}
 {"op":"unlink","parent":"opened-parent-id","target":"opened-target-id"}
-Create kinds: folder for groups, note for facts, skill for reusable procedures. Creation includes the parent link. Use new1, new2, etc. for new records; later operations may reference earlier creates. Existing destinations, targets and pins must be in opened. Never edit or move built-in folders. Unlink only on explicit request; avoid cycles and orphans.
+Create kinds: folder for groups, note for facts, skill for reusable procedures. Preserve the learner's exact fact as a complete standalone sentence, not a fragment. Creation includes the parent link. Use new1, new2, etc. for new records; later operations may reference earlier creates. Existing destinations, targets and pins must be in opened. Never edit or move built-in folders. Unlink only on explicit request; avoid cycles and orphans.
 
 Use one changes array of 1-8 operations, including both pins and graph changes when requested. Examples show syntax only. Escape newlines in strings. For pending revisions or validation errors, fix only what needs changing and return the entire batch. For formatError, regenerate the complete action in valid JSON.

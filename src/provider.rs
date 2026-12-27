@@ -67,6 +67,7 @@ fn agent(seconds: u64) -> ureq::Agent {
 
 fn stream_agent() -> ureq::Agent {
     ureq::Agent::config_builder()
+        .http_status_as_error(false)
         .proxy(None)
         .max_redirects(0)
         .timeout_connect(Some(Duration::from_secs(10)))
@@ -211,6 +212,16 @@ fn cloud_efforts(cloud: Cloud, id: &str) -> Vec<Value> {
             vec![]
         };
     }
+    if cloud == Cloud::Cloudflare && id == CF_MODELS[0] {
+        // Workers AI's Gemma schema exposes chat_template_kwargs.enable_thinking
+        // as a binary control; it does not document a graded effort ladder.
+        return vec![json!(false), json!(true)];
+    }
+    if cloud == Cloud::Openrouter && id.to_ascii_lowercase().starts_with("google/gemma-4-") {
+        // OpenRouter catalogues Gemma 4 with configurable reasoning and accepts
+        // reasoning_effort: none/low/medium/high.
+        return vec![json!("none"), json!("low"), json!("medium"), json!("high")];
+    }
     if cloud != Cloud::Gemini {
         return vec![];
     }
@@ -225,6 +236,87 @@ fn cloud_efforts(cloud: Cloud, id: &str) -> Vec<Value> {
         _ => return vec![],
     };
     levels.iter().map(|level| json!(level)).collect()
+}
+
+fn rejected_tool_parameter(error: &Value) -> Option<&str> {
+    // OpenAI reports error.param. FastAPI lists invalid fields under detail[].loc.
+    // Keep only known request fields, never the submitted values or the full body.
+    let fields = error["detail"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|item| item["loc"].as_array())
+        .filter_map(|path| {
+            let index = usize::from(path.first()?.as_str()? == "body");
+            path.get(index)?.as_str()
+        });
+    error["error"]["param"]
+        .as_str()
+        .into_iter()
+        .chain(fields)
+        .find(|field| {
+            matches!(
+                *field,
+                "tools" | "tool_choice" | "parallel_tool_calls" | "functions" | "function_call"
+            )
+        })
+}
+
+fn provider_error_detail(body: &str) -> String {
+    let Ok(value) = serde_json::from_str::<Value>(body) else {
+        return String::new();
+    };
+    let openrouter_raw = value["error"]["metadata"]["raw"]
+        .as_str()
+        .or_else(|| value["error"]["metadata"]["provider_error"]["message"].as_str());
+    let message = value["errors"]
+        .as_array()
+        .and_then(|errors| errors.first())
+        .and_then(|error| error["message"].as_str())
+        .or(openrouter_raw)
+        .or_else(|| value["error"]["message"].as_str())
+        .or_else(|| value["error"].as_str())
+        .or_else(|| value["message"].as_str())
+        .unwrap_or("");
+    let mut compact = message.split_whitespace().collect::<Vec<_>>().join(" ");
+    while let Some(rest) = compact.strip_prefix("AiError: ") {
+        compact = rest.to_string();
+    }
+    if compact.ends_with(')') {
+        if let Some(start) = compact.rfind('(') {
+            let id = &compact[start + 1..compact.len() - 1];
+            if id.len() == 36 && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') {
+                compact.truncate(start);
+                compact = compact.trim_end().to_string();
+            }
+        }
+    }
+    let without_urls = compact
+        .split_whitespace()
+        .filter(|part| !part.starts_with("http://") && !part.starts_with("https://"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    if !without_urls.is_empty() {
+        compact = without_urls.trim_end_matches(':').to_string();
+    }
+    if let Some(field) = rejected_tool_parameter(&value) {
+        if compact.is_empty() {
+            compact = format!("Unsupported parameter: {field}");
+        } else if !compact.contains(field) {
+            compact = format!("{field}: {compact}");
+        }
+    }
+    if compact.is_empty() {
+        return String::new();
+    }
+    if compact.chars().count() > 180 {
+        let mut clipped: String = compact.chars().take(176).collect();
+        if let Some(space) = clipped.rfind(' ') {
+            clipped.truncate(space);
+        }
+        compact = clipped.trim_end().to_string() + "…";
+    }
+    format!(": {compact}")
 }
 
 fn cloud_result<T>(result: std::result::Result<T, ureq::Error>, cloud: bool) -> Result<T> {
@@ -367,7 +459,26 @@ impl Provider {
                 .find(|model| model.id == id)
                 .ok_or("Selected model is no longer listed".into());
         }
-        self.details(id)
+        let mut model = self.details(id)?;
+        if self.cloud.is_none() && self.api == Api::OpenAi && model.vision.is_none() {
+            // Selection UI needs a real answer, but generation must not pay a
+            // probe on every worker process. Probe only this explicit lookup.
+            model.vision = self.probe_vision(&model.id);
+        }
+        Ok(model)
+    }
+
+    pub fn details_for_generation(
+        &self,
+        id: &str,
+        images: bool,
+        known_vision: Option<bool>,
+    ) -> Result<Model> {
+        let mut model = self.details(id)?;
+        if images && self.cloud.is_none() && self.api == Api::OpenAi && model.vision.is_none() {
+            model.vision = known_vision.or_else(|| self.probe_vision(&model.id));
+        }
+        Ok(model)
     }
 
     pub fn details(&self, id: &str) -> Result<Model> {
@@ -467,32 +578,29 @@ impl Provider {
                 advertised
             }
         };
-        let vision = if let Some(cloud) = self.cloud {
-            cloud_vision(cloud, id)
-        } else if self.api == Api::OpenAi {
-            // OpenAI-compatible servers publish no capability metadata, and the
-            // failure is asymmetric: image parts sent to a text-only model
-            // hard-error the whole turn (vLLM and TensorRT-LLM answer HTTP 400
-            // for every such request), while a vision model treated as
-            // text-only merely degrades to extracted text. Probe with a 1-pixel
-            // image; any rejection or timeout means text-only, the safe side.
-            self.probe_vision(id)
-        } else {
-            caps.map(|c| c.contains(&json!("vision")))
-        };
-        let tools = if let Some(cloud) = self.cloud {
-            let catalogued = (cloud == Cloud::Openrouter)
-                .then(|| {
-                    data["supported_parameters"]
-                        .as_array()
-                        .map(|params| params.iter().any(|param| param == "tools"))
-                })
-                .flatten();
-            cloud_tools(cloud, id).or(catalogued)
-        } else if self.api == Api::Ollama {
-            caps.map(|c| c.contains(&json!("tools")))
-        } else {
-            None
+        // OpenRouter and some local compatible gateways publish per-endpoint
+        // capabilities. A listed model can lack a feature its family supports.
+        // Missing metadata leaves the normal picker probe / JSON fallback intact.
+        let (vision, tools) = match (self.cloud, &self.api) {
+            (None | Some(Cloud::Openrouter), Api::OpenAi) => {
+                let vision = data["architecture"]["input_modalities"]
+                    .as_array()
+                    .or_else(|| data["input_modalities"].as_array())
+                    .map(|inputs| inputs.iter().any(|input| input == "image"))
+                    .or_else(|| caps.map(|c| c.contains(&json!("vision"))));
+                let tools = data["supported_parameters"]
+                    .as_array()
+                    .map(|params| params.iter().any(|param| param == "tools"))
+                    .or_else(|| caps.map(|c| c.contains(&json!("tools"))))
+                    .or_else(|| self.cloud.and_then(|cloud| cloud_tools(cloud, id)));
+                (vision, tools)
+            }
+            (Some(cloud), _) => (cloud_vision(cloud, id), cloud_tools(cloud, id)),
+            (None, Api::Ollama) => (
+                caps.map(|c| c.contains(&json!("vision"))),
+                caps.map(|c| c.contains(&json!("tools"))),
+            ),
+            (None, Api::Anthropic) => (caps.map(|c| c.contains(&json!("vision"))), None),
         };
         Model {
             id: id.into(),
@@ -514,7 +622,25 @@ impl Provider {
         if cloud {
             request = self.authenticate(request);
         }
-        cloud_result(request.send_json(body), cloud)
+        let mut response = match request.send_json(body) {
+            Ok(response) => response,
+            Err(error) => return cloud_result(Err(error), cloud),
+        };
+        let status = response.status();
+        if status.is_success() {
+            return Ok(response);
+        }
+        let detail = response
+            .body_mut()
+            .read_to_string()
+            .ok()
+            .map(|body| provider_error_detail(&body))
+            .unwrap_or_default();
+        if cloud {
+            Err(format!("Cloud provider returned HTTP {status}{detail}").into())
+        } else {
+            Err(format!("HTTP status: {status}{detail}").into())
+        }
     }
 }
 
@@ -593,7 +719,45 @@ pub(crate) mod tests {
             vec![json!("none"), json!("low"), json!("medium"), json!("high")]
         );
         assert!(cloud_efforts(Cloud::Openrouter, "vendor/model:free").is_empty());
+        assert_eq!(
+            cloud_efforts(Cloud::Openrouter, "google/gemma-4-26b-a4b-it"),
+            vec![json!("none"), json!("low"), json!("medium"), json!("high")]
+        );
+        assert_eq!(
+            cloud_efforts(Cloud::Openrouter, "google/gemma-4-31b-it:free"),
+            vec![json!("none"), json!("low"), json!("medium"), json!("high")]
+        );
+        assert_eq!(
+            cloud_efforts(Cloud::Cloudflare, CF_MODELS[0]),
+            vec![json!(false), json!(true)]
+        );
         assert!(cloud_efforts(Cloud::Gemini, "gemini-unknown").is_empty());
+    }
+
+    #[test]
+    fn catalog_capabilities_follow_the_endpoint_even_for_unfamiliar_models() {
+        let local = provider(json!({"api":"openai","port":12345}));
+        let router =
+            provider(json!({"api":"openai","cloud":"openrouter","port":0,"token":"secret"}));
+        let catalog = json!({"data":[
+            {"id":"vendor/new:free", "supported_parameters":["tools","temperature"],
+             "architecture":{"input_modalities":["text","image"]}},
+            {"id":"google/gemma-4-26b-a4b-it:free", "supported_parameters":["temperature"],
+             "architecture":{"input_modalities":["text"]}},
+            {"id":"vendor/plain:free"}
+        ]});
+        for endpoint in [local, router] {
+            let models = endpoint.parse_models(&catalog, "data", "id").unwrap();
+            assert_eq!(
+                (models[0].tools, models[0].vision),
+                (Some(true), Some(true))
+            );
+            assert_eq!(
+                (models[1].tools, models[1].vision),
+                (Some(false), Some(false))
+            );
+            assert_eq!((models[2].tools, models[2].vision), (None, None));
+        }
     }
 
     #[test]
@@ -680,15 +844,20 @@ pub(crate) mod tests {
         assert_eq!(models[0].vision, Some(true));
         assert_eq!(models[1].vision, Some(false));
         assert_eq!(models[2].vision, Some(false));
-        assert!(models.iter().all(|m| m.options.is_empty()));
+        assert_eq!(models[0].options, vec![json!(false), json!(true)]);
+        assert!(models[1..].iter().all(|m| m.options.is_empty()));
         let empty = json!({"result":[{"name":"@cf/meta/paid-only"}]});
         assert!(cf.parse_models(&empty, "result", "name").is_err());
 
         let details = cf.details("@cf/google/gemma-4-26b-a4b-it").unwrap();
         assert_eq!(details.vision, Some(true));
-        assert!(details.options.is_empty());
+        assert_eq!(details.options, vec![json!(false), json!(true)]);
         details.validate(&json!(null), false).unwrap();
         details.validate(&json!(null), true).unwrap();
+        details.validate(&json!(false), false).unwrap();
+        details.validate(&json!(true), false).unwrap();
+        assert!(details.validate(&json!("low"), false).is_err());
+        assert!(details.validate(&json!("none"), false).is_err());
         let other = cf.details("@cf/zai-org/glm-4.7-flash").unwrap();
         assert_eq!(other.vision, Some(false));
         assert!(other.validate(&json!(null), true).is_err());
@@ -697,6 +866,72 @@ pub(crate) mod tests {
     }
 
     pub(crate) static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn cloud_error_includes_provider_message() {
+        use std::io::{Read, Write};
+        let _guard = ENV_LOCK.lock().unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket
+                .set_read_timeout(Some(std::time::Duration::from_millis(300)))
+                .unwrap();
+            let mut buffer = [0u8; 8192];
+            let _ = socket.read(&mut buffer);
+            let body = r#"{"errors":[{"message":"you have used up your daily free allocation of 10,000 neurons"}]}"#;
+            let response = format!(
+                "HTTP/1.1 429 Too Many Requests\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            socket.write_all(response.as_bytes()).unwrap();
+            socket.flush().unwrap();
+        });
+        std::env::set_var(
+            "GROVE_TEST_OPENAI_BASE",
+            format!("http://127.0.0.1:{port}/v1"),
+        );
+        let openai = provider(json!({"api":"openai","cloud":"openai","port":0,"token":"secret"}));
+        let error = match openai.send(&json!({"model":"gpt-4o","messages":[]})) {
+            Ok(_) => panic!("429 response must fail"),
+            Err(error) => error.to_string(),
+        };
+        std::env::remove_var("GROVE_TEST_OPENAI_BASE");
+        assert!(error.contains("HTTP 429"), "{error}");
+        assert!(error.contains("daily free allocation"), "{error}");
+        assert!(!error.contains("secret"), "{error}");
+    }
+
+    #[test]
+    fn provider_error_detail_prefers_structured_messages() {
+        let cloudflare = r#"{"errors":[{"message":"  first error\nnext line  "}]}"#;
+        assert_eq!(provider_error_detail(cloudflare), ": first error next line");
+        let quota = r#"{"errors":[{"message":"AiError: AiError: you have used up your daily free allocation of 10,000 neurons. (01234567-89ab-cdef-0123-456789abcdef)"}]}"#;
+        assert_eq!(
+            provider_error_detail(quota),
+            ": you have used up your daily free allocation of 10,000 neurons."
+        );
+        let openrouter = r#"{"error":{"message":"rate limited upstream"}}"#;
+        assert_eq!(provider_error_detail(openrouter), ": rate limited upstream");
+        let ollama = r#"{"error":"model does not support tools"}"#;
+        assert_eq!(
+            provider_error_detail(ollama),
+            ": model does not support tools"
+        );
+        let wrapped = r#"{"error":{"message":"Provider returned error","metadata":{"raw":"gemma free is temporarily rate-limited upstream"}}}"#;
+        assert_eq!(
+            provider_error_detail(wrapped),
+            ": gemma free is temporarily rate-limited upstream"
+        );
+        let with_url = r#"{"error":{"message":"rate limited. Add your own provider key: https://example.com/very/long/path"}}"#;
+        assert_eq!(
+            provider_error_detail(with_url),
+            ": rate limited. Add your own provider key"
+        );
+        assert_eq!(provider_error_detail("not json"), "");
+    }
 
     #[test]
     fn openai_and_anthropic_urls_and_api_shapes() {

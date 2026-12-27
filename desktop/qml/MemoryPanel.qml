@@ -11,7 +11,7 @@ Item {
     property bool confirmingNew: false
     readonly property bool busy: pins.dirty || pins.proposing || pins.reviewing
     readonly property string problem: typeof localChat === "undefined" ? "" : localChat.memoryProblem()
-    readonly property var organizer: typeof localChat === "undefined" ? null : localChat.organizer
+    readonly property var organizer: (typeof localChat === "undefined" || !localChat) ? null : localChat.organizer
     readonly property bool active: visible
 
     function refreshActivity() {

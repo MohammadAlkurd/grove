@@ -12,8 +12,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from evaluation.intent_fixture import serve_intent
+
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from PySide6.QtCore import QProcess
 from PySide6.QtTest import QTest
 
 from desktop.memory import PinnedMemory
@@ -41,6 +44,8 @@ def make_server(written, chunks=None, propose_ops=None, finish="stop", delay=0, 
 
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            if serve_intent(self, body):
+                return
             written.append(body)
             system = next((m["content"] for m in body["messages"] if m["role"] == "system"), "")
             if "memory organizer" in system:
@@ -96,10 +101,11 @@ class HandoffTest(unittest.TestCase):
     def enable(self, server):
         self.bridge.setCourseEnabled(0, True, self.provider(server), "demo")
 
-    def send(self, server, question="please remember the flux rule", mcp=False):
+    def send(self, server, question="please remember the flux rule", mcp=False, think=None):
+        server.intent = {"records": "write"}
         self.turn_done.clear()
         self.bridge.send({"provider": self.provider(server), "model": "demo", "mode": "normal",
-                          "context": "{}", "files": [], "mcp": mcp,
+                          "context": "{}", "files": [], "mcp": mcp, "think": think,
                           "messages": [{"role": "user", "content": question}], "chatIndex": 0})
 
     def wait_idle(self, timeout=15):
@@ -173,9 +179,12 @@ class HandoffTest(unittest.TestCase):
         server = make_server(written, chunks=chunks)
         self.addCleanup(server.shutdown)
         self.enable(server)
-        self.send(server)
+        self.send(server, think=False)
         capture = self.wait_capture()
         posts = self.organizer_posts(written)
+        for post in posts:
+            self.assertIs(post["chat_template_kwargs"]["enable_thinking"], False)
+            self.assertNotIn("reasoning_effort", post)
         first_user = next(m["content"] for m in posts[0]["messages"] if m["role"] == "user")
         self.assertEqual(first_user, HANDOFF, "the agent sees exactly the request, nothing else")
         self.assertEqual(capture.state().get("kind"), "request")
@@ -225,6 +234,18 @@ class HandoffTest(unittest.TestCase):
         self.assertFalse(open_gate.state()["blocked"])
 
     # ---- 5. malformed variants never dispatch ----
+    def test_read_only_turn_ignores_a_final_memory_request(self):
+        written = []
+        server = make_server(written, chunks=["The flux rule. <memory_request>" + HANDOFF + "</memory_request>"])
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.enable(server)
+        self.send(server, question="Do you remember the flux rule? Don't save anything.")
+        self.assertEqual(self.wait_idle(), "finished")
+        self.assertEqual(self.bridge.answer.strip(), "The flux rule.")
+        self.assertNotIn(0, self.bridge._captures)
+        self.assertEqual(self.organizer_posts(written), [])
+
     def check_no_dispatch(self, chunks, label, finish="stop"):
         written = []
         server = make_server(written, chunks=chunks, finish=finish)
@@ -251,6 +272,21 @@ class HandoffTest(unittest.TestCase):
     def test_length_limited_no_dispatch(self):
         self.check_no_dispatch(["a <memory_request>" + HANDOFF + "</memory_request>"], "length", finish="length")
 
+    def test_close_during_classification_stops_worker_before_teardown(self):
+        server = make_server([])
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.enable(server)
+        self.send(server)
+        route = self.bridge._course._routes[0]
+        worker = route["process"]
+        self.assertTrue(worker.waitForStarted(2000))
+        self.bridge.close()
+        self.assertEqual(worker.state(), QProcess.NotRunning)
+        self.assertFalse(self.bridge._course.is_routing(0))
+        self.assertEqual(self.turn_done, ["failed"])
+        self.assertNotIn(0, self.bridge._captures)
+
     def test_worker_failure_no_dispatch(self):
         chunks = ["a <memory_request>" + HANDOFF + "</memory_request>"]
         written = []
@@ -258,9 +294,10 @@ class HandoffTest(unittest.TestCase):
         self.addCleanup(server.shutdown)
         self.enable(server)
         self.send(server)
-        # fail before completion: kill the worker, which is the failure path
-        self.bridge.worker.kill()
-        QTest.qWait(200)
+        # The intent worker runs first. Fail the actual answer worker before
+        # it can hand off the requested edit.
+        self.bridge.worker.started.connect(self.bridge.worker.kill)
+        self.assertEqual(self.wait_idle(), "failed")
         self.assertEqual(self.organizer_posts(written), [])
         self.assertNotIn(0, self.bridge._captures)
 
@@ -299,6 +336,8 @@ class HandoffTest(unittest.TestCase):
         body = self.tutor_posts(written)[-1]
         context = json.loads(body["messages"][0]["content"].split("Local context:\n", 1)[1])
         self.assertEqual(context.get("memoryAgent", {}).get("status"), "pending_approval")
+        self.assertFalse(context["memoryAgent"]["available"])
+        self.assertNotIn("<memory_request>", body["messages"][0]["content"])
         # after Apply the status becomes applied
         self.bridge.approveCapture(0)
         QTest.qWait(150)
@@ -311,11 +350,12 @@ class HandoffTest(unittest.TestCase):
 
     # ---- 7. MCP-only turn still offers the agent ----
 
-    def test_mode_prompts_no_longer_claim_no_memory(self):
+    def test_mode_prompts_leave_memory_permissions_to_the_turn(self):
         for name in ("normal", "teach", "guide"):
             text = (Path(__file__).resolve().parent.parent / "prompts" / (name + ".txt")).read_text()
             self.assertNotIn("cannot browse", text)
-            self.assertIn("memory changes", text)
+            self.assertNotIn("memory changes", text)
+            self.assertNotIn("externalTools", text)
 
 
 if __name__ == "__main__":

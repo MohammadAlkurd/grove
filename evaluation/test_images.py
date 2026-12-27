@@ -183,7 +183,7 @@ class TutorImagesTest(EnvCase):
         from PySide6.QtWidgets import QApplication
         cls.app = QApplication.instance() or QApplication([])
 
-    def build(self, steps, vision="unknown"):
+    def build(self, steps, vision="unknown", *, question="show me a full adder picture", document="none"):
         server_script = Path(self.tmp.name) / "fake_image_server.py"
         server_script.write_text(FAKE_IMAGE_SERVER)
         config = {"mcpServers": {"img": {
@@ -192,6 +192,7 @@ class TutorImagesTest(EnvCase):
         (self.xdg / "grove" / "mcp.json").write_text(json.dumps(config))
         written = []
         server = make_loop_server(written, steps=steps)
+        server.intent = {"services": ["img"], "document": document}
         self.addCleanup(server.shutdown)
         from desktop.grove import ChatBridge
         memory = PinnedMemory(Path(self.tmp.name) / "memory.db")
@@ -204,7 +205,7 @@ class TutorImagesTest(EnvCase):
         bridge.send({"provider": {"api": "openai", "port": server.server_port}, "model": "demo",
                      "mode": "normal", "context": "{}", "files": [], "mcp": True,
                      "vision": vision,
-                     "messages": [{"role": "user", "content": "show me a full adder picture"}],
+                     "messages": [{"role": "user", "content": question}],
                      "chatIndex": 0})
         return bridge, server, written, terminal
 
@@ -247,6 +248,15 @@ class TutorImagesTest(EnvCase):
         self.assertIn("img1", last_ctx)
         self.assertIn("Full adder diagram", last_ctx)
 
+    def test_missing_pdf_preserves_independent_image_search(self):
+        bridge, _, written, terminal = self.build(
+            [call_step(tool="img.pics"), json.dumps({"action": "ready", "images": ["img1"]})],
+            question="Read page 4 of logic.pdf. Also find a full adder diagram online.", document="read")
+        self.approve_when_asked(bridge, terminal)
+        self.assertEqual(self.wait(terminal), "finished")
+        self.assertEqual([image["title"] for image in bridge.turnImages()], ["Full adder diagram"])
+        self.assertIn("documentUnavailable", written[-1]["messages"][0]["content"])
+
     def test_missing_key_redispatches_once_then_none(self):
         bridge, server, written, terminal = self.build([call_step(tool="img.pics")])
         # script runs out -> every subsequent step is bare ready without images
@@ -255,10 +265,14 @@ class TutorImagesTest(EnvCase):
         self.assertEqual(bridge.turnImages(), [])
         steps = [b for b in written if "tutoring session before the tutor answers"
                  in json.dumps(b["messages"][0])]
-        notes = json.dumps(steps)
-        self.assertIn("Choose which images to show", notes)
-        # exactly one redispatch: the nudge appears once, second ready finishes
-        self.assertEqual(notes.count("Choose which images to show"), 1)
+        # The system prompt describes image selection on every step with
+        # pictures. The retry belongs only in the final step's history.
+        self.assertEqual(len(steps), 3)
+        contexts = [json.loads(b["messages"][0]["content"].partition("\nLocal context:\n")[2])
+                    for b in steps]
+        nudges = [sum("Choose which images to show" in note for note in ctx.get("steps", []))
+                  for ctx in contexts]
+        self.assertEqual(nudges, [0, 0, 1])
 
     def test_unknown_ids_dropped_first_three_kept(self):
         bridge, server, written, terminal = self.build(
@@ -555,6 +569,7 @@ class FetchImageLoopTest(EnvCase):
         (self.xdg / "grove" / "mcp.json").write_text(json.dumps(config))
         written = []
         server = make_loop_server(written, steps=steps, summary=summary)
+        server.intent = {"services": ["combo"]}
         self.addCleanup(server.shutdown)
         from desktop.grove import ChatBridge
         memory = PinnedMemory(Path(self.tmp.name) / "memory.db")

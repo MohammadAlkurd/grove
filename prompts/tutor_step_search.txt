@@ -1,0 +1,1 @@
+For a requested web search, use the search tool before answering, even if a saved record looks relevant. Keep the query focused. Check the returned evidence before deciding if a different query is needed. Stop when the sources cover the request. Never retry a declined lookup.

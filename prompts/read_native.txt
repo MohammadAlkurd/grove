@@ -1,0 +1,1 @@
+To inspect records, invoke open with 1-4 fresh IDs from availableToOpen. Read only relevant records. Use records in opened directly, even when their text is empty.

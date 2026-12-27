@@ -197,6 +197,8 @@ class CorruptionFeedbackTest(unittest.TestCase):
         self.assertIsNotNone(match, "corruption detection missing")
         pattern = eval(match.group(1))
         self.assertFalse(_re.search(pattern, GOOD_DOC), "valid documents must pass")
+        self.assertFalse(_re.search(pattern, r"Last row\\\end{tabular}"),
+                         "a line break immediately before a command is valid")
         corrupted = GOOD_DOC.replace("\\documentclass", "\\\\documentclass")
         self.assertIn("\\documentclass", corrupted)  # sanity: two literal backslashes
         self.assertTrue(_re.search(pattern, corrupted), "doubled commands must be caught")

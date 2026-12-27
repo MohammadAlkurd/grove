@@ -38,7 +38,10 @@ def validate_plan(tasks):
             return None, "Task " + tid + " needs a depends list."
         for dep in depends:
             if dep not in seen:
-                return None, "Task " + tid + " depends on a missing or later task."
+                if not seen:
+                    return None, 'T1 is the first task. Use "depends": [] even when editing an existing record.'
+                return None, (f"{tid} can depend only on earlier tasks ({', '.join(sorted(seen))}). "
+                              'Use "depends": [] for an independent write. Record IDs are not dependencies.')
         seen.add(tid)
         normalized.append({
             "id": tid,
@@ -90,7 +93,11 @@ def apply_replan(old_tasks, new_tasks_raw, correction=False):
                 changed.add(tid)
                 continue
             return None, "The replan drops completed task " + tid + ". Keep completed work unchanged."
-        if match["title"] != task["title"] or match["depends"] != task["depends"]:
+        # An automatic replan can paraphrase a label, but cannot revise a
+        # validated operation. Retain it by task ID and dependency set. A
+        # learner's explicit correction may instead invalidate the old work.
+        if (set(match["depends"]) != set(task["depends"])
+                or (correction and match["title"] != task["title"])):
             if correction:
                 changed.add(tid)
                 continue

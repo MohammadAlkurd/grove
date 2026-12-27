@@ -36,10 +36,15 @@ PACKAGES = present_packages()
 
 DESCRIPTION = (
     "Create a PDF document with LaTeX on this computer. No internet access. "
-    "The engine is pdflatex. Verified packages on this machine: " + (", ".join(PACKAGES) or "none") + ". "
-    "Do not use other packages. source must be the COMPLETE document including \\documentclass, "
+    "For text, questions and answers use a plain article with no packages. "
+    "Follow the requested layout. For a separate answer-key page use \\newpage. "
+    "Use distinct titles for separate PDFs. "
+    "source must be the COMPLETE pdflatex document including \\documentclass, "
     "\\begin{document} and \\end{document}. No external files or images: everything must be inside "
-    "the source. title is optional (the document's \\title{...} or 'Document' is used). No shell escape. Compile errors are reported back so you can fix the source and retry."
+    "the source. title is optional (the document's \\title{...} or 'Document' is used). No shell escape. "
+    "Compile errors are reported back so you can fix the source and retry. "
+    "For advanced features import only the specific packages needed from this optional list: "
+    + (", ".join(PACKAGES) or "none") + ". Never copy the package list into the source."
 )
 
 
@@ -83,9 +88,10 @@ def main():
         # small models escape LaTeX as if it were still inside JSON: commands
         # arrive doubled and the compile error ("no line here to end") tells
         # the model nothing. Refuse early with feedback it can act on — these
-        # four are never legitimate behind a line-break command.
+        # four usually indicate a lost level of JSON unescaping.
         import re as _re
-        doubled = _re.search(r"\\\\(documentclass|usepackage|begin\{|end\{)", source)
+        # A line break followed by a command has an odd number of backslashes.
+        doubled = _re.search(r"(?<!\\)(?:\\\\)+(documentclass|usepackage|begin\{|end\{)", source)
         if doubled:
             raise ValueError(
                 "Commands in your source start with a double backslash, for example \\\\"

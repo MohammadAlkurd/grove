@@ -13,6 +13,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from evaluation.intent_fixture import serve_intent
+
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtTest import QTest
@@ -102,7 +104,26 @@ class LoopFilesTest(unittest.TestCase):
     def provider(self, server):
         return {"api": "openai", "port": server.server_port}
 
+    def test_download_suggests_a_new_filename_without_creating_it(self):
+        from unittest.mock import patch
+        from PySide6.QtCore import QStandardPaths
+        from PySide6.QtWidgets import QFileDialog
+
+        with patch.object(QStandardPaths, "writableLocation", return_value=str(self.home)):
+            with patch.object(QFileDialog, "exec", return_value=QFileDialog.Accepted):
+                for title, suffix, expected in [
+                    ("Harbor City History Exam.pdf", "pdf", "Harbor City History Exam.pdf"),
+                    ("../المراجعة #1", "pdf", "المراجعة #1.pdf"),
+                    ("Diagram", "png", "Diagram.png"),
+                ]:
+                    target = self.bridge.downloadDestination(title, suffix)
+                    self.assertEqual(Path(target.toLocalFile()), self.home / expected)
+                    self.assertFalse((self.home / expected).exists())
+            with patch.object(QFileDialog, "exec", return_value=QFileDialog.Rejected):
+                self.assertTrue(self.bridge.downloadDestination("Exam", "pdf").isEmpty())
+
     def send(self, server, question="make a pdf of the fraction notes", mcp=True, consent=False, mode="normal"):
+        server.intent = {"delivery": "file", "noteLookup": "read" if consent else "none"}
         # course memory defaults ON: tests that don't opt in opt out explicitly
         self.bridge.setCourseEnabled(0, bool(consent), self.provider(server), "demo")
         self.terminal.clear()
@@ -179,6 +200,11 @@ class LoopFilesTest(unittest.TestCase):
         contexts = [self.context_of(b) for b in steps]
         files_ctx = [c.get("files") for c in contexts if c.get("files")]
         self.assertTrue(files_ctx, "later steps must see files")
+        assistant_steps = [m["content"] for b in steps[1:] for m in b["messages"] if m["role"] == "assistant"]
+        self.assertTrue(any("latex.create_pdf" in content for content in assistant_steps), assistant_steps)
+        latex_step = next(content for content in assistant_steps if "latex.create_pdf" in content)
+        self.assertIn("characters supplied to the tool", latex_step)
+        self.assertNotIn("\\frac{1}{2}", latex_step)
         self.assertEqual(files_ctx[0][0]["name"], "Notes.pdf")
         self.assertGreaterEqual(files_ctx[0][0]["pages"] or 0, 1)
         # the final answer sees the file too
@@ -292,6 +318,8 @@ class LoopFilesTest(unittest.TestCase):
 
             def do_POST(self):
                 body = _json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                if serve_intent(self, body):
+                    return
                 written.append(body)
                 system = next((m["content"] for m in body["messages"] if m["role"] == "system"), "")
                 finish = "stop"
@@ -663,6 +691,19 @@ class ThinkingContinuityTest(LoopFilesTest):
         self.assertEqual(self.wait_terminal(), "finished")
         posts = self.step_posts(written)[before:]
         self.assertNotIn("interruptedThinking", self.context_of(posts[0]))
+
+    def test_first_step_overflow_retries_without_planner_thinking(self):
+        written = []
+        server = make_loop_server(written, steps=[READY, READY], overflow_steps={1})
+        server.intent_thinking = "The learner requested a PDF."
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.send(server)
+        self.assertEqual(self.wait_terminal(), "finished")
+        first, retry = self.step_contexts(written)
+        self.assertEqual(first["plannerThinking"], server.intent_thinking)
+        self.assertNotIn("plannerThinking", retry)
+        self.assertEqual(len(server.intent_posts), 1)
 
     def test_overflow_drops_thinking_retries_once_then_user_message(self):
         written = []

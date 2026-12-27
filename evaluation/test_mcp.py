@@ -17,6 +17,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from evaluation.intent_fixture import serve_intent
+
 from desktop.memory import PinnedMemory
 
 FAKE_SERVER = '''
@@ -107,6 +109,8 @@ def make_model_server(written, steps=None, summary=SUMMARY_KEEP):
 
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            if serve_intent(self, body):
+                return
             written.append(body)
             system = next((m["content"] for m in body["messages"] if m["role"] == "system"), "")
             if "You condense one external tool result" in system:
@@ -199,6 +203,7 @@ class McpTest(unittest.TestCase):
         raise AssertionError("timed out: " + label)
 
     def send_question(self, bridge, server, question="what are the amber readings?", model="demo"):
+        server.intent = {"services": ["web"]}
         # course memory defaults ON now: tests opt out unless they opted in
         # explicitly (enable_course) before calling this
         if not bridge._course.chat(0).consent_key:

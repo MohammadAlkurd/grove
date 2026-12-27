@@ -634,6 +634,7 @@ class BookVisualTest(unittest.TestCase):
             json.dumps({"action": "ready", "keep": [node["id"]], "pages": [1], "reason": "done"}),
         ]
         server = make_smart_server(written, route_replies=replies)
+        server.intent = {"document": "read"}
         self.addCleanup(server.shutdown)
         provider = {"api": "openai", "port": server.server_port}
         self.bridge.setCourseEnabled(0, True, provider, "demo")
