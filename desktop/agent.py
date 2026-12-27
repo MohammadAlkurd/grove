@@ -51,7 +51,8 @@ def tool(name, description, schema, run):
 def signature(spec):
     schema = spec["input_schema"]
     required = schema.get("required", [])
-    return ", ".join(f"{key}: {value.get('type', 'any')}" + ("" if key in required else "?")
+    return ", ".join(f"{key}: {value.get('type', 'any') if isinstance(value, dict) else 'any'}"
+                     + ("" if key in required else "?")
                      for key, value in schema.get("properties", {}).items())
 
 
