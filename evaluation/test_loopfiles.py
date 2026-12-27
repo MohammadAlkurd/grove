@@ -200,6 +200,11 @@ class LoopFilesTest(unittest.TestCase):
         contexts = [self.context_of(b) for b in steps]
         files_ctx = [c.get("files") for c in contexts if c.get("files")]
         self.assertTrue(files_ctx, "later steps must see files")
+        assistant_steps = [m["content"] for b in steps[1:] for m in b["messages"] if m["role"] == "assistant"]
+        self.assertTrue(any("latex.create_pdf" in content for content in assistant_steps), assistant_steps)
+        latex_step = next(content for content in assistant_steps if "latex.create_pdf" in content)
+        self.assertIn("characters supplied to the tool", latex_step)
+        self.assertNotIn("\\frac{1}{2}", latex_step)
         self.assertEqual(files_ctx[0][0]["name"], "Notes.pdf")
         self.assertGreaterEqual(files_ctx[0][0]["pages"] or 0, 1)
         # the final answer sees the file too

@@ -465,6 +465,12 @@ class LoopTest(unittest.TestCase):
         steps = self.step_posts(written)
         self.assertNotIn("already returned sources", steps[0]["messages"][-1]["content"])
         self.assertIn("already returned sources", steps[1]["messages"][-1]["content"])
+        roles = [message["role"] for message in steps[1]["messages"]]
+        self.assertIn("assistant", roles)
+        action_index = roles.index("assistant")
+        self.assertEqual(json.loads(steps[1]["messages"][action_index]["content"])["action"], "call")
+        self.assertIn("result of the preceding specialist step",
+                      steps[1]["messages"][action_index + 1]["content"])
         self.assertEqual(self.tutor_posts(written)[0]["messages"][-1]["content"],
                          "search online for amber readings")
         # nothing was pre-opened: at most the root node is in context

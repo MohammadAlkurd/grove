@@ -2167,7 +2167,7 @@ class CourseMemory(QObject):
             "key": key, "generation": 0, "events": [], "done": done,
             "miss_count_at_start": len(chat.misses), "think": think,
             "course": bool(course), "mcp": bool(mcp), "flow": flow,
-            "steps": [], "ext_records": [], "ext_counter": 0,
+            "steps": [], "assistant_steps": [], "ext_records": [], "ext_counter": 0,
             "calls_used": 0, "declined_tools": declined_tools if declined_tools is not None else set(),
             "call_history": [],
             "stage": None, "stage_rejections": 0, "model_calls": 0, "native_tools": bool(native_tools),
@@ -2190,8 +2190,11 @@ class CourseMemory(QObject):
         state["timer"] = timer
 
         def step_note(text):
-            state["steps"].append(str(text)[:240])
+            note = str(text)[:240]
+            state["steps"].append(note)
             state["steps"] = state["steps"][-24:]
+            if state["assistant_steps"]:
+                state["assistant_steps"][-1]["notes"].append(note)
 
         state["step_note"] = step_note
 
@@ -2789,6 +2792,25 @@ class CourseMemory(QObject):
                     # Some models try to answer the bare question instead of calling a tool.
                     task = "Choose a skill or call grove_ready for this task:\n" + task
                 wire_messages = [{"role": "user", "content": task}]
+            if state["assistant_steps"] and not preference_only and not state.get("skill_only"):
+                history = list(wire_messages[:-1])
+                final_state = dict(wire_messages[-1])
+                state_text = str(final_state.get("content", ""))
+                if state_text.startswith(question):
+                    state_text = state_text[len(question):].lstrip()
+                final_state["content"] = state_text or "[Grove: continue the specialist steps for the request above.]"
+                first = {"role": "user", "content": question}
+                if images:
+                    first["images"] = list(images)
+                wire_messages = history + [first]
+                for step in state["assistant_steps"]:
+                    wire_messages.append({"role": "assistant", "content": step["reply"]})
+                    if step["notes"]:
+                        wire_messages.append({
+                            "role": "user",
+                            "content": "[Grove: result of the preceding specialist step: " + " ".join(step["notes"]) + "]",
+                        })
+                wire_messages.append(final_state)
             turn = {
                 "provider": injected,
                 "model": model,
@@ -2851,6 +2873,32 @@ class CourseMemory(QObject):
                 if state.get("thinking_appended"):
                     self.changed.emit()
 
+            def record_assistant_step(reply, parsed, raws, allowed_tools):
+                def compact(value):
+                    if isinstance(value, str) and len(value) > 500:
+                        return "[{} characters supplied to the tool]".format(len(value))
+                    if isinstance(value, dict):
+                        return {key: compact(item) for key, item in value.items()}
+                    if isinstance(value, list):
+                        return [compact(item) for item in value]
+                    return value
+
+                if isinstance(parsed, dict):
+                    data = compact(parsed)
+                    tool = data.get("tool")
+                    if tool and tool not in allowed_tools:
+                        data["tool"] = "[unavailable tool]"
+                    visible = json.dumps(data, ensure_ascii=False)
+                    for name, content in raws.items():
+                        visible += '\n<raw name="{}">[{} characters supplied to the tool]</raw>'.format(name, len(content))
+                else:
+                    visible = str(reply).strip()
+                if len(visible) > 2000:
+                    visible = visible[:1997] + "..."
+                if visible:
+                    state["assistant_steps"].append({"reply": visible, "notes": []})
+                    state["assistant_steps"] = state["assistant_steps"][-12:]
+
             def handle_step(events, invocation):
                 # shared step-reply handling: the worker path reaches it through
                 # complete(), an injected call (a converted native call from the
@@ -2877,6 +2925,7 @@ class CourseMemory(QObject):
                     parsed = _pdf_document_call(reply, step_tools[0]["name"])
                     if parsed:
                         parse_error = ""
+                record_assistant_step(reply, parsed, raws, {tool.get("name") for tool in step_tools})
 
                 def use_json_actions(note, summary="Native calling failed; using JSON actions"):
                     state["native_fallback"] = True
