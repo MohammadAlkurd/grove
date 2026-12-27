@@ -12,11 +12,11 @@ import re
 import time
 from pathlib import Path
 
+import jsonschema
 from PySide6.QtCore import QObject, QProcess, Property, Signal, Slot
 
 from desktop import books
 from desktop.provider_errors import sanitize
-from desktop.tools import _check_arguments
 
 PROMPTS = Path(__file__).resolve().parent.parent / "prompts"
 PAGE_LIMIT = 4
@@ -165,11 +165,9 @@ def mcp_tools(flow, note_file, note_images, notes_open):
                     return done("The learner declined this call. Do not retry it.")
                 if result.get("error"):
                     return done("Failed: " + str(result["error"]))
-                record = result.get("record") or {}
                 images = result.get("images") or []
                 note_images(images)
-                text = record.get("text", "") or (f"Fetched {len(images)} image(s)." if images else "No result.")
-                done(text)
+                done(result.get("text") or (f"Fetched {len(images)} image(s)." if images else "No result."))
             flow.execute(name, args, "", finished, notes_open=notes_open())
 
         out.append(tool(wire_name(name), spec.get("description", "")[:1000], spec["input_schema"], run))
@@ -384,9 +382,11 @@ class Agent(QObject):
         spec = self.tools.get(name)
         if spec is None:
             return done(f"Unknown tool {name}. Available: {', '.join(self.tools)}.")
-        problem = _check_arguments(spec["input_schema"], args)
+        problem = next(jsonschema.Draft202012Validator(spec["input_schema"]).iter_errors(args), None)
         if problem:
-            return done(f"Invalid arguments: {problem}. Call {name}({signature(spec)}).")
+            where = "/".join(map(str, problem.absolute_path))
+            return done(f"Invalid arguments: {where + ': ' if where else ''}{problem.message}. "
+                        f"Call {name}({signature(spec)}).")
         try:
             spec["run"](args, done)
         except Exception as error:  # a tool bug must not hang the turn

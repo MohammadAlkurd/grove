@@ -2307,7 +2307,7 @@ class ChatBridge(QObject):
             if isinstance(payload.get("tools"), list):
                 payload = {"tools": [{"name": str(t.get("name", "")),
                                       "description": str(t.get("description", ""))[:300],
-                                      "supported": bool(t.get("supported"))}
+                                      "supported": True}
                                      for t in payload["tools"] if isinstance(t, dict)]}
             elif "error" not in payload:
                 payload = {"error": "The server did not answer."}
