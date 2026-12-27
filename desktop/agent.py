@@ -146,8 +146,9 @@ class MemoryTools:
         ]
 
 
-def mcp_tools(flow, note_file):
-    """Discovered MCP tools. McpFlow keeps the approval card and execution."""
+def mcp_tools(flow, note_file, note_images, notes_open):
+    """Discovered MCP tools. McpFlow keeps the approval card and execution.
+    Once private notes are open every call goes through the approval card."""
     out = []
     for spec in flow.tools_context():
         name = spec["name"]
@@ -166,9 +167,10 @@ def mcp_tools(flow, note_file):
                     return done("Failed: " + str(result["error"]))
                 record = result.get("record") or {}
                 images = result.get("images") or []
+                note_images(images)
                 text = record.get("text", "") or (f"Fetched {len(images)} image(s)." if images else "No result.")
                 done(text)
-            flow.execute(name, args, "", finished)
+            flow.execute(name, args, "", finished, notes_open=notes_open())
 
         out.append(tool(wire_name(name), spec.get("description", "")[:1000], spec["input_schema"], run))
     return out
@@ -191,7 +193,7 @@ class Agent(QObject):
         self.empty = 0
         self.native = bool(turn.get("nativeTools")) and turn["provider"].get("api") != "anthropic"
         self.steps = steps if steps is not None else []
-        self.transcript, self.guide, self.thought = [], "", ""
+        self.transcript, self.guide, self.thought, self.used = [], "", "", set()
         self.process, self.stopped, self.count = None, False, 0
 
     def start(self):
@@ -247,7 +249,7 @@ class Agent(QObject):
         if label != "Plan":
             messages += self.transcript
         wire = {"provider": self.turn["provider"], "model": self.turn["model"], "mode": "agent", "context": "{}",
-                "system": system, "messages": messages, "vision": str(self.turn.get("vision") or "unknown"),
+                "system": system, "messages": messages, "vision": str(self.turn.get("vision") or "unknown"), "native_tools": bool(tools),
                 "tools": [{k: t[k] for k in ("name", "description", "input_schema")} for t in tools]}
         if self.turn.get("think") is not None:
             wire["think"] = self.turn["think"]
@@ -362,6 +364,7 @@ class Agent(QObject):
         brief = next((v for v in (args or {}).values() if isinstance(v, (str, int)) and len(str(v)) <= 60), "") \
             if isinstance(args, dict) else ""
         entry["summary"] = f"{name}({brief})"
+        self.used.add(name)
         self.changed.emit()
         finished = []
 

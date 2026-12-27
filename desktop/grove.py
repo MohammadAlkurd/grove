@@ -1941,8 +1941,9 @@ class ChatBridge(QObject):
                 continue
             documents.append({"id": ref["id"], "path": ref["path"], "title": ref["title"][:120], "pages": pages})
         tools = agentmod.document_tools(documents)
+        memory = agentmod.MemoryTools(self.memory, lambda *staged: self._stage_change(index, *staged))
         if course_on:
-            tools += agentmod.MemoryTools(self.memory, lambda *staged: self._stage_change(index, *staged)).tools()
+            tools += memory.tools()
         try:
             pins = (json.loads(turn.get("context") or "{}") or {}).get("pinnedPreferences")
         except ValueError:
@@ -1957,7 +1958,12 @@ class ChatBridge(QObject):
             if self.cancelled:
                 return
             if flow is not None:
-                tools.extend(agentmod.mcp_tools(flow, self.noteFile))
+                tools.extend(agentmod.mcp_tools(
+                    flow, self.noteFile, self._turn_images.extend,
+                    lambda: bool(memory.opened - {"root"}) or "read_document" in agent.used))
+                flow.guard_haystack = lambda: "\n".join(
+                    str(m.get("content", "")) for m in turn["messages"] + agent.transcript
+                    if m.get("role") in ("user", "tool"))
             agent = self._agent = agentmod.Agent(self, WORKER, turn, tools, mode=mode,
                                                  context="\n\n".join(notes), steps=self._turn_invocations)
             agent.delta.connect(self._agent_delta)
