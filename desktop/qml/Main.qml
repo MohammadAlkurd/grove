@@ -25,9 +25,6 @@ ApplicationWindow {
     property var sessionOverride: null
     ModelSettings { id: models; overrideSelection: app.sessionOverride }
     property alias modelSettings: models
-    readonly property bool modelsReadyProbe: models.ready
-    readonly property string modelsErrorProbe: models.error
-    readonly property string modelsModelProbe: models.model
     color: dark ? "#171D1B" : "#FFFFFF"
     palette.window: color
     palette.base: surface
@@ -50,7 +47,6 @@ ApplicationWindow {
     readonly property color surface: dark ? "#202925" : "#FFFFFF"
     readonly property color inset: dark ? "#141B18" : "#F7F9F6"
     readonly property color edge: dark ? "#3B4C44" : "#D4DBD5"
-    readonly property color cosine: dark ? "#8AB9FF" : "#3168B8"
     readonly property color sine: dark ? "#FFA17B" : "#C05630"
     readonly property int sideWidth: width >= 1450 ? 265 : 237
     // user-resizable panel widths: 0 means the default; both clamp so the
@@ -219,10 +215,6 @@ ApplicationWindow {
     function addLibraryToShelf(path) {
         shelfOpen = true
         if (shelfPanel) shelfPanel.addPath(path)
-    }
-    function attachPdf(url) {
-        dialog = ""
-        conversation.openPdfFor(url)
     }
     function attachFile(url) {
         dialog = ""

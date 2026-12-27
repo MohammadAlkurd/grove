@@ -11,7 +11,6 @@ Item {
     readonly property string sessionModel: useShared ? store.model : (store.memory.model || store.model)
     readonly property bool sessionNativeTools: useShared ? store.nativeTools : store.nativeToolsFor(chat.sessionProvider, chat.sessionModel)
     readonly property int columnWidth: Math.min(800, width - 56)
-    property string editRestore: ""
     property real busySince: 0
     property int busyElapsed: 0
     readonly property string busyLabel: {

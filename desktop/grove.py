@@ -1118,10 +1118,7 @@ class ChatBridge(QObject):
         if not self._course or not self.memory:
             return {}
         capture = self._captures.get(index)
-        return {"enabled": index not in self._course_off, "routing": False, "records": [],
-                "selectionNote": "", "misses": [], "lesson": [], "step": 0, "routeError": "",
-                "captureStatus": capture.status if capture else "",
-                "capture": capture.state() if capture else None, "suggestion": ""}
+        return {"enabled": index not in self._course_off, "capture": capture.state() if capture else None}
 
     @Slot(int)
     def dropCourseChat(self, index):
@@ -1142,18 +1139,16 @@ class ChatBridge(QObject):
         self._captures[index] = agentmod.StagedChange(self, self.memory, ops, opened, head, review, reason)
         self.courseCaptureChanged.emit()
 
-    @Slot(int, "QVariantMap", str, bool)
-    def decideSuggestion(self, index, provider, model, accept):
-        pass
-
     courseCaptureChanged = Signal()
 
     @Slot(int)
     def approveCapture(self, index):
-        capture = self._captures.get(index)
-        if capture and not capture.approve():
+        capture = self._captures.pop(index, None)
+        if capture:
+            error = capture.approve()
             capture.close()
-            del self._captures[index]
+            if error:
+                self.notice.emit(error)
         self.courseCaptureChanged.emit()
 
     @Slot(int)
@@ -1161,17 +1156,6 @@ class ChatBridge(QObject):
         capture = self._captures.pop(index, None)
         if capture:
             capture.discard()
-            capture.close()
-        self.courseCaptureChanged.emit()
-
-    @Slot(int, "QVariantMap", str)
-    def retryCapture(self, index, provider, model):
-        pass
-
-    @Slot(int)
-    def dismissCapture(self, index):
-        capture = self._captures.pop(index, None)
-        if capture:
             capture.close()
         self.courseCaptureChanged.emit()
 
