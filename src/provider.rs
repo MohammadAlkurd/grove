@@ -22,12 +22,6 @@ pub enum Cloud {
     Anthropic,
 }
 
-pub const CF_MODELS: [&str; 3] = [
-    "@cf/google/gemma-4-26b-a4b-it",
-    "@cf/zai-org/glm-4.7-flash",
-    "@cf/nvidia/nemotron-3-120b-a12b",
-];
-
 #[derive(Deserialize)]
 pub struct Provider {
     pub api: Api,
@@ -82,160 +76,35 @@ fn stream_agent() -> ureq::Agent {
         .into()
 }
 
+// Catalogs list every model they host; only obvious non-chat ids are hidden.
+// OpenRouter stays on free models so a session key cannot run up a bill.
 fn cloud_model_id(cloud: Cloud, id: &str) -> Option<String> {
-    let id = id.trim();
-    match cloud {
-        Cloud::Cloudflare => CF_MODELS.contains(&id).then(|| id.to_owned()),
-        Cloud::Openrouter => {
-            (id.ends_with(":free") || id == "openrouter/free").then(|| id.to_string())
-        }
-        Cloud::Gemini => {
-            let stripped = id.strip_prefix("models/").unwrap_or(id);
-            let lower = stripped.to_ascii_lowercase();
-            (lower.starts_with("gemini-")
-                && !["image", "audio", "embedding", "live", "tts", "robotics"]
-                    .iter()
-                    .any(|blocked| lower.contains(blocked)))
-            .then(|| stripped.to_string())
-        }
-        Cloud::Openai => {
-            let lower = id.to_ascii_lowercase();
-            let chat_shaped = lower.starts_with("gpt-")
-                || lower.starts_with("chatgpt-")
-                || lower.starts_with("o1")
-                || lower.starts_with("o3")
-                || lower.starts_with("o4");
-            let blocked = [
-                "realtime",
-                "audio",
-                "image",
-                "tts",
-                "embedding",
-                "whisper",
-                "moderation",
-                "dall-e",
-                "transcribe",
-                "instruct",
-                "search",
-            ]
+    let id = id.trim().strip_prefix("models/").unwrap_or(id.trim());
+    let lower = id.to_ascii_lowercase();
+    let non_chat = [
+        "embed",
+        "tts",
+        "whisper",
+        "image",
+        "audio",
+        "moderation",
+        "dall-e",
+        "transcribe",
+        "realtime",
+    ]
+    .iter()
+    .any(|word| lower.contains(word));
+    let paid = cloud == Cloud::Openrouter && !(id.ends_with(":free") || id == "openrouter/free");
+    (!id.is_empty() && !non_chat && !paid).then(|| id.to_string())
+}
+
+// Cloudflare's catalog entries carry [{property_id, value}] capability flags.
+fn cf_property(data: &Value, id: &str) -> bool {
+    data["properties"].as_array().is_some_and(|props| {
+        props
             .iter()
-            .any(|word| lower.contains(word));
-            (chat_shaped && !blocked).then(|| id.to_string())
-        }
-        Cloud::Anthropic => {
-            let lower = id.to_ascii_lowercase();
-            (lower.starts_with("claude-")).then(|| id.to_string())
-        }
-    }
-}
-
-fn cloud_vision(cloud: Cloud, id: &str) -> Option<bool> {
-    let lower = id.to_ascii_lowercase();
-    match cloud {
-        Cloud::Cloudflare => Some(id == CF_MODELS[0]),
-        Cloud::Openai => {
-            // multimodal families per OpenAI's model docs; anything else unknown
-            if lower.starts_with("gpt-4o")
-                || lower.starts_with("gpt-4.1")
-                || lower.starts_with("gpt-4-turbo")
-                || lower.contains("vision")
-                || lower.starts_with("chatgpt-4o")
-                || lower.starts_with("o4")
-            {
-                Some(true)
-            } else if lower.starts_with("o1") || lower.starts_with("o3") {
-                Some(false)
-            } else {
-                None
-            }
-        }
-        Cloud::Anthropic => {
-            // Claude 3 and later accept image input; older numbered ones do not
-            if lower.starts_with("claude-3")
-                || lower.starts_with("claude-4")
-                || lower.starts_with("claude-sonnet-4")
-                || lower.starts_with("claude-opus-4")
-                || lower.starts_with("claude-haiku-4")
-            {
-                Some(true)
-            } else if lower.starts_with("claude-2") || lower.starts_with("claude-instant") {
-                Some(false)
-            } else {
-                // current API ids carry the family after the prefix, e.g. claude-opus-4-1
-                lower.strip_prefix("claude-").and_then(|rest| {
-                    rest.chars()
-                        .find(|c| c.is_ascii_digit())
-                        .map(|digit| digit.to_digit(10).unwrap_or(0) >= 3)
-                })
-            }
-        }
-        _ => None,
-    }
-}
-
-fn cloud_tools(cloud: Cloud, id: &str) -> Option<bool> {
-    let lower = id.to_ascii_lowercase();
-    match cloud {
-        // Measured/catalogued function-calling support for the Gemma 4 tutor model.
-        Cloud::Cloudflare => Some(id == CF_MODELS[0]),
-        Cloud::Openrouter if lower.contains("gemma-4-26b") => Some(true),
-        _ => None,
-    }
-}
-
-fn cloud_efforts(cloud: Cloud, id: &str) -> Vec<Value> {
-    // OpenAI reasoning models: reasoning_effort is a real Chat Completions
-    // field, but the catalog never advertises it — the values are
-    // model-family knowledge. low/medium/high is the universally accepted
-    // subset across o-series and gpt-5/6 families; fancier values
-    // (minimal/xhigh/max) differ per model and are deliberately not offered.
-    if cloud == Cloud::Openai {
-        let reasoning = id.starts_with('o')
-            && id.chars().nth(1).is_some_and(|c| c.is_ascii_digit())
-            || id.starts_with("gpt-5")
-            || id.starts_with("gpt-6");
-        return if reasoning {
-            vec![json!("low"), json!("medium"), json!("high")]
-        } else {
-            vec![]
-        };
-    }
-    // Claude effort (output_config.effort) exists on Opus/Sonnet 4.5+ and all
-    // 5.x — Haiku 4.5 notably lacks it. Offered conservatively; an unsupported
-    // model surfaces the API's own 400 rather than a silent no-op.
-    if cloud == Cloud::Anthropic {
-        let supported =
-            id.starts_with("claude") && !id.contains("haiku-4-5") && !id.contains("haiku-3");
-        return if supported {
-            vec![json!("low"), json!("medium"), json!("high")]
-        } else {
-            vec![]
-        };
-    }
-    if cloud == Cloud::Cloudflare && id == CF_MODELS[0] {
-        // Workers AI's Gemma schema exposes chat_template_kwargs.enable_thinking
-        // as a binary control; it does not document a graded effort ladder.
-        return vec![json!(false), json!(true)];
-    }
-    if cloud == Cloud::Openrouter && id.to_ascii_lowercase().starts_with("google/gemma-4-") {
-        // OpenRouter catalogues Gemma 4 with configurable reasoning and accepts
-        // reasoning_effort: none/low/medium/high.
-        return vec![json!("none"), json!("low"), json!("medium"), json!("high")];
-    }
-    if cloud != Cloud::Gemini {
-        return vec![];
-    }
-    let levels: &[&str] = match id {
-        "gemini-4-hydrogen" | "gemini-4-neon" => &["low", "medium", "high", "xhigh"],
-        "gemini-3.6-flash"
-        | "gemini-3.5-flash-lite"
-        | "gemini-3.1-flash-lite"
-        | "gemini-3-flash-preview" => &["low", "medium", "high"],
-        "gemini-2.5-flash" | "gemini-2.5-flash-lite" => &["none", "low", "medium", "high"],
-        "gemini-2.5-pro" => &["low", "medium", "high"],
-        _ => return vec![],
-    };
-    levels.iter().map(|level| json!(level)).collect()
+            .any(|p| p["property_id"] == id && p["value"] == "true")
+    })
 }
 
 fn rejected_tool_parameter(error: &Value) -> Option<&str> {
@@ -418,7 +287,7 @@ impl Provider {
         let entries = data[list]
             .as_array()
             .ok_or("Unexpected model catalog format")?;
-        let mut models: Vec<Model> = entries
+        let models: Vec<Model> = entries
             .iter()
             .filter_map(|entry| {
                 let raw = entry[key].as_str()?.trim();
@@ -432,17 +301,6 @@ impl Provider {
                 Some(self.describe(&name, entry))
             })
             .collect();
-        if self.cloud == Some(Cloud::Cloudflare) {
-            models.sort_by_key(|model| {
-                CF_MODELS
-                    .iter()
-                    .position(|id| id == &model.id)
-                    .unwrap_or(usize::MAX)
-            });
-            if models.is_empty() {
-                return Err("No supported Cloudflare models in catalog".into());
-            }
-        }
         Ok(models)
     }
 
@@ -451,8 +309,7 @@ impl Provider {
     /// every generation; OpenRouter's per-model tool support only exists in
     /// the catalog, so selection-time lookup must consult that catalog.
     pub fn lookup_details(&self, id: &str) -> Result<Model> {
-        if self.cloud == Some(Cloud::Openrouter) {
-            self.cloud_base()?;
+        if self.cloud.is_some() {
             return self
                 .models()?
                 .into_iter()
@@ -485,13 +342,11 @@ impl Provider {
         if let Some(cloud) = self.cloud {
             self.cloud_base()?;
             let id = cloud_model_id(cloud, id).ok_or("Selected cloud model is not allowed")?;
-            let options = cloud_efforts(cloud, &id);
-            let vision = cloud_vision(cloud, &id);
             return Ok(Model {
-                tools: cloud_tools(cloud, &id),
                 id,
-                options,
-                vision,
+                options: vec![],
+                vision: None,
+                tools: None,
                 unavailable: "".into(),
             });
         }
@@ -555,8 +410,16 @@ impl Provider {
                 .as_array()
                 .or_else(|| data["reasoning_efforts"].as_array()),
         };
-        let options = if let Some(cloud) = self.cloud {
-            cloud_efforts(cloud, id)
+        let options = if self.cloud == Some(Cloud::Cloudflare) {
+            if cf_property(data, "reasoning") {
+                vec![json!(false), json!(true)]
+            } else {
+                vec![]
+            }
+        } else if self.cloud.is_some() {
+            // Cloud catalogs rarely say which efforts a model takes; an
+            // unsupported choice surfaces the provider's own error.
+            vec![json!("low"), json!("medium"), json!("high")]
         } else {
             let advertised: Vec<Value> = values
                 .into_iter()
@@ -591,11 +454,14 @@ impl Provider {
                 let tools = data["supported_parameters"]
                     .as_array()
                     .map(|params| params.iter().any(|param| param == "tools"))
-                    .or_else(|| caps.map(|c| c.contains(&json!("tools"))))
-                    .or_else(|| self.cloud.and_then(|cloud| cloud_tools(cloud, id)));
+                    .or_else(|| caps.map(|c| c.contains(&json!("tools"))));
                 (vision, tools)
             }
-            (Some(cloud), _) => (cloud_vision(cloud, id), cloud_tools(cloud, id)),
+            (Some(Cloud::Cloudflare), _) => (
+                Some(cf_property(data, "vision")),
+                Some(cf_property(data, "function_calling")),
+            ),
+            (Some(_), _) => (None, None),
             (None, Api::Ollama) => (
                 caps.map(|c| c.contains(&json!("vision"))),
                 caps.map(|c| c.contains(&json!("tools"))),
@@ -650,7 +516,7 @@ impl Model {
     }
 
     pub fn validate(&self, choice: &Value, images: bool) -> Result<()> {
-        if !choice.is_null() && !self.options.contains(choice) {
+        if !choice.is_null() && !self.options.is_empty() && !self.options.contains(choice) {
             return Err("Unsupported thinking option. Refresh the model settings.".into());
         }
         if images && self.vision == Some(false) {
@@ -700,41 +566,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn gemini_efforts_match_details_and_catalog() {
-        let gemini = provider(json!({"api":"openai","cloud":"gemini","port":0,"token":"secret"}));
-        let details = gemini.details("gemini-4-hydrogen").unwrap();
-        let catalog = gemini.describe(
-            "gemini-4-hydrogen",
-            &json!({"id":"models/gemini-4-hydrogen"}),
-        );
-        assert_eq!(details.options, catalog.options);
-        assert_eq!(
-            details.options,
-            vec![json!("low"), json!("medium"), json!("high"), json!("xhigh")]
-        );
-        details.validate(&json!("xhigh"), false).unwrap();
-        assert!(details.validate(&json!("none"), false).is_err());
-        assert_eq!(
-            cloud_efforts(Cloud::Gemini, "gemini-2.5-flash"),
-            vec![json!("none"), json!("low"), json!("medium"), json!("high")]
-        );
-        assert!(cloud_efforts(Cloud::Openrouter, "vendor/model:free").is_empty());
-        assert_eq!(
-            cloud_efforts(Cloud::Openrouter, "google/gemma-4-26b-a4b-it"),
-            vec![json!("none"), json!("low"), json!("medium"), json!("high")]
-        );
-        assert_eq!(
-            cloud_efforts(Cloud::Openrouter, "google/gemma-4-31b-it:free"),
-            vec![json!("none"), json!("low"), json!("medium"), json!("high")]
-        );
-        assert_eq!(
-            cloud_efforts(Cloud::Cloudflare, CF_MODELS[0]),
-            vec![json!(false), json!(true)]
-        );
-        assert!(cloud_efforts(Cloud::Gemini, "gemini-unknown").is_empty());
-    }
-
-    #[test]
     fn catalog_capabilities_follow_the_endpoint_even_for_unfamiliar_models() {
         let local = provider(json!({"api":"openai","port":12345}));
         let router =
@@ -758,37 +589,6 @@ pub(crate) mod tests {
             );
             assert_eq!((models[2].tools, models[2].vision), (None, None));
         }
-    }
-
-    #[test]
-    fn cloud_catalog_filters_free_and_chat_models() {
-        assert_eq!(
-            cloud_model_id(Cloud::Openrouter, "vendor/model:free").unwrap(),
-            "vendor/model:free"
-        );
-        assert_eq!(
-            cloud_model_id(Cloud::Openrouter, "openrouter/free").unwrap(),
-            "openrouter/free"
-        );
-        assert!(cloud_model_id(Cloud::Openrouter, "vendor/model").is_none());
-        assert_eq!(
-            cloud_model_id(Cloud::Gemini, "models/gemini-2.5-flash").unwrap(),
-            "gemini-2.5-flash"
-        );
-        for blocked in [
-            "gemini-image",
-            "gemini-audio",
-            "gemini-embedding",
-            "gemini-live",
-            "gemini-tts",
-            "gemini-robotics",
-        ] {
-            assert!(
-                cloud_model_id(Cloud::Gemini, blocked).is_none(),
-                "{blocked}"
-            );
-        }
-        assert!(cloud_model_id(Cloud::Gemini, "models/not-gemini-chat").is_none());
     }
 
     fn cloudflare() -> Provider {
@@ -830,39 +630,34 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn cloudflare_catalog_is_curated_sorted_and_visual() {
-        let cf = cloudflare();
+    fn cloudflare_capabilities_come_from_the_catalog() {
         let sample = json!({"result":[
-            {"name":"@cf/nvidia/nemotron-3-120b-a12b"},
-            {"name":"@cf/meta/llama-4-scout-17b-paid-only"},
-            {"name":"@cf/google/gemma-4-26b-a4b-it"},
-            {"name":"@cf/zai-org/glm-4.7-flash"}
+            {"name":"@cf/google/gemma-4-26b-a4b-it","properties":[
+                {"property_id":"function_calling","value":"true"},
+                {"property_id":"reasoning","value":"true"},
+                {"property_id":"vision","value":"true"}]},
+            {"name":"@cf/meta/llama-3.3-70b-instruct-fp8-fast","properties":[
+                {"property_id":"function_calling","value":"true"}]}
         ]});
-        let models = cf.parse_models(&sample, "result", "name").unwrap();
-        let ids: Vec<&str> = models.iter().map(|m| m.id()).collect();
-        assert_eq!(ids, CF_MODELS);
-        assert_eq!(models[0].vision, Some(true));
-        assert_eq!(models[1].vision, Some(false));
-        assert_eq!(models[2].vision, Some(false));
+        let models = cloudflare()
+            .parse_models(&sample, "result", "name")
+            .unwrap();
+        assert_eq!(
+            (models[0].tools, models[0].vision),
+            (Some(true), Some(true))
+        );
         assert_eq!(models[0].options, vec![json!(false), json!(true)]);
-        assert!(models[1..].iter().all(|m| m.options.is_empty()));
-        let empty = json!({"result":[{"name":"@cf/meta/paid-only"}]});
-        assert!(cf.parse_models(&empty, "result", "name").is_err());
-
-        let details = cf.details("@cf/google/gemma-4-26b-a4b-it").unwrap();
-        assert_eq!(details.vision, Some(true));
-        assert_eq!(details.options, vec![json!(false), json!(true)]);
-        details.validate(&json!(null), false).unwrap();
-        details.validate(&json!(null), true).unwrap();
-        details.validate(&json!(false), false).unwrap();
-        details.validate(&json!(true), false).unwrap();
-        assert!(details.validate(&json!("low"), false).is_err());
-        assert!(details.validate(&json!("none"), false).is_err());
-        let other = cf.details("@cf/zai-org/glm-4.7-flash").unwrap();
-        assert_eq!(other.vision, Some(false));
-        assert!(other.validate(&json!(null), true).is_err());
-        assert!(cf.details("@cf/meta/paid-only").is_err());
-        assert!(cf.details("gemma-4").is_err());
+        assert_eq!(
+            (models[1].tools, models[1].vision),
+            (Some(true), Some(false))
+        );
+        assert!(models[1].options.is_empty());
+        assert_eq!(
+            cloud_model_id(Cloud::Gemini, "models/gemini-2.5-flash").unwrap(),
+            "gemini-2.5-flash"
+        );
+        assert!(cloud_model_id(Cloud::Openai, "text-embedding-3-large").is_none());
+        assert!(cloud_model_id(Cloud::Openrouter, "vendor/model").is_none());
     }
 
     pub(crate) static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -979,69 +774,5 @@ pub(crate) mod tests {
             Some(value) => std::env::set_var("GROVE_TEST_ANTHROPIC_BASE", value),
             None => std::env::remove_var("GROVE_TEST_ANTHROPIC_BASE"),
         }
-    }
-
-    #[test]
-    fn openai_catalog_filters_chat_capable_ids() {
-        for good in [
-            "gpt-4o",
-            "gpt-4o-mini",
-            "gpt-4.1",
-            "o4-mini",
-            "chatgpt-4o-latest",
-            "o3",
-        ] {
-            assert_eq!(cloud_model_id(Cloud::Openai, good).unwrap(), good);
-        }
-        for bad in [
-            "gpt-4o-realtime-preview",
-            "gpt-4o-audio-preview",
-            "gpt-image-1",
-            "dall-e-3",
-            "whisper-1",
-            "text-embedding-3-large",
-            "tts-1",
-            "gpt-3.5-turbo-instruct",
-            "omni-moderation-latest",
-            "gpt-4o-search-preview",
-            "babbage-002",
-        ] {
-            assert!(cloud_model_id(Cloud::Openai, bad).is_none(), "{bad}");
-        }
-        assert_eq!(
-            cloud_model_id(Cloud::Anthropic, "claude-opus-4-1").unwrap(),
-            "claude-opus-4-1"
-        );
-        assert!(cloud_model_id(Cloud::Anthropic, "gpt-4o").is_none());
-    }
-
-    #[test]
-    fn vision_flags_follow_known_patterns_with_unknown_fallback() {
-        assert_eq!(cloud_vision(Cloud::Openai, "gpt-4o"), Some(true));
-        assert_eq!(cloud_vision(Cloud::Openai, "gpt-4.1-mini"), Some(true));
-        assert_eq!(cloud_vision(Cloud::Openai, "chatgpt-4o-latest"), Some(true));
-        assert_eq!(cloud_vision(Cloud::Openai, "o4-mini"), Some(true));
-        assert_eq!(cloud_vision(Cloud::Openai, "o3"), Some(false));
-        assert_eq!(cloud_vision(Cloud::Openai, "gpt-5.2-nova"), None);
-        assert_eq!(
-            cloud_vision(Cloud::Anthropic, "claude-opus-4-1"),
-            Some(true)
-        );
-        assert_eq!(cloud_vision(Cloud::Anthropic, "claude-3-haiku"), Some(true));
-        assert_eq!(cloud_vision(Cloud::Anthropic, "claude-2.1"), Some(false));
-    }
-
-    #[test]
-    fn anthropic_catalog_lists_claude_models() {
-        let anthropic =
-            provider(json!({"api":"anthropic","cloud":"anthropic","port":0,"token":"x"}));
-        let sample = json!({"data":[
-            {"id":"claude-opus-4-1"},
-            {"id":"gpt-4o"},
-            {"id":"claude-sonnet-4-5"}
-        ]});
-        let models = anthropic.parse_models(&sample, "data", "id").unwrap();
-        let ids: Vec<&str> = models.iter().map(|m| m.id()).collect();
-        assert_eq!(ids, vec!["claude-opus-4-1", "claude-sonnet-4-5"]);
     }
 }

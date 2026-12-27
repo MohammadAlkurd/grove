@@ -192,19 +192,10 @@ fn request(turn: &Turn) -> Value {
             }
             if !turn.think.is_null() {
                 if turn.provider.cloud == Some(Cloud::Cloudflare) {
-                    if let Some(enabled) = turn.think.as_bool() {
-                        body["chat_template_kwargs"] = json!({
-                            "enable_thinking": enabled,
-                            "clear_thinking": true
-                        });
-                    } else {
-                        // Legacy/string effort selections mean thinking on for Gemma;
-                        // Cloudflare's schema does not expose a graded ladder.
-                        body["chat_template_kwargs"] = json!({
-                            "enable_thinking": true,
-                            "clear_thinking": true
-                        });
-                    }
+                    body["chat_template_kwargs"] = json!({
+                        "enable_thinking": turn.think.as_bool().unwrap_or(true),
+                        "clear_thinking": true
+                    });
                 } else if turn.provider.cloud.is_none() && turn.think.is_boolean() {
                     // The on/off picker for local compatible servers controls
                     // the chat template. reasoning_effort accepts named levels.
