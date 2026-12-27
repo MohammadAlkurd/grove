@@ -94,8 +94,12 @@ fn cloud_model_id(cloud: Cloud, id: &str) -> Option<String> {
     ]
     .iter()
     .any(|word| lower.contains(word));
+    let completion_only = cloud == Cloud::Openai
+        && (lower.ends_with("-instruct")
+            || lower.starts_with("davinci")
+            || lower.starts_with("babbage"));
     let paid = cloud == Cloud::Openrouter && !(id.ends_with(":free") || id == "openrouter/free");
-    (!id.is_empty() && !non_chat && !paid).then(|| id.to_string())
+    (!id.is_empty() && !non_chat && !completion_only && !paid).then(|| id.to_string())
 }
 
 // Cloudflare's catalog entries carry [{property_id, value}] capability flags.
@@ -657,6 +661,7 @@ pub(crate) mod tests {
             "gemini-2.5-flash"
         );
         assert!(cloud_model_id(Cloud::Openai, "text-embedding-3-large").is_none());
+        assert!(cloud_model_id(Cloud::Openai, "gpt-3.5-turbo-instruct").is_none());
         assert!(cloud_model_id(Cloud::Openrouter, "vendor/model").is_none());
     }
 
