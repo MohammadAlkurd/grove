@@ -141,6 +141,9 @@ Item {
         easing.type: Easing.OutCubic
     }
     property string partialQueue: ""
+    // typeset finished paragraphs of the streaming answer (liveMath)
+    property string liveSource: ""
+    property var liveParts: []
     Timer {
         id: streamCoalesce
         interval: 83
@@ -227,6 +230,10 @@ Item {
             pane.partialQueue += text
             if (!streamCoalesce.running)
                 streamCoalesce.start()
+        }
+        function onLiveMath(source, parts) {
+            pane.liveSource = source
+            pane.liveParts = parts
         }
         function onStreamReset() {
             // a converted tool call superseded the streamed reply: the raw
@@ -931,7 +938,8 @@ Item {
                     visible: !!app.partial.trim()
                     width: parent.width
                     sourceText: app.partial
-                    parts: []
+                    parts: pane.liveSource && app.partial.startsWith(pane.liveSource)
+                        ? pane.liveParts.concat([{source: app.partial.slice(pane.liveSource.length)}]) : []
                     size: pane.width > 700 ? 16 : 15
                 }
                 Repeater {

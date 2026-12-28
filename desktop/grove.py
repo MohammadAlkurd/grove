@@ -110,6 +110,7 @@ class CourseFlags(QObject):
 class ChatBridge(QObject):
     delta = Signal(str)
     streamReset = Signal()
+    liveMath = Signal(str, "QVariantList")  # typeset prefix of the streaming answer
     thinkingDelta = Signal(str)
     finished = Signal("QVariantMap", "QVariantList")
     failed = Signal(str)
@@ -158,6 +159,9 @@ class ChatBridge(QObject):
         self.math.errorOccurred.connect(self.math_error)
         self.timeout = QTimer(self, singleShot=True, interval=5000)
         self.timeout.timeout.connect(self.math.kill)
+        self.live_math = QProcess(self)
+        self.live_math.finished.connect(self._live_math_done)
+        self._live_src = ""
         self.lookup_ids = count(1)
         self.lookups = set()
         self.lookup_clouds = {}
@@ -1497,7 +1501,7 @@ class ChatBridge(QObject):
         for capture in self._captures.values():
             capture.close()
         self._captures = {}
-        processes = list(self.lookups) + [self.math]
+        processes = list(self.lookups) + [self.math, self.live_math]
         for process in processes:
             if process.state() != QProcess.NotRunning:
                 process.kill()
@@ -1555,7 +1559,7 @@ class ChatBridge(QObject):
         self._turn_model = str(turn.get("model", ""))
         self._turn_invocations = []  # chat switches never leak another turn's activity
         self._turn_t0, self._turn_ttft = time.monotonic(), None
-        self.result, self.answer, self.cancelled = None, "", False
+        self.result, self.answer, self.cancelled, self._live_src = None, "", False, ""
         self._turn_records, self._turn_files, self._turn_images = [], [], []
         try:
             snapshot_files = turn.pop("files")
@@ -1624,9 +1628,34 @@ class ChatBridge(QObject):
             self._turn_ttft = time.monotonic() - self._turn_t0
         self.answer += piece
         self.delta.emit(piece)
+        self._typeset_live()
+
+    def _typeset_live(self):
+        """Typeset the finished paragraphs of the streaming answer, one node run at a time."""
+        prefix = self.answer[:self.answer.rfind("\n\n") + 1]
+        if (self.live_math.state() != QProcess.NotRunning or len(prefix) <= len(self._live_src)
+                or prefix.count("$$") % 2 or prefix.count("```") % 2
+                or prefix.count(r"\[") != prefix.count(r"\]")
+                or not any(m in prefix[len(self._live_src):] for m in (r"\(", r"\[", "$"))):
+            return
+        self.live_math.setProperty("source", prefix)
+        self.live_math.start("node", ["--max-old-space-size=96", str(DESKTOP / "math.mjs")])
+        self.live_math.write(prefix.encode())
+        self.live_math.closeWriteChannel()
+
+    def _live_math_done(self):
+        prefix = self.live_math.property("source") or ""
+        try:
+            parts = json.loads(bytes(self.live_math.readAllStandardOutput()))
+        except ValueError:
+            parts = []
+        if parts and self.answer.startswith(prefix):
+            self._live_src = prefix
+            self.liveMath.emit(prefix, parts)
+        self._typeset_live()
 
     def _agent_reset(self):
-        self.answer = ""
+        self.answer = self._live_src = ""
         self.streamReset.emit()
 
     def _agent_failed(self, agent, error):
@@ -2068,8 +2097,9 @@ class ChatBridge(QObject):
         if self._agent is not None:
             agent, self._agent = self._agent, None
             agent.stop()
-        if self.math.state() != QProcess.NotRunning:
-            self.math.kill()
+        for process in (self.math, self.live_math):
+            if process.state() != QProcess.NotRunning:
+                process.kill()
         if busy:
             self._close_turn_invocation("", "Stopped")
             self.failed.emit("Stopped.")
