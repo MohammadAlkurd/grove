@@ -306,7 +306,7 @@ class Agent(QObject):
         if call is None or not self.tools:
             if not text.strip():
                 self.empty += 1
-                if self.empty > 2:
+                if self.empty > 4:
                     entry["error"] = entry["summary"] = "Empty reply"
                     return self.failed.emit("The model returned an empty reply.")
                 entry["summary"] = "Empty reply; retrying with JSON tool calls"

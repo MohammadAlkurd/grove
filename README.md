@@ -6,7 +6,7 @@ Grove is a Linux desktop study app and a research harness for one question: **ca
 
 ## Design
 
-Every turn, in every mode, runs the same two-stage loop (`desktop/agent.py`, about 570 lines):
+Every turn, in every mode, runs the same two-stage loop (`desktop/agent.py`):
 
 ```text
 learner message
@@ -88,7 +88,7 @@ With a local model, nothing leaves the machine unless the learner approves an on
 | `desktop/agent.py` | Planner and agent loop, document and memory tools |
 | `desktop/` | Python app (PySide6) and QML interface |
 | `src/` | Rust worker: provider transport and streaming |
-| `prompts/` | All model instructions (about 75 lines in total) |
+| `prompts/` | All model instructions |
 | `evaluation/` | Agent-loop tests |
 
 ```sh
