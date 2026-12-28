@@ -329,7 +329,7 @@ class Agent(QObject):
         native = re.fullmatch(r"(?:<\|?tool_call\|?>)?\s*call:([\w.-]+)\s*(\{.*\}|\(.*\))\s*(?:<\|?/?tool_call\|?>)?",
                               body, re.S)
         if native:
-            raw = re.sub(r'<\|"\|>(.*?)<\|"\|>', lambda m: json.dumps(m[1]), native[2], flags=re.S)
+            raw = re.sub(r'<\|"\|>(.*?)<\|"\|>', lambda m: json.dumps(m[1], ensure_ascii=False), native[2], flags=re.S)
             if raw.startswith("("):
                 try:
                     node = ast.parse("f" + raw, mode="eval").body
