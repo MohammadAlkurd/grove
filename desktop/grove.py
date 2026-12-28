@@ -115,11 +115,9 @@ class ChatBridge(QObject):
     failed = Signal(str)
     catalogReady = Signal(int, "QVariantList", str)
     credentialsChanged = Signal(str, str)
-    pinProposal = Signal(str, str)
     memoryChanged = Signal()
     notice = Signal(str)  # one-line toast text for the UI
     bookLinkDone = Signal("QVariantMap")
-    bookLinkPlanned = Signal("QVariantMap")  # description pass finished; review rows ready
     libraryImported = Signal("QVariantMap")
     shelfImported = Signal("QVariantMap")
     vaultTaskDone = Signal()
@@ -152,9 +150,6 @@ class ChatBridge(QObject):
         if memory is not None:
             self._organizer = agentmod.MemoryChat(self, memory, WORKER)
             self._course = CourseFlags(self)
-        self.pin_process = None
-        self.pin_cloud = ""
-        self.pin_generation = 0
         self._vault_inbox = []
         self._vault_pending = 0
         self.vaultTaskDone.connect(self._handle_vault_task)
@@ -329,8 +324,6 @@ class ChatBridge(QObject):
         for process, process_cloud in list(self.lookup_clouds.items()):
             if process_cloud == cloud and process.state() != QProcess.NotRunning:
                 process.kill()
-        if self.pin_cloud == cloud:
-            self.cancelPin()
 
 
     def _provider(self, provider):
@@ -359,17 +352,6 @@ class ChatBridge(QObject):
         if not isinstance(text, str):
             return "Invalid note."
         result = self.memory.save(scope, original, text)
-        if not result:
-            self.memoryChanged.emit()
-        return result
-
-    @Slot(str, str, str, str, result=str)
-    def applyPin(self, scope, base, text, model):
-        if not self.memory:
-            return "Pinned memory is not available."
-        if not isinstance(text, str):
-            return "Invalid note."
-        result = self.memory.save(scope, base, text, author="agent-approved", model=model)
         if not result:
             self.memoryChanged.emit()
         return result
@@ -1196,19 +1178,6 @@ class ChatBridge(QObject):
         stem = " ".join(stem.split()).strip(" .")
         return (stem or "Linked document")[:80]
 
-    @staticmethod
-    def _sanitize_model_title(raw, path):
-        """Model-supplied titles still get the filename-junk treatment: no
-        extensions, no copy markers, capped, never empty."""
-        import re
-        title = " ".join(str(raw or "").split())
-        title = re.sub(r"\.(pdf|txt|md|epub)$", "", title, flags=re.IGNORECASE)
-        title = re.sub(r"\s*[\(\[]\d+[\)\]]\s*$", "", title)
-        title = title.strip(" .")
-        if not title:
-            return ""
-        return title[:80]
-
     def _find_linked_book(self, path):
         """Existing memory nodes already linking this same book: matched by
         the library copy's realpath, or by size plus streaming sha256 when the
@@ -1256,275 +1225,60 @@ class ChatBridge(QObject):
                 matches.append(entry)
         return matches
 
-    @Slot(str, str, str, str, int, bool, "QVariantMap", str, str, result="QVariantMap")
-    def planBookLink(self, url, parent, title, topic, page, visual,
-                     provider=None, model="", vision="unknown"):
-        """Single-create plan for a textbook link. When the chat's provider and
-        model are supplied, one bounded model call describes the book from
-        sampled pages and the description becomes the note body; the review
-        rows then arrive through bookLinkPlanned (this call returns pending).
-        Without a model the deterministic outline text is used immediately.
-        Preview-only either way: memory.prepare validates without committing,
-        and paths never enter prompts."""
+    @Slot(str, str, str, str, int, bool, str, result="QVariantMap")
+    def planBookLink(self, url, parent, title, topic, page, visual, vision="unknown"):
+        """Preview one note linking this book from `page`; applyBookLink commits it."""
         from desktop import books as bookmod
         if not self.memory:
             return {"error": "Pinned memory is not available."}
         path = QUrl(str(url)).toLocalFile() if QUrl(str(url)).isLocalFile() else str(url)
-        title = str(title).strip()[:120]
-        topic = str(topic).strip()[:600]
-        parent = str(parent)
+        parent, title, topic = str(parent), str(title).strip()[:120], str(topic).strip()[:600]
         try:
-            if isinstance(page, bool):
-                raise bookmod.BookError("That page is outside this book.")
             info = bookmod.load_info(path)
-            if not isinstance(page, int) or page < 1 or page > info["count"]:
+            if isinstance(page, bool) or not 1 <= page <= info["count"]:
                 raise bookmod.BookError("That page is outside this book.")
+            stat = bookmod.stat_of(path)
         except bookmod.BookError as error:
             return {"error": str(error)}
-        self._book_plan = None  # a new plan always supersedes an unapplied one
+        self._book_plan = None
         target = self.memory.inspect_node(parent)
         if not target or target.get("kind") != "folder" or parent.startswith("pin:") or parent == "pinned":
             return {"error": "Choose a memory folder outside the pinned branch."}
-        outline_lines = ["- {} (page {})".format(entry["title"], entry["page"])
-                         for entry in info["outline"][:30]]
-        fallback_title = title or self._clean_book_title(path)
-        text = topic if topic else "Linked textbook reference."
-        text += "\n\nStarts at page " + str(page) + "."
-        if outline_lines:
-            text += "\n\nOutline:\n" + "\n".join(outline_lines)
-        text = text[:2800]  # stays inside the memory content limit regardless of outline size
-        ops = [{"op": "create", "id": "new1", "kind": "note", "parent": parent,
-                "title": fallback_title, "text": text}]
+        existing = self._find_linked_book(path)
+        self._book_already = existing and {"url": str(url), "parent": parent, "page": page,
+                                           "existing": existing, "title": existing[0].get("title") or ""}
+        if existing:
+            return {"already": {"title": existing[0].get("title") or "", "node": existing[0].get("id") or "",
+                                "samePage": any(int(e.get("start") or 1) == page for e in existing)}}
+        title = title or self._clean_book_title(path)
+        outline = ["- {} (page {})".format(e["title"], e["page"]) for e in info["outline"][:30]]
+        text = "\n\n".join([topic or "Linked textbook reference.", f"Starts at page {page}."]
+                           + (["Outline:\n" + "\n".join(outline)] if outline else []))[:2800]
+        ops = [{"op": "create", "id": "new1", "kind": "note", "parent": parent, "title": title, "text": text}]
         head = self.memory.head()
         preview = self.memory.prepare(ops, [parent], head)
         if preview.get("error"):
             return {"error": preview["error"]}
-        # nothing is copied at plan time: the Apply step copies into the
-        # library off the UI thread. Until then the original's own stat is
-        # the change detector.
-        try:
-            stat = bookmod.stat_of(path)
-        except bookmod.BookError as error:
-            return {"error": str(error)}
-        # the same book already linked elsewhere is never described again and
-        # never duplicated silently: the card offers the existing note instead
-        existing = self._find_linked_book(path)
-        if existing:
-            best = existing[0]
-            same_page = any(int(e.get("start") or 1) == page for e in existing)
-            self._book_already = {"url": str(url), "parent": parent, "page": page,
-                                  "existing": existing, "title": best.get("title") or ""}
-            return {"already": {"title": best.get("title") or "", "node": best.get("id") or "",
-                                "samePage": bool(same_page)}}
-        self._book_already = None
-        is_text = info.get("kind") == "text"
-        # sample the first pages plus the start page: they drive both the
-        # description call and the visual decision
-        count = int(info.get("count") or 1)
-        spread = []
-        for cand in (1, 2, 3, page):
-            cand = max(1, min(count, int(cand)))
-            if cand not in spread:
-                spread.append(cand)
-        spread = spread[:4]
-        samples = []
-        sparse_votes = 0
-        vision_yes = str(vision) != "no"
-        for physical in spread:
+
+        def sparse(number):
             try:
-                read = bookmod.read_page(path, physical, visual=False)
+                return len((bookmod.read_page(path, number, visual=False).get("text") or "").strip()) < 150
             except bookmod.BookError:
-                continue
-            text_now = (read.get("text") or "")[:1500]
-            sparse = len(text_now.strip()) < 150
-            if sparse:
-                sparse_votes += 1
-            entry = {"page": physical, "text": text_now}
-            # page samples go to the model as images plus text
-            if not is_text:
-                try:
-                    rendered = bookmod.read_page(path, physical, visual=True)
-                    if rendered.get("png"):
-                        entry["png"] = rendered["png"]
-                        entry["image"] = True
-                except bookmod.BookError:
-                    pass
-            samples.append(entry)
-        # slides and scan-like books are visual by nature: decide from the
-        # samples, never from a checkbox. Text books are never visual.
-        auto_visual = bool(samples) and sparse_votes * 2 >= len(samples) and vision_yes
-        book_visual = (bool(visual) or auto_visual) and not is_text
-        self._book_plan = {
-            "ops": ops, "head": preview.get("head", head), "parent": parent, "title": fallback_title,
-            "user_title": title, "fallback_title": fallback_title,
-            "source": str(Path(path).resolve()), "source_stat": stat,
-            "book": {"start": page, "visual": book_visual},
-            "topic": topic, "outline_lines": outline_lines, "page": page,
-            "samples": samples, "count": count, "is_text": is_text,
-        }
-        plan_label = "Create '{}' under '{}', starting at page {}".format(fallback_title, target["title"], page)
-        if not provider or not model:
-            # no model given: deterministic text at once (the fallback body)
-            return {"review": preview.get("review", []), "head": self._book_plan["head"],
-                    "plan": plan_label, "title": fallback_title, "fallback": True}
-        started = self._describe_book(provider, model)
-        if not started:
-            return {"review": preview.get("review", []), "head": self._book_plan["head"],
-                    "plan": plan_label, "title": fallback_title, "fallback": True}
-        return {"pending": True, "plan": plan_label}
-
-    def _kill_book_describe(self):
-        state = getattr(self, "_book_describe", None)
-        self._book_describe = None
-        if not state:
-            return
-        timer = state.get("timer")
-        if timer:
-            timer.stop()
-            timer.deleteLater()
-        proc = state.get("process")
-        if proc:
-            if proc.state() != QProcess.NotRunning:
-                proc.kill()
-            proc.deleteLater()
-
-    def _book_note_text(self, plan, description="", keywords=None):
-        """Note body: optional learner topic first, then the model description
-        and topic keywords, then the start page and outline — capped as before."""
-        topic = plan.get("topic") or ""
-        parts = []
-        if topic:
-            parts.append(topic)
-        if description:
-            parts.append(description)
-        elif not topic:
-            parts.append("Linked textbook reference.")
-        if keywords:
-            parts.append("Topics: " + ", ".join(keywords))
-        parts.append("Starts at page " + str(plan.get("page") or 1) + ".")
-        text = "\n\n".join(parts)
-        if plan.get("outline_lines"):
-            text += "\n\nOutline:\n" + "\n".join(plan["outline_lines"])
-        return text[:2800]
-
-    def _describe_book(self, provider, model):
-        """One bounded model call describing the planned book from its sampled
-        pages — same worker plumbing as a turn, never a path in the prompt.
-        The result rebuilds the note body and emits bookLinkPlanned exactly
-        once; any failure falls back to the deterministic outline text."""
-        plan = getattr(self, "_book_plan", None)
-        if not plan or not plan.get("samples"):
-            return False
-        self._kill_book_describe()  # a new plan supersedes a running pass
-        pages_payload = []
-        images = []
-        for entry in plan["samples"]:
-            if entry.get("image") and entry.get("png"):
-                pages_payload.append({"page": entry["page"], "note": "this page is attached as an image"})
-                images.append(entry["png"])
-            else:
-                pages_payload.append({"page": entry["page"], "text": entry.get("text", "")})
-        payload = {"title": plan["title"], "pages": plan["count"],
-                   "outline": plan.get("outline_lines", [])[:30],
-                   "samplePages": pages_payload}
-        message = {"role": "user",
-                   "content": "Describe this document. The data as JSON:\n" + json.dumps(payload, ensure_ascii=False)}
-        if images:
-            message["images"] = images
-        turn = {"provider": self._provider(dict(provider)), "model": str(model),
-                "mode": "describebook", "context": "{}", "messages": [message]}
-        process = QProcess(self)
-        state = {"process": process, "text": "", "done": False}
-        self._book_describe = state
-        timer = QTimer(self)
-        timer.setSingleShot(True)
-        state["timer"] = timer
-
-        def finish(description="", keywords=None, fallback=True, model_title=""):
-            if getattr(self, "_book_describe", None) is not state or state.get("done"):
-                return
-            state["done"] = True
-            self._kill_book_describe()
-            current = getattr(self, "_book_plan", None)
-            if current is not plan or not self.memory:
-                return  # superseded or cancelled while the call ran
-            # the learner's own title always wins; then the model's; last the
-            # cleaned file name — never raw first-page text anywhere
-            final_title = (plan.get("user_title") or model_title
-                           or plan.get("fallback_title") or "Linked document")[:80]
-            plan["title"] = final_title
-            text = self._book_note_text(plan, description, keywords)
-            ops = [{"op": "create", "id": "new1", "kind": "note",
-                    "parent": plan["parent"], "title": final_title, "text": text}]
-            preview = self.memory.prepare(ops, [plan["parent"]], plan["head"])
-            if preview.get("error"):
-                self.bookLinkPlanned.emit({"error": preview["error"]})
-                return
-            plan["ops"] = ops
-            self.bookLinkPlanned.emit({"review": preview.get("review", []),
-                                       "fallback": bool(fallback),
-                                       "description": description,
-                                       "title": final_title})
-
-        def drain():
-            if getattr(self, "_book_describe", None) is not state:
-                return
-            while process.canReadLine():
-                try:
-                    event = json.loads(bytes(process.readLine()))
-                except ValueError:
-                    continue
-                state["text"] += str(event.get("text") or "")
-                if event.get("done"):
-                    pass
-
-        def completed():
-            if getattr(self, "_book_describe", None) is not state or state.get("done"):
-                return
-            raw = state["text"].strip()
-            description, keywords, model_title = "", None, ""
-            start = raw.find("{")
-            end = raw.rfind("}")
-            if start >= 0 and end > start:
-                try:
-                    parsed = json.loads(raw[start:end + 1])
-                    if isinstance(parsed.get("description"), str) and parsed["description"].strip():
-                        description = " ".join(parsed["description"].split())[:900]
-                    if isinstance(parsed.get("title"), str) and parsed["title"].strip():
-                        model_title = self._sanitize_model_title(parsed["title"], plan.get("source", ""))
-                    if isinstance(parsed.get("keywords"), list):
-                        keys = [str(k).strip()[:40] for k in parsed["keywords"]
-                                if isinstance(k, str) and k.strip()][:8]
-                        if keys:
-                            keywords = keys
-                except ValueError:
-                    pass
-            if description:
-                finish(description, keywords, fallback=False, model_title=model_title)
-            else:
-                finish()
-
-        def failed(*_args):
-            finish()
-
-        process.readyReadStandardOutput.connect(drain)
-        process.finished.connect(lambda *_a: (drain(), completed()))
-        process.errorOccurred.connect(lambda *_a: failed())
-        timer.timeout.connect(failed)
-        timer.start(120000)
-        process.start(str(WORKER), [])
-        if not process.waitForStarted(3000):
-            finish()
-            return True
-        process.write(json.dumps(turn, ensure_ascii=False).encode("utf-8"))
-        process.closeWriteChannel()
-        return True
+                return False
+        # slides and scans carry little text per page: they are read as images
+        samples = {max(1, min(info["count"], n)) for n in (1, 2, 3, page)}
+        visual = info.get("kind") != "text" and (bool(visual) or (
+            str(vision) != "no" and sum(map(sparse, samples)) * 2 >= len(samples)))
+        self._book_plan = {"ops": ops, "head": preview.get("head", head), "parent": parent,
+                           "source": str(Path(path).resolve()), "source_stat": stat,
+                           "book": {"start": page, "visual": visual}}
+        return {"review": preview.get("review", []), "title": title}
 
     @Slot(result="QVariantMap")
     def planBookLinkAnother(self):
         """'Link another start page' on an already-linked book: a new node at
         the chosen page reusing the existing node's title and description —
-        zero model calls, since the book was already described once."""
+        no new description is needed."""
         import re
         from desktop import books as bookmod
         stashed = getattr(self, "_book_already", None)
@@ -1537,7 +1291,6 @@ class ChatBridge(QObject):
         page = int(stashed.get("page") or 1)
         parent = str(stashed.get("parent") or "root")
         try:
-            info = bookmod.load_info(path)
             stat = bookmod.stat_of(path)
         except bookmod.BookError as error:
             return {"error": str(error)}
@@ -1557,24 +1310,14 @@ class ChatBridge(QObject):
         preview = self.memory.prepare(ops, [parent], head)
         if preview.get("error"):
             return {"error": preview["error"]}
-        self._kill_book_describe()
-        self._book_plan = {
-            "ops": ops, "head": preview.get("head", head), "parent": parent, "title": title,
-            "user_title": "", "fallback_title": title,
-            "source": str(Path(path).resolve()), "source_stat": stat,
-            "book": {"start": page, "visual": bool((existing[0] or {}).get("visual"))},
-            "topic": "", "outline_lines": [], "page": page,
-            "samples": [], "count": int(info.get("count") or 1),
-            "is_text": info.get("kind") == "text",
-        }
-        return {"review": preview.get("review", []), "head": self._book_plan["head"],
-                "plan": "Create '{}' starting at page {}".format(title, page),
-                "title": title, "reused": True}
+        self._book_plan = {"ops": ops, "head": preview.get("head", head), "parent": parent,
+                           "source": str(Path(path).resolve()), "source_stat": stat,
+                           "book": {"start": page, "visual": bool(existing[0].get("visual"))}}
+        return {"review": preview.get("review", []), "title": title}
 
     @Slot()
     def cancelBookLink(self):
         """Closing the dialog without Apply discards any staged link plan."""
-        self._kill_book_describe()
         self._book_plan = None
         self._book_already = None
 
@@ -1633,101 +1376,6 @@ class ChatBridge(QObject):
         if not self.memory:
             return {}
         return self.memory.context(str(mode))
-
-    @Slot("QVariantMap", str, str, str)
-    def proposePin(self, provider, model, scope, request):
-        if not self.memory:
-            self.pinProposal.emit("", "Pinned memory is not available.")
-            return
-        if scope not in ("all", "normal", "teach", "guide"):
-            return
-        if self.pin_process and self.pin_process.state() != QProcess.NotRunning:
-            return
-        original = self.memory.note(scope)
-        turn = {
-            "provider": self._provider(provider),
-            "model": model,
-            "mode": "pin",
-            "context": json.dumps({"scope": scope, "original": original}),
-            "messages": [{"role": "user", "content": str(request)}],
-        }
-        if turn["provider"].get("cloud") and not turn["provider"].get("token"):
-            self.pinProposal.emit("", "Connect the cloud provider before asking for a change.")
-            return
-        self.pin_generation += 1
-        generation = self.pin_generation
-        process = QProcess(self)
-        self.pin_process = process
-        self.pin_cloud = turn["provider"].get("cloud") or ""
-
-        def done():
-            if generation != self.pin_generation or process is not self.pin_process:
-                delete_later(process)
-                return
-            self.pin_process = None
-            failure = ""
-            proposal = ""
-            if process.error() == QProcess.FailedToStart:
-                failure = "The memory proposal worker failed to start. Nothing was changed."
-            elif process.exitCode() != 0:
-                stderr = bytes(process.readAllStandardError()).decode(errors="replace")
-                from desktop.provider_errors import append_detail, status_detail
-                status, detail = status_detail(stderr)
-                if status:
-                    label = "cloud provider" if self.pin_cloud else "provider"
-                    failure = append_detail("The " + label + " returned HTTP " + status + ".",
-                                            detail if self.pin_cloud else "")
-                    failure += " Nothing was changed."
-                else:
-                    failure = "The memory proposal worker failed. Nothing was changed."
-            else:
-                events = []
-                try:
-                    events = [json.loads(line) for line in bytes(process.readAllStandardOutput()).decode().splitlines()]
-                except ValueError:
-                    pass
-                if not events or not events[-1].get("done"):
-                    failure = "The model did not return a valid proposal. Nothing was changed."
-                elif events[-1].get("done_reason") == "length":
-                    failure = "The proposal was cut off by the output limit. Nothing was changed."
-                else:
-                    reply = "".join(event.get("text", "") for event in events).strip()
-                    if not reply:
-                        failure = "The model returned an empty reply. Nothing was changed."
-                    else:
-                        fence = re.fullmatch(r"```(?:json)?[ \t]*\r?\n(.*?)\r?\n```", reply, re.DOTALL | re.IGNORECASE)
-                        try:
-                            def no_duplicates(pairs):
-                                keys = [key for key, _ in pairs]
-                                if len(keys) != len(set(keys)):
-                                    raise ValueError("duplicate keys")
-                                return dict(pairs)
-                            parsed = json.loads(fence.group(1) if fence else reply, object_pairs_hook=no_duplicates)
-                            if not isinstance(parsed, dict) or set(parsed.keys()) != {"text"} or not isinstance(parsed["text"], str):
-                                raise ValueError("shape")
-                            stripped = parsed["text"].strip()
-                            if len(stripped) > 1200:
-                                failure = "The proposal is too long for a pinned note. Nothing was changed."
-                            elif stripped == original:
-                                failure = "The proposal matches the current note. Nothing was changed."
-                            else:
-                                proposal = stripped
-                        except ValueError:
-                            failure = "The model did not return a valid proposal. Nothing was changed."
-            self.pinProposal.emit(proposal, failure)
-            delete_later(process)
-
-        process.finished.connect(done)
-        process.errorOccurred.connect(lambda error: done() if error == QProcess.FailedToStart else None)
-        process.start(str(WORKER), [])
-        process.write(json.dumps(turn, ensure_ascii=False).encode("utf-8"))
-        process.closeWriteChannel()
-
-    @Slot()
-    def cancelPin(self):
-        self.pin_generation += 1
-        if self.pin_process and self.pin_process.state() != QProcess.NotRunning:
-            self.pin_process.kill()
 
     @Slot(QUrl, str, result=bool)
     def saveCode(self, url, text):
@@ -1836,15 +1484,12 @@ class ChatBridge(QObject):
             self._mcp_flow.cancel()
             self._mcp_flow = None
         self.stop()
-        self.cancelPin()
         if self._organizer is not None:
             self._organizer.close()
         for capture in self._captures.values():
             capture.close()
         self._captures = {}
         processes = list(self.lookups) + [self.math]
-        if self.pin_process:
-            processes.append(self.pin_process)
         for process in processes:
             if process.state() != QProcess.NotRunning:
                 process.kill()
