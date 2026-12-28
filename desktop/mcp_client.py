@@ -344,8 +344,6 @@ async def discover(config, raw_config, secrets, stack):
             async with asyncio.timeout(DISCOVERY_TIMEOUT):
                 listing = await session.list_tools()
             sessions[name] = session
-            if not any(tool.name in (server.get("tools") or []) for tool in listing.tools):
-                failed[name] = "none of its allowed tools exist"
             for tool in listing.tools:
                 if tool.name not in (server.get("tools") or []):
                     continue  # configured allowlist only, exact names
@@ -362,6 +360,8 @@ async def discover(config, raw_config, secrets, stack):
                         "input_schema": schema}
                 spec["binding"] = tool_binding(raw_config, dict(spec))
                 tools_out.append(spec)
+            if not any(t["name"].startswith(name + ".") for t in tools_out):
+                failed[name] = "none of its allowed tools are usable"
         except Exception as error:
             failed[name] = safe_error(f"{type(error).__name__}: {error}", secrets)
     return tools_out, sessions, failed
