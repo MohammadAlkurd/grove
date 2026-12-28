@@ -13,7 +13,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-UA = {"User-Agent": "Grove/0.1 (desktop study app)"}
+UA = {"User-Agent": "Grove/0.1 (https://github.com/MohammadAlkurd/grove)"}
 MAX_BYTES = 8 * 1024 * 1024
 TOTAL_BUDGET = 12.0
 

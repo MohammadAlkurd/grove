@@ -329,7 +329,7 @@ class Agent(QObject):
         native = re.fullmatch(r"(?:<\|?tool_call\|?>)?\s*call:([\w.-]+)\s*(\{.*\}|\(.*\))\s*(?:<\|?/?tool_call\|?>)?",
                               body, re.S)
         if native:
-            raw = native[2].replace('<|"|>', '"')
+            raw = re.sub(r'<\|"\|>(.*?)<\|"\|>', lambda m: json.dumps(m[1], ensure_ascii=False), native[2], flags=re.S)
             if raw.startswith("("):
                 try:
                     node = ast.parse("f" + raw, mode="eval").body
@@ -474,7 +474,7 @@ class MemoryChat(QObject):
         history = [{"role": m["role"], "content": m["text"]} for m in self._messages
                    if m["role"] in ("user", "assistant") and m["text"]][-12:]
         self._messages.append({"role": "user", "text": request, "trace": []})
-        reply = {"role": "assistant", "text": "", "trace": [], "thinking": "", "invocations": []}
+        reply = {"role": "assistant", "text": "", "trace": [], "invocations": []}
         self._messages.append(reply)
         self._steps, self._error = [], ""
         turn = {"provider": provider, "model": str(model), "think": think, "nativeTools": bool(native_tools),
@@ -487,10 +487,6 @@ class MemoryChat(QObject):
             reply["text"] += piece
             self._emit()
 
-        def thinking(piece):
-            reply["thinking"] += piece
-            self.progressChanged.emit()
-
         def end(error=""):
             if self._agent is not agent:
                 return
@@ -500,7 +496,6 @@ class MemoryChat(QObject):
 
         agent.delta.connect(text)
         agent.reset.connect(lambda: (reply.update(text=""), self._emit()))
-        agent.thinking.connect(thinking)
         agent.changed.connect(self.progressChanged)
         agent.finished.connect(lambda _event: end())
         agent.failed.connect(end)
@@ -515,6 +510,7 @@ class MemoryChat(QObject):
         if self._agent is not None:
             agent, self._agent = self._agent, None
             agent.stop()
+            self._messages[-1]["invocations"] = [dict(step) for step in self._steps]
             self._messages.append({"role": "status", "text": "Stopped.", "trace": []})
             self._emit()
 
