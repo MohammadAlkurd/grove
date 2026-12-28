@@ -1650,9 +1650,10 @@ class ChatBridge(QObject):
             parts = json.loads(bytes(self.live_math.readAllStandardOutput()))
         except ValueError:
             parts = []
-        if parts and self.answer.startswith(prefix):
-            self._live_src = prefix
-            self.liveMath.emit(prefix, parts)
+        if self.answer.startswith(prefix):
+            self._live_src = prefix  # never retry the same text, even when nothing rendered
+            if parts:
+                self.liveMath.emit(prefix, parts)
         self._typeset_live()
 
     def _agent_reset(self):
