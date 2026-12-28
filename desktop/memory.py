@@ -593,11 +593,18 @@ class PinnedMemory:
                 nkind = op.get("kind")
                 title = op.get("title")
                 text = op.get("text", "")
-                if (not isinstance(temp, str) or not re.fullmatch(r"new\d+", temp) or temp in seen_new
-                        or not isinstance(title, str) or not title.strip() or len(title.strip()) > TITLE_LIMIT
-                        or not isinstance(text, str) or len(text) > CONTENT_LIMIT
-                        or nkind not in CREATE_KINDS or not isinstance(parent, str)):
-                    raise MemoryError("The proposal contains an invalid new node.")
+                if not isinstance(temp, str) or not temp.strip() or len(temp) > 60:
+                    raise MemoryError("A new node needs a short id, e.g. \"wikipedia_lookups\".")
+                if temp in seen_new or temp in nodes:
+                    raise MemoryError("The new id %r is already used. Pick another id." % temp)
+                if nkind not in CREATE_KINDS:
+                    raise MemoryError("A new node's kind must be folder, note or skill.")
+                if not isinstance(title, str) or not title.strip() or len(title.strip()) > TITLE_LIMIT:
+                    raise MemoryError("A new node needs a title of 1-%d characters." % TITLE_LIMIT)
+                if not isinstance(text, str) or len(text) > CONTENT_LIMIT:
+                    raise MemoryError("A new node's text must be a string of at most %d characters." % CONTENT_LIMIT)
+                if not isinstance(parent, str):
+                    raise MemoryError("A new node needs a parent id.")
                 if not is_open(parent):
                     shown = str(parent)[:60]
                     raise MemoryError("A new node's destination %r was not opened first. Use the exact opened parent id (root is the Memory root), not its title." % shown)

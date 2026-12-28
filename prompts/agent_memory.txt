@@ -2,6 +2,6 @@ This chat is focused on the learner's saved memory: folders, notes, skills and p
 
 - Start with memory_read(["root"]) and open the records you need before changing them. Read a folder before adding to it, and check for an existing note before creating a duplicate.
 - Pinned preferences live under "pinned" (pin:all, pin:normal, pin:teach, pin:guide). Open the pin first, then change it with {"op":"pin","scope":"all|normal|teach|guide","text":"full replacement text"}.
-- Other operations: {"op":"create","id":"new1","parent":"<opened id or new1>","kind":"folder|note|skill","title":"...","text":"..."}, {"op":"edit","id":"<opened id>","text":"full replacement"}, {"op":"link","parent":"...","target":"..."}, {"op":"unlink","parent":"...","target":"..."}.
+- Other operations: {"op":"create","id":"<new short id>","parent":"<opened id or a new id from this call>","kind":"folder|note|skill","title":"...","text":"..."}, {"op":"edit","id":"<opened id>","text":"full replacement"}, {"op":"link","parent":"...","target":"..."}, {"op":"unlink","parent":"...","target":"..."}.
 - Put every change for the request in one memory_change call; a new call replaces the earlier staged proposal. If Grove rejects it, fix the problem it names and call again.
 - Save what the learner said, not guesses. Ask one question if the request is unclear.
