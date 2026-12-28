@@ -334,15 +334,18 @@ async def connect_server(name, server, stack):
 
 async def discover(config, raw_config, secrets, stack):
     """Connect every configured server and collect allowlisted tools. Returns
-    (tools, sessions); unreachable or invalid servers are simply absent."""
+    (tools, sessions, failed), where failed maps server name to a safe error."""
     tools_out = []
     sessions = {}
+    failed = {}
     for name, server in config.items():
         try:
             session = await connect_server(name, server, stack)
             async with asyncio.timeout(DISCOVERY_TIMEOUT):
                 listing = await session.list_tools()
             sessions[name] = session
+            if not any(tool.name in (server.get("tools") or []) for tool in listing.tools):
+                failed[name] = "none of its allowed tools exist"
             for tool in listing.tools:
                 if tool.name not in (server.get("tools") or []):
                     continue  # configured allowlist only, exact names
@@ -359,9 +362,9 @@ async def discover(config, raw_config, secrets, stack):
                         "input_schema": schema}
                 spec["binding"] = tool_binding(raw_config, dict(spec))
                 tools_out.append(spec)
-        except Exception:
-            continue
-    return tools_out, sessions
+        except Exception as error:
+            failed[name] = safe_error(f"{type(error).__name__}: {error}", secrets)
+    return tools_out, sessions, failed
 
 
 async def run():
@@ -371,8 +374,8 @@ async def run():
         emit({"tools": [], "error": "MCP support is not installed."})
         return
     async with AsyncExitStack() as stack:
-        tools_out, sessions = await discover(config, raw_config, secrets, stack)
-        emit({"tools": tools_out})
+        tools_out, sessions, failed = await discover(config, raw_config, secrets, stack)
+        emit({"tools": tools_out, "failed": failed})
         line = sys.stdin.readline().strip()
         if not line:
             return  # EOF: discovery-only phase, sessions close with the stack

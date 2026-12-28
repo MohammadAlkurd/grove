@@ -117,7 +117,7 @@ class McpFlow(QObject):
             key = mcp_config.cache_key(data, getattr(self.bridge, "vault", None))
             cache = getattr(self.bridge, "_mcp_cache", None) or {}
             if cache.get("key") == key and time.time() - cache.get("at", 0) < 300:
-                tools = cache["tools"]
+                tools, failed = cache["tools"], {}
             else:
                 try:
                     lines = run_helper(self.bridge)
@@ -125,13 +125,17 @@ class McpFlow(QObject):
                 except (OSError, ValueError, subprocess.TimeoutExpired):
                     payload = {}
                 tools = [t for t in payload.get("tools") or [] if isinstance(t, dict) and t.get("name")]
-                if tools:
+                failed = payload.get("failed") or {}
+                if tools and not failed:
                     self.bridge._mcp_cache = {"key": key, "at": time.time(), "tools": tools}
 
             def ready():
                 self.specs = tools
-                self._close(entry, f"{len(tools)} tool(s): " + ", ".join(t["name"] for t in tools)
-                            if tools else "No usable MCP tools")
+                summary = (f"{len(tools)} tool(s): " + ", ".join(t["name"] for t in tools)
+                           if tools else "No usable MCP tools")
+                if failed:
+                    summary += "; not connected: " + ", ".join(f"{n} ({e})" for n, e in failed.items())
+                self._close(entry, summary)
                 done(self)
             self._post(generation, ready)
 
