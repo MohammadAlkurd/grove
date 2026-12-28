@@ -169,7 +169,9 @@ def mcp_tools(flow, note_file, note_images, notes_open):
                     return done("Failed: " + str(result["error"]))
                 images = result.get("images") or []
                 note_images(images)
-                done(result.get("text") or (f"Fetched {len(images)} image(s)." if images else "No result."))
+                shown = "; ".join(i.get("title") or i.get("source") or "picture" for i in images)
+                done(result.get("text") or (f"Fetched {shown}. The learner sees it below your answer."
+                                            if images else "No result."), images)
             flow.execute(name, args, "", finished, notes_open=notes_open())
 
         out.append(tool(wire_name(name), spec.get("description", "")[:1000], spec["input_schema"], run))
@@ -334,8 +336,8 @@ class Agent(QObject):
                     return {"name": native[1], "arguments": {k.arg: ast.literal_eval(k.value) for k in node.keywords}}
                 except (SyntaxError, ValueError):
                     return None
-            raw = re.sub(r"'([^'\\]*)'", lambda m: json.dumps(m[1]), raw)
-            raw = re.sub(r'([{,]\s*)([A-Za-z_]\w*)\s*:', r'\1"\2":', raw)
+            raw = re.sub(r'"(?:[^"\\]|\\.)*"|\'([^\'\\]*)\'|([{,]\s*)([A-Za-z_]\w*)\s*:', lambda m: json.dumps(m[1])
+                         if m[1] is not None else f'{m[2]}"{m[3]}":' if m[3] else m[0], raw)
             body = '{"tool": ' + json.dumps(native[1]) + ', "arguments": ' + raw + "}"
         try:
             data = json.loads(body)
@@ -368,7 +370,7 @@ class Agent(QObject):
         self.changed.emit()
         finished = []
 
-        def done(result):
+        def done(result, images=()):
             if finished or self.stopped:
                 return
             finished.append(True)
@@ -378,6 +380,9 @@ class Agent(QObject):
                 self.transcript.append({"role": "tool", "tool_call_id": call_id, "name": name, "content": result})
             else:
                 self.transcript.append({"role": "user", "content": f"[Result of {name}]\n{result}"})
+            if images and self.turn.get("vision") == "yes":  # vision models look at what they fetched
+                self.transcript.append({"role": "user", "content": f"[Picture from {name}]",
+                                        "images": [i["data"] for i in images if i.get("data")]})
             self.changed.emit()
             self._step()
 

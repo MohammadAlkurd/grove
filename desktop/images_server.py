@@ -44,7 +44,7 @@ def _real_transport(host, ip, parts, deadline):
     path = parts.path or "/"
     if parts.query:
         path += "?" + parts.query
-    connection.putrequest("GET", path)
+    connection.putrequest("GET", path, skip_host=True)
     connection.putheader("Host", host)
     connection.putheader("User-Agent", UA["User-Agent"])
     connection.putheader("Accept", "image/*,text/html")
@@ -264,31 +264,17 @@ def main():
     server = FastMCP("images")
 
     @server.tool(name="find_images", description=(
-        "Find pictures, diagrams and photos on Wikimedia Commons and fetch them. "
-        "Use a short subject such as 'full adder circuit', not a full question."))
-    def find_images(query: str, count: int = 3):
+        "Search Wikimedia Commons for pictures, diagrams and photos. Returns titles, descriptions, "
+        "credits and addresses only; nothing is downloaded. Use a short subject such as "
+        "'full adder circuit', not a full question."))
+    def find_images(query: str, count: int = 5):
         if not query or not query.strip() or len(query) > 120:
             raise ValueError("The search subject must be 1 to 120 characters.")
-        count = max(1, min(4, int(count or 3)))
-        found = commons_search(query.strip(), count)
+        found = commons_search(query.strip(), max(1, min(8, int(count or 5))))
         if not found:
             return "No pictures found for that subject."
-        blocks = []
-        deadline = time.monotonic() + TOTAL_BUDGET
-        for item in found:
-            try:
-                ctype, _headers, data = fetch_url(item["thumburl"], deadline)
-            except ValueError:
-                continue
-            mime = _mime(ctype)
-            if not mime:
-                continue
-            blocks.append(ImageContent(
-                type="image", data=base64.b64encode(data).decode(), mimeType=mime,
-                _meta={key: item[key] for key in ("title", "description", "source", "credit")}))
-        if not blocks:
-            raise ValueError("The pictures could not be downloaded.")
-        return blocks
+        return json.dumps([{"title": f["title"], "description": f["description"], "credit": f["credit"],
+                            "url": f["thumburl"]} for f in found], ensure_ascii=False)
 
     @server.tool(name="fetch_image", description=(
         "Fetch one picture from an https address that appeared in a search result or "
@@ -310,7 +296,8 @@ def main():
             "title": found["page_title"] or host,
             "description": "",
             "source": found["page_url"],
-            "credit": {"author": host, "license": ""},
+            "credit": {"author": "Wikimedia Commons" if host == "upload.wikimedia.org" else host,
+                       "license": ""},
             "imageUrl": found["image_url"],
         }
         return [ImageContent(type="image", data=base64.b64encode(found["data"]).decode(),
