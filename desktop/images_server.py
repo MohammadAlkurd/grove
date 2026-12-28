@@ -194,8 +194,25 @@ def fetch_image_resource(url, deadline):
 def commons_search(query, count):
     """Commons API generator=search, search order by index, thumburl at 960px,
     only image/* mime. Retries the cirrussearch busy error twice after 2 s."""
-    params = dict(action="query", generator="search", gsrsearch=query, gsrnamespace=6,
-                  gsrlimit=min(10, count + 3), prop="imageinfo", iiprop="url|mime|size|extmetadata",
+    return _commons_query(dict(generator="search", gsrsearch=query, gsrnamespace=6,
+                               gsrlimit=min(10, count + 3)), count)
+
+
+def commons_file(url):
+    """Commons credit for a Commons thumbnail or file address, or None."""
+    parts = urllib.parse.urlsplit(url)
+    path = urllib.parse.unquote(parts.path).split("/")
+    if parts.hostname not in {"upload.wikimedia.org", "thumb.wikimedia.org"} or path[1:3] != ["wikipedia", "commons"]:
+        return None
+    name = path[6] if len(path) > 6 and path[3] == "thumb" else path[-1]
+    try:
+        return (_commons_query({"titles": "File:" + name}, 1) or [None])[0]
+    except ValueError:
+        return None
+
+
+def _commons_query(params, count):
+    params = dict(params, action="query", prop="imageinfo", iiprop="url|mime|size|extmetadata",
                   iiurlwidth=960, format="json")
     url = "https://commons.wikimedia.org/w/api.php?" + urllib.parse.urlencode(params)
     data = None
@@ -292,14 +309,11 @@ def main():
         if not mime:
             raise ValueError("That address is not a usable image type.")
         host = urllib.parse.urlsplit(found["page_url"]).hostname or ""
-        meta = {
-            "title": found["page_title"] or host,
-            "description": "",
-            "source": found["page_url"],
-            "credit": {"author": "Wikimedia Commons" if host == "upload.wikimedia.org" else host,
-                       "license": ""},
-            "imageUrl": found["image_url"],
-        }
+        meta = {"title": found["page_title"] or host, "description": "", "source": found["page_url"],
+                "credit": {"author": host, "license": ""}, "imageUrl": found["image_url"]}
+        commons = commons_file(found["image_url"])
+        if commons:
+            meta.update({k: commons[k] for k in ("title", "description", "source", "credit")})
         return [ImageContent(type="image", data=base64.b64encode(found["data"]).decode(),
                              mimeType=mime, _meta=meta)]
 
