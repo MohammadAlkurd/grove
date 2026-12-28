@@ -134,7 +134,7 @@ class McpFlow(QObject):
                 summary = (f"{len(tools)} tool(s): " + ", ".join(t["name"] for t in tools)
                            if tools else "No usable MCP tools")
                 if failed:
-                    summary += "; not connected: " + ", ".join(f"{n} ({e})" for n, e in failed.items())
+                    summary = "Not connected: " + ", ".join(f"{n} ({e})" for n, e in failed.items()) + ". " + summary
                 self._close(entry, summary)
                 done(self)
             self._post(generation, ready)
