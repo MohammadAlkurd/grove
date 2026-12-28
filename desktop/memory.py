@@ -810,8 +810,12 @@ class PinnedMemory:
             db = self._connect()
             try:
                 rows = db.execute(
-                    """SELECT b.node_id, n.title, b.path, b.start, b.size, b.mtime_ns
-                       FROM book_refs b JOIN nodes n ON n.id=b.node_id""").fetchall()
+                    """WITH RECURSIVE reach(id) AS (
+                         SELECT 'root' UNION
+                         SELECT e.child FROM edges e JOIN reach r ON e.parent=r.id)
+                       SELECT b.node_id, n.title, b.path, b.start, b.size, b.mtime_ns
+                       FROM book_refs b JOIN nodes n ON n.id=b.node_id
+                       WHERE b.node_id IN (SELECT id FROM reach)""").fetchall()
                 return [{"id": row[0], "title": row[1], "path": row[2],
                          "start": row[3], "size": row[4], "mtime_ns": row[5]} for row in rows]
             except sqlite3.Error:
