@@ -1166,6 +1166,14 @@ class ChatBridge(QObject):
         except (TypeError, ValueError):
             return {"error": "That page is outside this book."}
 
+    def _free_title(self, parent, title):
+        """`title`, or `title (2)`, `title (3)`… when a sibling already uses it."""
+        taken = {child["title"] for child in self.memory.children(parent)}
+        base, number = title, 2
+        while title in taken:
+            title, number = f"{base} ({number})", number + 1
+        return title
+
     @staticmethod
     def _clean_book_title(path):
         """Memory-node title from a file name: no extension, no '(1)' copy
@@ -1250,7 +1258,7 @@ class ChatBridge(QObject):
         if existing:
             return {"already": {"title": existing[0].get("title") or "", "node": existing[0].get("id") or "",
                                 "samePage": any(int(e.get("start") or 1) == page for e in existing)}}
-        title = title or self._clean_book_title(path)
+        title = self._free_title(parent, title or self._clean_book_title(path))
         outline = ["- {} (page {})".format(e["title"], e["page"]) for e in info["outline"][:30]]
         text = "\n\n".join([topic or "Linked textbook reference.", f"Starts at page {page}."]
                            + (["Outline:\n" + "\n".join(outline)] if outline else []))[:2800]
@@ -1297,7 +1305,7 @@ class ChatBridge(QObject):
         node = self.memory.inspect_node(existing[0]["id"])
         if not node:
             return {"error": "The earlier note no longer exists."}
-        title = str(node.get("title") or existing[0].get("title") or "")[:80]
+        title = self._free_title(parent, str(node.get("title") or existing[0].get("title") or "")[:76])
         body = str(node.get("text") or "")
         line = "Starts at page " + str(page) + "."
         if re.search(r"Starts at page \d+\.", body):
