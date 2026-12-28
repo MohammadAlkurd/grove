@@ -510,6 +510,7 @@ class MemoryChat(QObject):
         if self._agent is not None:
             agent, self._agent = self._agent, None
             agent.stop()
+            self._messages[-1]["invocations"] = [dict(step) for step in self._steps]
             self._messages.append({"role": "status", "text": "Stopped.", "trace": []})
             self._emit()
 
