@@ -109,6 +109,7 @@ FocusScope {
     // settledZoom trails live zoom by the debounce timer: pages re-render at
     // the settled scale only, so a zoom gesture never triggers a render storm
     property real settledZoom: 1.0
+    property bool viewerReady: false
     property real pinchStartZoom: 1.0
     function zoomAt(newZoom, fx, fy) {
         // zoom around the point (fx, fy) in flickable viewport coordinates
@@ -157,6 +158,7 @@ FocusScope {
         outlineOpen = false
         zoom = 1.0
         settledZoom = 1.0
+        viewerReady = false
         imgZoom = 1.0
         imgError = false
         if (item.kind === "pdf") {
@@ -168,7 +170,7 @@ FocusScope {
         mode = "reader"
         // a fresh document always starts at the top: the flickable keeps its
         // scroll offset across openings otherwise
-        Qt.callLater(() => { if (mode === "reader") pdfFlick.contentY = 0 })
+        Qt.callLater(() => { if (mode === "reader") pdfFlick.contentY = 0; viewerReady = true })
     }
     function pageY(index) {
         // cumulative y of a 0-based page inside the continuous viewer
@@ -364,6 +366,9 @@ FocusScope {
                         implicitWidth: 36; implicitHeight: 26; horizontalAlignment: Text.AlignHCenter
                         padding: 2
                         onAccepted: shelf.jumpToPage(parseInt(text) || 1)
+                        onActiveFocusChanged: if (activeFocus) selectAll()
+                        ToolTip.visible: hovered && !activeFocus
+                        ToolTip.text: "Type a page number and press Enter"
                     }
                     Txt {
                         text: "/ " + (shelf.current.count || 0); size: 11; color: app.muted
@@ -555,6 +560,7 @@ FocusScope {
                 // empty state: centered, quiet
                 Column {
                     visible: shelf.items().length === 0
+                    opacity: shelf.libraryOpen ? 0 : 1  // keeps its space; the library list sits above it
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     spacing: 8
@@ -906,7 +912,8 @@ FocusScope {
                                     // and below; everything further keeps a blank paper
                                     // rectangle, which caps total rendered pixels
                                     readonly property bool near: {
-                                        const slack = height + 120
+                                        if (!shelf.viewerReady) return false
+                                        const slack = pdfFlick.height
                                         const top = pdfFlick.contentY - slack
                                         const bottom = pdfFlick.contentY + pdfFlick.height + slack
                                         return (y + height) >= top && y <= bottom
@@ -926,10 +933,8 @@ FocusScope {
                                         fillMode: Image.PreserveAspectFit
                                         asynchronous: true
                                         source: pdfPageDelegate.near && shelf.current.path
-                                            ? "data:image/png;base64," + localChat.pdfPagePng(
-                                                  "file://" + shelf.current.path,
-                                                  pdfPageDelegate.index + 1,
-                                                  pdfPageDelegate.renderWidth)
+                                            ? "image://pdfpage/" + (pdfPageDelegate.index + 1) + "/"
+                                              + pdfPageDelegate.renderWidth + "/" + encodeURIComponent(shelf.current.path)
                                             : ""
                                     }
                                     Txt {

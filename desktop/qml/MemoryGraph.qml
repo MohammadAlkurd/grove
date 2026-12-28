@@ -77,6 +77,7 @@ Column {
         selected = "root"
     }
     onSelectedChanged: {
+        editing = ""; confirmDelete = false; editError = ""
         if (typeof localChat !== "undefined")
             selectedNode = localChat.memoryNode(selected) || ({})
         computeRings()
@@ -473,8 +474,30 @@ Column {
         }
     }
 
-    // ---- selected node details: a panel under the canvas, at most 30% of the height ----
-    property real detailsH: Math.min(detailsPanel.implicitHeight, graph.viewportHeight * 0.3)
+    // ---- selected node details: a panel under the canvas ----
+    property string editing: ""   // "", "add" or "edit"
+    property string newKind: "note"
+    property bool confirmDelete: false
+    property string editError: ""
+    readonly property bool fixedNode: ["root", "pinned", "skills"].includes(selected) || selected.startsWith("pin:")
+    function startEdit(mode) {
+        editing = mode; editError = ""; confirmDelete = false
+        titleField.text = ""
+        bodyField.text = mode === "edit" ? (selectedNode.text || "") : ""
+    }
+    function saveEdit() {
+        const op = editing === "add"
+            ? {op: "create", id: "new1", parent: selected, kind: newKind, title: titleField.text.trim(), text: bodyField.text}
+            : {op: "edit", id: selected, text: bodyField.text, original: selectedNode.text || ""}
+        editError = localChat.changeMemory(op)
+        if (!editError) editing = ""
+    }
+    function deleteSelected() {
+        if (!confirmDelete) { confirmDelete = true; return }
+        editError = localChat.changeMemory({op: "delete", id: selected})
+        confirmDelete = false
+    }
+    property real detailsH: Math.min(detailsPanel.implicitHeight, graph.viewportHeight * (editing ? 0.55 : 0.3))
     Flickable {
         width: parent.width
         height: graph.detailsH
@@ -484,14 +507,16 @@ Column {
         flickableDirection: Flickable.VerticalFlick
     Column {
         id: detailsPanel
-        width: parent.width; spacing: 3
+        width: parent.width; spacing: 6
         Row {
             spacing: 7
-            Txt {
-                elide: Text.ElideRight; textFormat: Text.PlainText
+            TextEdit {
+                objectName: "graphNodeTitle"
                 width: Math.min(implicitWidth, graph.width - 130)
                 text: graph.selectedNode.title || ""
-                weight: Font.DemiBold; size: 14
+                readOnly: true; selectByMouse: true
+                wrapMode: TextEdit.Wrap; textFormat: TextEdit.PlainText
+                font.family: app.sans; font.pixelSize: 14; font.weight: Font.DemiBold; color: app.ink
             }
             Txt {
                 anchors.verticalCenter: parent.verticalCenter
@@ -499,10 +524,86 @@ Column {
                 color: app.muted; size: 12
             }
         }
+        Row {
+            spacing: 6
+            visible: !!graph.selectedNode.id && graph.editing === ""
+            Btn {
+                objectName: "graphAddChild"; text: "Add child"; symbol: "plus"
+                size: 12; iconSize: 13; height: 28; outline: app.line
+                visible: graph.selected !== "pinned" && !graph.selected.startsWith("pin:")
+                onClicked: graph.startEdit("add")
+            }
+            Btn {
+                objectName: "graphEdit"; text: "Edit"
+                size: 12; height: 28; outline: app.line
+                visible: !graph.fixedNode
+                onClicked: graph.startEdit("edit")
+            }
+            Btn {
+                objectName: "graphDelete"
+                text: !graph.confirmDelete ? "Delete"
+                    : (graph.selectedNode.children || []).length ? "Delete it and what's inside?" : "Click again to delete"
+                size: 12; height: 28; outline: app.line; ink: graph.confirmDelete ? app.sine : app.ink
+                visible: !graph.fixedNode
+                onClicked: graph.deleteSelected()
+            }
+        }
+        Column {
+            width: parent.width; spacing: 6
+            visible: graph.editing !== ""
+            Row {
+                spacing: 6
+                visible: graph.editing === "add"
+                Repeater {
+                    model: ["folder", "note", "skill"]
+                    Btn {
+                        required property string modelData
+                        text: modelData; size: 12; height: 28; outline: app.line
+                        fill: graph.newKind === modelData ? app.mint : "transparent"
+                        onClicked: graph.newKind = modelData
+                    }
+                }
+            }
+            TextField {
+                id: titleField
+                visible: graph.editing === "add"
+                width: parent.width; height: 34; leftPadding: 10
+                placeholderText: "Title"; placeholderTextColor: app.muted
+                font.family: app.sans; font.pixelSize: 13; color: app.ink
+                background: Rectangle { color: app.inset; border.color: titleField.activeFocus ? app.green : app.line; radius: 8 }
+            }
+            Rectangle {
+                width: parent.width; height: bodyField.implicitHeight + 12; radius: 8
+                color: app.inset; border.color: bodyField.activeFocus ? app.green : app.line
+                TextArea {
+                    id: bodyField
+                    x: 6; y: 6; width: parent.width - 12
+                    font.family: app.sans; font.pixelSize: 13; color: app.ink
+                    wrapMode: TextEdit.Wrap; selectByMouse: true
+                    placeholderText: graph.newKind === "skill" && graph.editing === "add" ? "Use when: …" : "Text"
+                    placeholderTextColor: app.muted; background: null
+                }
+            }
+            Row {
+                spacing: 6
+                Btn {
+                    objectName: "graphSave"; text: "Save"; size: 12; height: 28
+                    fill: app.green; ink: app.accentText; over: app.pressedGreen
+                    enabled: graph.editing === "edit" || titleField.text.trim().length > 0
+                    onClicked: graph.saveEdit()
+                }
+                Btn { text: "Cancel"; size: 12; height: 28; outline: app.line; onClicked: graph.editing = "" }
+            }
+        }
+        Txt {
+            visible: !!graph.editError
+            width: parent.width; wrapMode: Text.Wrap
+            text: graph.editError; color: app.sine; size: 12
+        }
         TextEdit {
             objectName: "graphNodeText"
             width: parent.width
-            visible: !!(graph.selectedNode.text || "").length
+            visible: graph.editing === "" && !!(graph.selectedNode.text || "").length
             text: graph.selectedNode.text || ""
             readOnly: true; selectByMouse: true
             wrapMode: TextEdit.Wrap; textFormat: TextEdit.PlainText

@@ -34,7 +34,6 @@ Column {
     Txt { text: "Pinned memory"; weight: Font.DemiBold; size: 15 }
     Note {
         text: "A short note Grove reads with every message."
-            + (pins.memoryProvider.cloud ? " It is sent to " + pins.memoryProvider.name + "." : "")
     }
     Row {
         spacing: 5

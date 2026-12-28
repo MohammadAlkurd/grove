@@ -707,6 +707,17 @@ class PinnedMemory:
                     batch_unlinked.add(pair)
                     review.append({"action": "unlink", "label": f'Remove link "{ttitle}" under "{ptitle}"',
                                    "title": ttitle, "before": ptitle, "after": "(removed)"})
+            elif kind == "delete":
+                node = resolve(op.get("id"))
+                if node not in nodes or node in BUILTIN or node in seen_new.values():
+                    raise MemoryError("That node cannot be deleted.")
+                if not is_open(node):
+                    raise MemoryError("Open the node before deleting it.")
+                for pair in [pair for pair in edge_pairs if pair[1] == node]:
+                    edge_deltas.append({"id": batch_edges[pair], "parent": pair[0], "child": node, "added": False})
+                    edge_pairs.discard(pair)
+                review.append({"action": "delete", "label": f'Delete "{nodes[node]["title"]}"',
+                               "title": nodes[node]["title"], "before": nodes[node]["content"], "after": "(deleted)"})
             else:
                 raise MemoryError("The proposal contains an unknown change.")
         if not updates and not creates and not edge_deltas:
@@ -799,8 +810,12 @@ class PinnedMemory:
             db = self._connect()
             try:
                 rows = db.execute(
-                    """SELECT b.node_id, n.title, b.path, b.start, b.size, b.mtime_ns
-                       FROM book_refs b JOIN nodes n ON n.id=b.node_id""").fetchall()
+                    """WITH RECURSIVE reach(id) AS (
+                         SELECT 'root' UNION
+                         SELECT e.child FROM edges e JOIN reach r ON e.parent=r.id)
+                       SELECT b.node_id, n.title, b.path, b.start, b.size, b.mtime_ns
+                       FROM book_refs b JOIN nodes n ON n.id=b.node_id
+                       WHERE b.node_id IN (SELECT id FROM reach)""").fetchall()
                 return [{"id": row[0], "title": row[1], "path": row[2],
                          "start": row[3], "size": row[4], "mtime_ns": row[5]} for row in rows]
             except sqlite3.Error:

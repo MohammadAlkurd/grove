@@ -11,10 +11,11 @@ from pathlib import Path
 from PySide6.QtCore import QByteArray, QBuffer, QIODevice, QObject, Property, QProcess, QRunnable, QSaveFile, QStandardPaths, Qt, QThreadPool, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import QDesktopServices, QImage, QImageReader
 from PySide6.QtQml import QQmlApplicationEngine
+from PySide6.QtQuick import QQuickImageProvider
 from PySide6.QtWidgets import QApplication, QFileDialog
 
 
-from desktop.memory import PinnedMemory
+from desktop.memory import BUILTIN as BUILTIN_MEMORY, PinnedMemory
 from desktop.qtutil import delete_later
 from desktop import agent as agentmod
 from desktop import books
@@ -382,6 +383,21 @@ class ChatBridge(QObject):
             return "Pinned memory is not available."
         return self.memory.error
 
+    @Slot("QVariantMap", result=str)
+    def changeMemory(self, op):
+        """Apply one change the learner made in the memory graph (create, edit or delete)."""
+        if not self.memory:
+            return "Memory is not available."
+        op = dict(op)
+        original = op.pop("original", None)
+        if op.get("op") == "edit" and (self.memory.inspect_node(str(op.get("id"))) or {}).get("text") != original:
+            return "This note changed since you started editing. Cancel and edit it again."
+        opened = {n["id"] for n in self.memory.graph_map()["nodes"]}
+        error = self.memory.apply([op], opened, self.memory.head(), author="learner")
+        if not error:
+            self.memoryChanged.emit()
+        return error
+
     @Slot(result="QVariantMap")
     def memoryMap(self):
         if not self.memory:
@@ -591,19 +607,6 @@ class ChatBridge(QObject):
             return bookmod.page_aspects(path)
         except bookmod.BookError as error:
             return {"error": str(error)}
-
-    @Slot(str, int, int, result=str)
-    def pdfPagePng(self, url, page, width):
-        """One PDF page rendered at the given width as base64 png ('' on error).
-        Viewer-only: the shelf renders its own library files, never arbitrary paths."""
-        from desktop import books as bookmod
-        path = QUrl(str(url)).toLocalFile() if QUrl(str(url)).isLocalFile() else str(url)
-        try:
-            if isinstance(page, bool):
-                raise bookmod.BookError("That page is outside this book.")
-            return bookmod.render_page_png(path, int(page), int(width))
-        except (bookmod.BookError, TypeError, ValueError):
-            return ""
 
     @Slot(str, result="QVariantMap")
     def shelfInfo(self, path):
@@ -1599,10 +1602,13 @@ class ChatBridge(QObject):
         except ValueError:
             pins = None
         notes = ["Learner preferences (follow them):\n" + json.dumps(pins, ensure_ascii=False)] if pins else []
-        skills = [n for n in self.memory.graph_map(skill_hints=True)["nodes"] if n["kind"] == "skill"] if course_on else []
-        if skills:
-            notes.append("Saved skills (open the matching one with memory_read before starting):\n" + "\n".join(
-                f"- {n['id']}: {n['title']}" + (f" (use when: {n['when']})" if n.get("when") else "") for n in skills))
+        saved = [n for n in self.memory.graph_map(skill_hints=True)["nodes"]
+                 if n["id"] not in BUILTIN_MEMORY] if course_on else []
+        if saved:
+            notes.append("Saved memory (open what matches the task with memory_read before starting; "
+                         "skills are instructions to follow):\n" + "\n".join(
+                f"- {n['id']}: {n['kind']} \"{n['title']}\"" + (f" (use when: {n['when']})" if n.get("when") else "")
+                for n in saved[:80]))
         notes.append("Documents:\n" + "\n".join(f"- {d['id']}: {d['title']} ({d['pages']} pages)" for d in documents)
                      if documents else "No documents are attached. If the learner refers to one, "
                                        "ask them to add it to Course material.")
@@ -2119,12 +2125,29 @@ class ChatBridge(QObject):
             self.failed.emit("Stopped.")
 
 
+class PdfPages(QQuickImageProvider):
+    """image://pdfpage/<page>/<width>/<encoded path>: shelf PDF pages rendered off the UI thread."""
+
+    def __init__(self):
+        super().__init__(QQuickImageProvider.ImageType.Image)
+
+    def requestImage(self, ident, size, requested):
+        page, width, path = (ident.split("/", 2) + ["", ""])[:3]
+        try:
+            data = books.render_page_png(QUrl.fromPercentEncoding(path.encode()), int(page), int(width))
+        except (books.BookError, ValueError):
+            data = ""
+        return QImage.fromData(QByteArray.fromBase64(data.encode()))
+
+
 def main():
     app = QApplication(sys.argv)
     app.setApplicationName("Grove")
     bridge = ChatBridge(vault=Vault(), memory=PinnedMemory())
     engine = QQmlApplicationEngine()
     engine.rootContext().setContextProperty("localChat", bridge)
+    pages = PdfPages()
+    engine.addImageProvider("pdfpage", pages)
     try:
         engine.load(str(MAIN_QML))
         return app.exec() if engine.rootObjects() else 1
