@@ -713,8 +713,6 @@ class PinnedMemory:
                     raise MemoryError("That node cannot be deleted.")
                 if not is_open(node):
                     raise MemoryError("Open the node before deleting it.")
-                if any(p == node for p, _c in edge_pairs):
-                    raise MemoryError("Delete the nodes inside it first.")
                 for pair in [pair for pair in edge_pairs if pair[1] == node]:
                     edge_deltas.append({"id": batch_edges[pair], "parent": pair[0], "child": node, "added": False})
                     edge_pairs.discard(pair)

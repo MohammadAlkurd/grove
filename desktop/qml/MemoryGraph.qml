@@ -540,9 +540,11 @@ Column {
                 onClicked: graph.startEdit("edit")
             }
             Btn {
-                objectName: "graphDelete"; text: graph.confirmDelete ? "Click again to delete" : "Delete"
+                objectName: "graphDelete"
+                text: !graph.confirmDelete ? "Delete"
+                    : (graph.selectedNode.children || []).length ? "Delete it and what's inside?" : "Click again to delete"
                 size: 12; height: 28; outline: app.line; ink: graph.confirmDelete ? app.sine : app.ink
-                visible: !graph.fixedNode && !(graph.selectedNode.children || []).length
+                visible: !graph.fixedNode
                 onClicked: graph.deleteSelected()
             }
         }
