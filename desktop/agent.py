@@ -324,7 +324,7 @@ class Agent(QObject):
         self._run_tool(entry, text if state["event"].get("tool_call") else "", call)
 
     def _text_call(self, text):
-        body = re.sub(r"^```(?:json)?\s*|\s*```$", "", text.strip())
+        body = re.sub(r"^<\|channel>.*?<channel\|>|^```(?:json)?\s*|\s*```$", "", text.strip(), flags=re.S).strip()
         # Native call syntax leaked as text, e.g. <|tool_call>call:NAME{key: 'v'}<tool_call|> or call:NAME(key='v')
         native = re.fullmatch(r"(?:<\|?tool_call\|?>)?\s*call:([\w.-]+)\s*(\{.*\}|\(.*\))\s*(?:<\|?/?tool_call\|?>)?",
                               body, re.S)
