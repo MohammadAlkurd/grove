@@ -217,11 +217,6 @@ Item {
                                 width: parent.width
                                 entries: turn.modelData.invocations || []
                             }
-                            ThinkingPanel {
-                                visible: !(turn.modelData.invocations || []).length
-                                width: parent.width
-                                content: turn.modelData.thinking || ''
-                            }
                             TextEdit {
                                 objectName: "memoryChatReply"
                                 width: parent.width
