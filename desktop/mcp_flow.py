@@ -122,7 +122,9 @@ class McpFlow(QObject):
                 try:
                     lines = run_helper(self.bridge)
                     payload = json.loads(lines[0]) if lines else {}
-                except (OSError, ValueError, subprocess.TimeoutExpired):
+                except subprocess.TimeoutExpired:
+                    payload = {"failed": {"MCP check": f"took over {CALL_BUDGET_S} s"}}
+                except (OSError, ValueError):
                     payload = {}
                 tools = [t for t in payload.get("tools") or [] if isinstance(t, dict) and t.get("name")]
                 failed = payload.get("failed") or {}
