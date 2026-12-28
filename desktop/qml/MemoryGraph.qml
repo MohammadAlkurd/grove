@@ -488,7 +488,7 @@ Column {
     function saveEdit() {
         const op = editing === "add"
             ? {op: "create", id: "new1", parent: selected, kind: newKind, title: titleField.text.trim(), text: bodyField.text}
-            : {op: "edit", id: selected, text: bodyField.text}
+            : {op: "edit", id: selected, text: bodyField.text, original: selectedNode.text || ""}
         editError = localChat.changeMemory(op)
         if (!editError) editing = ""
     }

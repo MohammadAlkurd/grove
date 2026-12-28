@@ -388,8 +388,12 @@ class ChatBridge(QObject):
         """Apply one change the learner made in the memory graph (create, edit or delete)."""
         if not self.memory:
             return "Memory is not available."
+        op = dict(op)
+        original = op.pop("original", None)
+        if op.get("op") == "edit" and (self.memory.inspect_node(str(op.get("id"))) or {}).get("text") != original:
+            return "This note changed since you started editing. Cancel and edit it again."
         opened = {n["id"] for n in self.memory.graph_map()["nodes"]}
-        error = self.memory.apply([dict(op)], opened, self.memory.head(), author="learner")
+        error = self.memory.apply([op], opened, self.memory.head(), author="learner")
         if not error:
             self.memoryChanged.emit()
         return error
