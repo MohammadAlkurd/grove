@@ -95,5 +95,9 @@ Column {
             text: "Unsaved changes"; color: app.sine; size: 13
         }
     }
+    Note {
+        visible: !!pins.feedback
+        text: pins.feedback; color: app.sine
+    }
     Note { text: "To have a model rewrite it, ask in the Memory chat." }
 }
