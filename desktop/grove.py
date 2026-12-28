@@ -1173,7 +1173,8 @@ class ChatBridge(QObject):
     def _free_title(self, parent, title):
         """`title`, or `title (2)`, `title (3)`… when a sibling already uses it."""
         taken = {child["title"] for child in self.memory.children(parent)}
-        base, number = title, 2
+        title = base = title.strip()
+        number = 2
         while title in taken:
             title, number = f"{base} ({number})", number + 1
         return title
