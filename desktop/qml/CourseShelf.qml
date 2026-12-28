@@ -153,7 +153,6 @@ FocusScope {
         page = Math.max(1, Math.min(item.count || 1, 1))
         rangeFrom = 1; rangeTo = 1
         linkReview = null; linkError = ""
-        linkDescribing = false
         linkAlready = null
         outlineOpen = false
         zoom = 1.0
@@ -233,33 +232,15 @@ FocusScope {
         }
         if (sent) app.toast(sent === 1 ? "Page sent to the composer." : sent + " pages sent to the composer.")
     }
-    property bool linkDescribing: false
-    property bool linkFallback: false
     property string linkTitle: ""
     property var linkAlready: null   // same book already linked: dedupe card
     function linkHere() {
         linkError = ""
-        linkFallback = false
         linkAlready = null
-        // no title is typed in this UI, so "" lets the model name the note;
-        // a typed title would win over the model's
-        const result = localChat.planBookLink("file://" + current.path, "root",
-                                              "", "", page, false,
-                                              app.modelSettings.provider, app.modelSettings.model,
+        const result = localChat.planBookLink("file://" + current.path, "root", "", "", page, false,
                                               app.modelSettings.vision)
         if (result.error) { linkError = result.error; return }
-        if (result.already) {
-            linkAlready = result.already
-            return
-        }
-        if (result.pending) {
-            // one bounded model call reads sample pages and writes the
-            // description; the review rows arrive through bookLinkPlanned
-            linkDescribing = true
-            linkReview = []
-            return
-        }
-        linkFallback = !!result.fallback
+        if (result.already) { linkAlready = result.already; return }
         linkTitle = result.title || ""
         linkReview = result.review || []
     }
@@ -268,7 +249,6 @@ FocusScope {
         const result = localChat.planBookLinkAnother()
         if (result.error) { linkError = result.error; return }
         linkAlready = null
-        linkFallback = false
         linkTitle = result.title || ""
         linkReview = result.review || []
     }
@@ -292,14 +272,6 @@ FocusScope {
                 for (let i = 0; i < entries.length - 1; i++) shelf.addEntry(entries[i])
                 shelf.addEntry(entries[entries.length - 1])  // last one opens the reader
             }
-        }
-        function onBookLinkPlanned(result) {
-            if (!shelf.linkDescribing) return
-            shelf.linkDescribing = false
-            if (result.error) { shelf.linkError = result.error; return }
-            shelf.linkFallback = !!result.fallback
-            shelf.linkTitle = result.title || ""
-            shelf.linkReview = result.review || []
         }
         function onBookLinkDone(result) {
             shelf.linkBusy = false
@@ -744,14 +716,7 @@ FocusScope {
                         }
                     }
                 }
-                Txt {
-                    visible: shelf.linkDescribing
-                    Layout.fillWidth: true; wrapMode: Text.Wrap; size: 12; color: app.muted
-                    text: "Reading the book to describe it…"
-                }
-                // already-linked card: the same book is never described or
-                // duplicated silently — open the existing note or link another
-                // start page reusing its title and description
+                // already-linked card: open the existing note or link another start page
                 Column {
                     visible: !!shelf.linkAlready
                     Layout.fillWidth: true; spacing: 6
@@ -794,11 +759,6 @@ FocusScope {
                             width: parent.width; wrapMode: Text.Wrap; size: 11; color: app.muted
                             text: (modelData.after || "").slice(0, 900)
                         }
-                    }
-                    Txt {
-                        visible: shelf.linkFallback
-                        width: parent.width; wrapMode: Text.Wrap; size: 11; color: app.muted
-                        text: "Couldn't summarize the book — the note uses the file name and outline."
                     }
                     Txt {
                         visible: !!shelf.linkError; color: "#CD5C5C"; size: 11
@@ -1081,7 +1041,7 @@ FocusScope {
                     }
                     Btn {
                         objectName: "shelfLinkMemory"
-                        visible: (!shelf.linkReview || (shelf.linkReview || []).length === 0) && !shelf.linkDescribing && !shelf.linkAlready
+                        visible: (!shelf.linkReview || (shelf.linkReview || []).length === 0) && !shelf.linkAlready
                         symbol: "bookmark"; iconSize: 14; ink: app.muted; width: 34; height: 34; outline: app.line
                         tip: "Link to memory from page " + shelf.page + " — nothing is saved before you Apply"
                         onClicked: shelf.linkHere()

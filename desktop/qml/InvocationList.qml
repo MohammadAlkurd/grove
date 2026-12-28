@@ -178,7 +178,7 @@ Column {
                             line += "  ·  " + modelData.summary
                         if (modelData.error && isTool)
                             line += "  ·  " + modelData.error
-                        return line
+                        return line.replace(/\s+/g, " ")
                     }
                 }
                 Txt {

@@ -8,7 +8,7 @@ Item {
     property string activityError: ""
     property int undoConfirm: -1
     property bool confirmingNew: false
-    readonly property bool busy: pins.dirty || pins.proposing || pins.reviewing
+    readonly property bool busy: pins.dirty
     readonly property string problem: typeof localChat === "undefined" ? "" : localChat.memoryProblem()
     readonly property var organizer: (typeof localChat === "undefined" || !localChat) ? null : localChat.organizer
     readonly property bool active: visible
