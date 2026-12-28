@@ -64,8 +64,9 @@ def validate_server(name, server):
     if has_command == has_url:
         return "Give either a command or a URL, not both."
     if has_command:
+        server["command"] = shutil.which(server["command"]) or server["command"]
         if not server["command"].startswith("/"):
-            return "Commands must be absolute paths."
+            return "Could not find the program '%s' on this computer." % server["command"]
         args = server.get("args") or []
         if not (isinstance(args, list) and all(isinstance(a, str) for a in args)):
             return "Arguments must be a list of strings."

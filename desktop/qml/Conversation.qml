@@ -668,6 +668,19 @@ Item {
                                     // stays hovered over the button too, so it does not flicker
                                     HoverHandler { id: picHover }
                                     Btn {
+                                        objectName: "replyImageCopy"
+                                        visible: picDownload.visible
+                                        anchors { top: parent.top; right: picDownload.left; margins: 5 }
+                                        width: 24; height: 24
+                                        symbol: "copy"; iconSize: 13; ink: app.ink
+                                        fill: picDownload.fill
+                                        tip: "Copy picture"
+                                        onClicked: {
+                                            if (typeof localChat === "undefined") return
+                                            app.toast(localChat.copyImage(modelData.data || "") ? "Picture copied" : "Could not copy the picture")
+                                        }
+                                    }
+                                    Btn {
                                         id: picDownload
                                         objectName: "replyImageDownload"
                                         // hover-only on wide windows; thumbs are small at 760, so

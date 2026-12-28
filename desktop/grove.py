@@ -1096,6 +1096,14 @@ class ChatBridge(QObject):
             return False
 
     @Slot(str, result=bool)
+    def copyImage(self, data64):
+        image = QImage.fromData(QByteArray.fromBase64(str(data64).encode()))
+        if image.isNull():
+            return False
+        QApplication.clipboard().setImage(image)
+        return True
+
+    @Slot(str, result=bool)
     def fileExists(self, path):
         return self._file_openable(str(path), recorded=False)
 

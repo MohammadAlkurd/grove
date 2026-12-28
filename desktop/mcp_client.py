@@ -317,7 +317,7 @@ async def connect_server(name, server, stack):
             session = await stack.enter_async_context(ClientSession(read, write))
             await session.initialize()
         return session
-    command = server.get("command", "")
+    command = shutil.which(server.get("command") or "") or server.get("command", "")
     if not command.startswith("/"):
         raise ValueError("not an absolute command")
     from mcp import StdioServerParameters
