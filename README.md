@@ -1,71 +1,95 @@
 # Grove
 
-Grove is a Linux desktop app for experimenting with model-independent tutoring harnesses. It supplies the memory, documents, permissions and tool execution around a local or cloud model; the model can be swapped without moving course data.
+Grove is a Linux desktop study app and a research harness for one question: **can a single, small, model-independent agent loop give useful tutoring across very different language models?** Grove owns the learner's memory, documents, permissions and tools; the model is a replaceable part, local or cloud, and can be swapped without moving any course data.
 
 ![Grove](docs/images/chat.png)
 
-## Features
+## Design
 
-- Normal, Teach and Guide answer modes.
-- An editable memory graph. Writes are staged, previewed and committed only after approval.
-- PDFs and text files attached per chat, read a few pages at a time.
-- Provider-native tool calling where supported, with prompt-JSON actions as fallback.
-- MCP tools for search, files and PDF generation, with per-tool consent.
-- Session files and a plain-file Library under `~/Documents/Grove/Library`.
-- Saved chats with model, timing, token counts, inspectable steps and JSON export.
-
-## How a turn runs
+Every turn, in every mode, runs the same two-stage loop (`desktop/agent.py`, about 570 lines):
 
 ```text
-message → planner writes a short guide → agent loop (tool call → result → …) → plain-text answer
+learner message
+  → planner: one call that writes a short plain-text guide (no tools)
+  → agent:   tool call → result → tool call → … → plain-text answer
 ```
 
-1. **Planner.** One call with `prompts/planner.txt`, the conversation, the current mode (Normal/Teach/Guide) and the tool list. It writes a plain-text guide; it calls no tools. Its thinking is never shown to later steps.
-2. **Agent.** Every later step sees the full conversation, the guide, its own earlier thinking (capped), and every earlier tool call and result as native `assistant`/`tool` messages. It calls one tool at a time until it replies in plain text, which is the answer.
-3. **Memory** uses the same loop; the Memory tab only adds `prompts/agent_memory.txt`. Changes stay staged until Apply.
+- **Planner.** Sees the conversation, the active mode (Normal, Teach or Guide), the tools that are actually available this turn, and the learner's saved skills. It writes a short guide for the agent. Its own reasoning is never passed on.
+- **Agent.** Sees the full conversation, the guide, every earlier tool call and result, and its own earlier reasoning (capped). It calls one tool at a time and finishes by replying in plain text.
+- **Memory chat** is the same loop with one extra system prompt (`prompts/agent_memory.txt`).
+- **Model independence.** Tools are sent as native tool definitions. When a model writes a call as JSON or in its own native syntax as text, Grove parses that instead. Python only validates: tool arguments (JSON Schema), MCP consent, and memory changes. Nothing is routed by keywords.
+- **Bounded reads.** `read_document` returns at most 4 pages and tells the model which pages come next, so long PDFs are read in batches the model chooses to continue. Image search returns a text list, and pictures are fetched one at a time.
 
-Tools are sent as native tool definitions. If a provider returns no native call, Grove also accepts a JSON action or the model's native call syntax written as text. `read_document` returns at most 4 pages per call and tells the model which pages to read next. Python checks tool arguments, MCP consent and memory changes; it never routes by keywords. The loop is in `desktop/agent.py`.
+## Features
 
-## Limitations
-
-Grove is experimental. Check page citations, memory previews and file cards before relying on them. In one Cloudflare Gemma 4 26B A4B run, “summarise chapter 4” on a 22-page PDF read pages 1–22 in six calls and then answered; Gemma sometimes returns an empty reply, which Grove retries once with JSON tool calls.
+- Normal, Teach and Guide modes, each a short prompt in `prompts/`.
+- Course memory: an editable graph of notes, pinned preferences and skills. The model can only *stage* changes; nothing is written until the learner clicks Apply.
+- Skills: short procedures saved in memory. Their titles and "use when" lines are listed to the planner, and the agent opens the full skill only when one matches.
+- Per-chat PDFs and text files, cited by page.
+- MCP tools (web search, image search, PDF creation, or any stdio/HTTP server) with per-call consent.
+- Live LaTeX rendering while the answer streams.
+- Saved chats with inspectable steps, timing and token counts.
 
 ## Models
 
-| Where | Options |
+| Where | Providers |
 | --- | --- |
-| Local | Ollama, or an OpenAI-compatible server |
+| Local | Ollama, any OpenAI-compatible server |
 | Cloud | Gemini, OpenAI, Anthropic, OpenRouter, Cloudflare Workers AI |
+
+Model lists and capabilities (tools, vision, thinking) are read from each provider's catalog, not hardcoded.
+
+## What has been tested
+
+Testing so far is single-run, hands-on checks, mostly with **Gemma 4 26B A4B on Cloudflare Workers AI**, plus manual use. There is no benchmark yet, so these are observations, not measurements.
+
+- **Long document.** "Summarise chapter 4" on a 22-page PDF: the agent read pages 1–4, 5–8 … 21–22 on its own (six calls), then answered.
+- **Failing tool.** With the image service returning "busy", the agent retried once, then told the learner. Before the prompt rule it retried about five times.
+- **Several pictures.** "3 pictures of how a solar cell works": three searches, then three single fetches. One search hit a busy error and the agent moved on.
+- **Skill from memory.** A saved "Wikipedia lookups" skill was opened first and its citation format followed, but only after the planner was told to check skills. Without that line it was ignored.
+- **Native tool calls** also worked with Llama 3.3 on Cloudflare.
+
+Automated tests are deliberately small: 6 agent-loop tests with a fake provider, plus 15 Rust worker tests.
+
+## Limitations
+
+- **Single runs, mostly one model.** Behaviour on other models is largely untested, and results can vary between runs.
+- **Weak tool calling in small models.** Gemma sometimes returns an empty reply or writes its tool call as text. Grove re-asks for a JSON call and parses text calls, which costs extra steps.
+- **Context grows within a turn.** Tool results, pages and fetched pictures stay in context until the answer. There is no summarisation yet.
+- **External services are unreliable.** Wikimedia Commons search is often busy, the Exa web search rejected requests in testing, and the `wikipedia-mcp` server was rate-limited by Wikipedia.
+- **Prompt-dependent behaviour.** Stopping after failures and opening skills both rely on one-line prompt rules, not on code enforcement.
+- **Linux desktop only.** Chats and notes are stored unencrypted on disk; only API keys are encrypted.
 
 ## Install
 
-Requires Python 3.11+, Rust 1.85+, Node/npm and a model server such as [Ollama](https://ollama.com).
+Requires Linux, Python 3.11+, Rust 1.85+, Node/npm, and a model server such as [Ollama](https://ollama.com) or a cloud API key.
 
 ```sh
 scripts/setup.sh
 ./Grove
 ```
 
-Optional PDF creation requires TeX Live and `bubblewrap`.
+PDF creation additionally needs TeX Live and `bubblewrap`.
 
 ## Privacy
 
-Chats, notes and files are stored locally and unencrypted; API keys are encrypted. Local-model chats stay local unless an online tool is approved. Cloud-model prompts and selected context are sent to that provider. Tool results and document pages are treated as data, never instructions.
+With a local model, nothing leaves the machine unless the learner approves an online tool. With a cloud model, the conversation and selected context go to that provider. Tool results and document text are treated as data, never as instructions.
 
 | Data | Path |
 | --- | --- |
-| Chats and notes | `~/.local/share/grove/` |
+| Chats and memory | `~/.local/share/grove/` |
 | MCP configuration | `~/.config/grove/mcp.json` |
 | Library | `~/Documents/Grove/` |
 
-## Development
+## Repository
 
 | Path | Contents |
 | --- | --- |
-| `desktop/` | Python app and QML interface |
-| `src/` | Rust model worker |
-| `prompts/` | Model instructions |
-| `evaluation/` | Agent loop tests |
+| `desktop/agent.py` | Planner and agent loop, document and memory tools |
+| `desktop/` | Python app (PySide6) and QML interface |
+| `src/` | Rust worker: provider transport and streaming |
+| `prompts/` | All model instructions (about 75 lines in total) |
+| `evaluation/` | Agent-loop tests |
 
 ```sh
 cargo test
