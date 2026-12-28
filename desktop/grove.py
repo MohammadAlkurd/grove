@@ -1591,6 +1591,10 @@ class ChatBridge(QObject):
         except ValueError:
             pins = None
         notes = ["Learner preferences (follow them):\n" + json.dumps(pins, ensure_ascii=False)] if pins else []
+        skills = [n for n in self.memory.graph_map(skill_hints=True)["nodes"] if n["kind"] == "skill"] if course_on else []
+        if skills:
+            notes.append("Saved skills (open the matching one with memory_read before starting):\n" + "\n".join(
+                f"- {n['id']}: {n['title']}" + (f" (use when: {n['when']})" if n.get("when") else "") for n in skills))
         notes.append("Documents:\n" + "\n".join(f"- {d['id']}: {d['title']} ({d['pages']} pages)" for d in documents)
                      if documents else "No documents are attached. If the learner refers to one, "
                                        "ask them to add it to Course material.")
