@@ -707,6 +707,19 @@ class PinnedMemory:
                     batch_unlinked.add(pair)
                     review.append({"action": "unlink", "label": f'Remove link "{ttitle}" under "{ptitle}"',
                                    "title": ttitle, "before": ptitle, "after": "(removed)"})
+            elif kind == "delete":
+                node = resolve(op.get("id"))
+                if node not in nodes or node in BUILTIN or node in seen_new.values():
+                    raise MemoryError("That node cannot be deleted.")
+                if not is_open(node):
+                    raise MemoryError("Open the node before deleting it.")
+                if any(p == node for p, _c in edge_pairs):
+                    raise MemoryError("Delete the nodes inside it first.")
+                for pair in [pair for pair in edge_pairs if pair[1] == node]:
+                    edge_deltas.append({"id": batch_edges[pair], "parent": pair[0], "child": node, "added": False})
+                    edge_pairs.discard(pair)
+                review.append({"action": "delete", "label": f'Delete "{nodes[node]["title"]}"',
+                               "title": nodes[node]["title"], "before": nodes[node]["content"], "after": "(deleted)"})
             else:
                 raise MemoryError("The proposal contains an unknown change.")
         if not updates and not creates and not edge_deltas:
