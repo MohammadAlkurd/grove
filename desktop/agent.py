@@ -35,13 +35,15 @@ def loose_json(text):
             i += 1
         return i
 
+    tries = iter(range(2000))  # caps the search, so a broken call fails fast instead of freezing the app
+
     def value(i, key=False):  # yields every (value, next index) reading of text at i
         i = gap(i)
         if text[i:i + 1] in ("{", "["):
             yield from items(i + 1, "}" if text[i] == "{" else "]")
         elif text[i:i + 1] == "'":
             j = i
-            while (j := text.find("'", j + 1)) > 0:
+            while (j := text.find("'", j + 1)) > 0 and next(tries, None) is not None:
                 yield text[i + 1:j].replace("\\'", "'"), j + 1
         elif m := TOKEN.match(text, i):
             try:
