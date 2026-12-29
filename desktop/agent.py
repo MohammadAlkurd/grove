@@ -252,7 +252,7 @@ def parse_call(text, tools):
     if isinstance(data, list) and len(data) == 1:
         data = data[0]
     name = isinstance(data, dict) and (data.get("tool") or data.get("name"))
-    if name in tools and isinstance(data.get("arguments", {}), dict):
+    if isinstance(name, str) and name in tools and isinstance(data.get("arguments", {}), dict):
         return {"name": name, "arguments": data.get("arguments") or {}}
     return None
 
