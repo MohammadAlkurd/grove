@@ -601,10 +601,7 @@ Item {
             followAnim.restart()
         }
         onContentHeightChanged: if (autoFollow) Qt.callLater(pane.updateFollow)
-        WheelHandler {
-            blocking: false
-            onWheel: pane.userScrolled()
-        }
+        WheelScroll { flick: thread; onScrolled: pane.userScrolled() }
         onDraggingChanged: if (dragging) pane.userScrolled()
         onFlickingChanged: if (flicking) pane.userScrolled()
         // wheel-driven scrolling never trips dragging/flicking, and child
