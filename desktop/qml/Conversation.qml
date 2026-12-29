@@ -221,19 +221,19 @@ Item {
                 Qt.callLater(() => { if (!thread.autoFollow) thread.contentY = keepY })
             })
         }
-        if (next.length && !error && turn && app.current === i)
-            continueTurn(turn, next)
+        if (next.length && !error && turn && app.chats[i])
+            continueTurn(i, turn, next)
     }
     // A later part of a multi-part request: like a follow-up message, but its guide is already written.
-    function continueTurn(turn, guides) {
+    function continueTurn(i, turn, guides) {
         const ask = (guides[0].match(/^\s*Request:\s*(.+)$/m) || [])[1] || "Continue with the next part."
-        const messages = app.chat.messages.slice()
+        const messages = app.chats[i].messages.slice()
         const reply = messages[messages.length - 1].body
         messages.push({mine: true, body: ask, caption: ask, pictures: []})
-        app.updateChat({messages})
-        if (app.chat.id)
-            localChat.saveMessages(app.chat.id, messages.length - 1, [messages[messages.length - 1]])
-        startTurn(Object.assign({}, turn, {
+        app.updateChat({messages}, i)
+        if (app.chats[i].id)
+            localChat.saveMessages(app.chats[i].id, messages.length - 1, [messages[messages.length - 1]])
+        startTurn(Object.assign({}, turn, {chatIndex: i,
             files: [], guide: guides[0], nextGuides: guides.slice(1),
             messages: turn.messages.concat({role: "assistant", content: reply}, {role: "user", content: ask})
         }))
@@ -417,7 +417,7 @@ Item {
         pendingTurn = turn
         liveThinking.expanded = false
         liveInvocations = []
-        app.pendingChat = app.current
+        app.pendingChat = turn.chatIndex
         app.lastError = ""
         app.partial = ""
         pane.partialQueue = ""
@@ -426,7 +426,7 @@ Item {
         localChat.send(turn)
     }
     function retry() {
-        const turn = Object.assign({}, app.chat.retryTurn, {think: app.modelSettings.effort})
+        const turn = Object.assign({}, app.chat.retryTurn, {think: app.modelSettings.effort, chatIndex: app.current})
         app.updateChat({messages: app.chat.messages.slice(0, -1), retryTurn: null})
         startTurn(turn)
     }
