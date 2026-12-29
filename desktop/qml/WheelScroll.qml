@@ -9,9 +9,11 @@ WheelHandler {
     acceptedDevices: PointerDevice.AllDevices  // some Wayland mice report as a touchpad, which the default skips
     onWheel: event => {
         scrolled()
-        const dy = event.angleDelta.y !== 0 ? event.angleDelta.y / 2 : event.pixelDelta.y
-        const maxY = Math.max(0, flick.contentHeight - flick.height)
-        flick.contentY = Math.max(0, Math.min(maxY, flick.contentY - dy))
+        // A touchpad swipe has scroll phases and gives its real distance in pixels; a wheel step does not.
+        const swipe = event.phase !== Qt.NoScrollPhase || event.angleDelta.x === 0 && event.angleDelta.y === 0
+        const d = swipe ? event.pixelDelta : Qt.point(event.angleDelta.x / 2, event.angleDelta.y / 2)
+        flick.contentX = Math.max(0, Math.min(flick.contentWidth - flick.width, flick.contentX - d.x))
+        flick.contentY = Math.max(0, Math.min(flick.contentHeight - flick.height, flick.contentY - d.y))
         event.accepted = true
     }
 }
