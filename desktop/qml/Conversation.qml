@@ -870,7 +870,7 @@ Item {
                         Txt {
                             visible: !!pane.mcpReview.notesOpen
                             width: parent.width; wrapMode: Text.Wrap; textFormat: Text.PlainText
-                            text: "Your notes are open in this chat, so Grove asks each time."
+                            text: "Your notes are open in this chat, so Grove asks each time unless you allow it for this turn."
                             size: 12; color: app.muted
                         }
                         Repeater {
@@ -938,6 +938,13 @@ Item {
                                 objectName: "mcpAllowOnce"
                                 text: "Allow once"; ink: app.accentText; fill: app.green
                                 onClicked: localChat.decideMcp("once")
+                            }
+                            Btn {
+                                objectName: "mcpAllowTurn"
+                                visible: !!pane.mcpReview.notesOpen
+                                text: "Allow for this turn"; ink: app.green
+                                tip: "Allow this tool without asking again until this reply is finished."
+                                onClicked: localChat.decideMcp("turn")
                             }
                             Btn {
                                 objectName: "mcpAlwaysAllow"

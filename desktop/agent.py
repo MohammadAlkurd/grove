@@ -274,8 +274,10 @@ class Agent(QObject):
         self.guide, self.next = guides[0], guides[1:4]
         request = re.search(r"^\s*Request:\s*(.+)$", self.guide, re.M)
         if self.next and request:  # the learner's message asks for every part; this agent sees only its own
+            later = "; ".join(m[1] for g in self.next if (m := re.search(r"^\s*Request:\s*(.+)$", g, re.M)))
             last = self.turn["messages"][-1]
-            self.turn["messages"][-1] = dict(last, content=f"{last['content']}\n\n(Do this part first: {request[1]})")
+            self.turn["messages"][-1] = dict(last, content=f"{last['content']}\n\n(Do only this part now: {request[1]}"
+                                                           + (f". Left for later parts, after your reply: {later})" if later else ")"))
         entry["summary"] = (self.guide[:600] or "No guide") + (f" (+{len(self.next)} later parts)" if self.next else "")
         self._step()
 

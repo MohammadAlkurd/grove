@@ -87,6 +87,7 @@ class McpFlow(QObject):
         self.bridge, self.turn, self.invocations = bridge, None, []
         self.specs, self.pending, self.phase = [], None, ""
         self._generation, self._done = 0, None
+        self.turn_allowed = set()  # tools allowed for this turn, even with private notes open
 
     def _post(self, generation, callback):
         """Run callback on the UI thread unless the flow was cancelled meanwhile."""
@@ -165,7 +166,8 @@ class McpFlow(QObject):
         self.pending = {"tool": tool, "arguments": arguments, "reason": reason.strip()[:200],
                         "notesOpen": bool(notes_open)}
         binding = self._binding(tool)
-        if binding and not notes_open and _settings().value("mcp/always/" + binding, "") == "1":
+        if tool in self.turn_allowed or (
+                binding and not notes_open and _settings().value("mcp/always/" + binding, "") == "1"):
             return self._call()
         self.phase = "awaiting_approval"
         self.changed.emit()
@@ -174,7 +176,7 @@ class McpFlow(QObject):
         return dict(self.pending) if self.phase == "awaiting_approval" and self.pending else None
 
     def decide(self, choice):
-        if self.phase != "awaiting_approval" or choice not in ("once", "always", "skip"):
+        if self.phase != "awaiting_approval" or choice not in ("once", "turn", "always", "skip"):
             return
         if choice == "skip":
             tool = self.pending["tool"]
@@ -182,6 +184,8 @@ class McpFlow(QObject):
             self._close(entry, "Declined")
             entry["denied"] = True
             return self._finish({"declined": tool})
+        if choice == "turn":
+            self.turn_allowed.add(self.pending["tool"])
         binding = self._binding(self.pending["tool"])
         if choice == "always" and binding:
             settings = _settings()
