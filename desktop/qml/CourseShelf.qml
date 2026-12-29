@@ -502,7 +502,7 @@ FocusScope {
                 Rectangle {
                     visible: shelf.libraryOpen
                     Layout.fillWidth: true
-                    height: Math.min(libraryCol.height + 12, 200)
+                    Layout.preferredHeight: Math.min(libraryCol.height + 12, 200)
                     radius: 10
                     color: app.surface
                     border.color: app.line
@@ -803,6 +803,7 @@ FocusScope {
                         clip: true; boundsBehavior: Flickable.StopAtBounds
                         WheelHandler {
                             acceptedModifiers: Qt.ControlModifier
+                            acceptedDevices: PointerDevice.AllDevices
                             onWheel: event => {
                                 const dy = event.angleDelta.y !== 0 ? event.angleDelta.y : event.pixelDelta.y * 4
                                 if (dy === 0) { event.accepted = true; return }
