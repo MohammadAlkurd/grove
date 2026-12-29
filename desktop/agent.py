@@ -26,6 +26,8 @@ RESULT_CHARS = 16000
 THOUGHT_CHARS = 3000
 TOKEN = re.compile(r'"(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|[A-Za-z_][\w-]*')
 
+QUOTE_END = re.compile(r"(?<!\\)(?:\\\\)*'")  # a quote after an even number of backslashes
+
 
 def loose_json(text):
     """Parse JS-style call arguments: bare keys and single-quoted raw strings (backslashes kept as written).
@@ -42,9 +44,14 @@ def loose_json(text):
         if text[i:i + 1] in ("{", "["):
             yield from items(i + 1, "}" if text[i] == "{" else "]")
         elif text[i:i + 1] == "'":
-            j = i
-            while (j := text.find("'", j + 1)) > 0 and next(tries, None) is not None:
-                yield text[i + 1:j].replace("\\'", "'"), j + 1
+            for m in QUOTE_END.finditer(text, i + 1):  # a key ends at its first quote; a value may end at any quote before , ] or }
+                j = m.end() - 1
+                if text[gap(j + 1):gap(j + 1) + 1] in (":" if key else ",]}"):
+                    if next(tries, None) is None:
+                        return
+                    yield text[i + 1:j].replace("\\'", "'"), j + 1
+                if key:
+                    return
         elif m := TOKEN.match(text, i):
             try:
                 yield json.loads(m[0]), m.end()
