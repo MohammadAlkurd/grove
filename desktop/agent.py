@@ -196,9 +196,15 @@ class Agent(QObject):
         self.native = bool(turn.get("nativeTools")) and turn["provider"].get("api") != "anthropic"
         self.steps = steps if steps is not None else []
         self.transcript, self.guide, self.thought, self.used = [], "", "", set()
+        self.next = [str(g) for g in turn.get("nextGuides") or []]  # guides for later parts of the request
         self.process, self.stopped, self.count = None, False, 0
 
     def start(self):
+        if self.turn.get("guide"):  # a later part of the request: the planner already wrote its guide
+            self.guide = str(self.turn["guide"])[:4000]
+            self.steps.append({"label": "Plan", "kind": "step", "running": False, "thinking": "", "error": "",
+                               "ms": 0, "summary": self.guide[:600]})
+            return self._step()
         catalog = "\n".join(f"- {t['name']}: {t['description'][:200]}" for t in self.tools.values())
         system = "\n\n".join(filter(None, [prompt("planner.txt"), "Mode: " + MODES[self.mode][1],
                                            "Tools the agent can use:\n" + (catalog or "- none"), self.context]))
@@ -210,8 +216,15 @@ class Agent(QObject):
             self.process.kill()
 
     def _planned(self, entry, text, event):
-        self.guide = text.strip()[:4000]
-        entry["summary"] = self.guide[:600] or "No guide"
+        guides = [g.strip()[:4000] for g in re.split(r"^\s*---+\s*$", text, flags=re.M) if g.strip()] or [""]
+        if self.mode == "memory":
+            guides = ["\n\n".join(guides)]
+        self.guide, self.next = guides[0], guides[1:4]
+        request = re.search(r"^\s*Request:\s*(.+)$", self.guide, re.M)
+        if self.next and request:  # the learner's message asks for every part; this agent sees only its own
+            last = self.turn["messages"][-1]
+            self.turn["messages"][-1] = dict(last, content=f"{last['content']}\n\n(Do this part first: {request[1]})")
+        entry["summary"] = (self.guide[:600] or "No guide") + (f" (+{len(self.next)} later parts)" if self.next else "")
         self._step()
 
     def _system(self, final):
@@ -221,6 +234,9 @@ class Agent(QObject):
         parts = [base, prompt("agent.txt"), self.extra, self.context]
         if self.guide:
             parts.append("Planner guide for this task (written before any tool ran):\n" + self.guide)
+        if self.next:
+            parts.append("Your part is only the guide above. After your reply, other agents do these later parts; "
+                         "do not do them yourself:\n" + "\n---\n".join(self.next)[:1500])
         if self.thought.strip():
             parts.append("Your own thinking earlier in this task. Continue from it instead of starting over:\n"
                          + self.thought[-THOUGHT_CHARS:])
@@ -318,7 +334,7 @@ class Agent(QObject):
                 self.delta.emit(text[state["sent"]:])
             entry["summary"] = "Answered"
             self.changed.emit()
-            return self.finished.emit(state["event"])
+            return self.finished.emit({**state["event"], "nextGuides": self.next})
         if state["sent"]:
             self.reset.emit()  # prose before a tool call is not the answer
         self._run_tool(entry, text if state["event"].get("tool_call") else "", call)

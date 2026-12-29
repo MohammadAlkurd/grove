@@ -168,6 +168,9 @@ Item {
         pane.flushPartial()
         const i = app.pendingChat
         if (i < 0) return
+        const turn = pendingTurn, next = usage.nextGuides || []
+        usage = Object.assign({}, usage)
+        delete usage.nextGuides
         const messages = app.chats[i].messages.slice()
         const empty = !app.partial.trim()
         const limited = usage.done_reason === "length"
@@ -218,6 +221,22 @@ Item {
                 Qt.callLater(() => { if (!thread.autoFollow) thread.contentY = keepY })
             })
         }
+        if (next.length && !error && turn && app.current === i)
+            continueTurn(turn, next)
+    }
+    // A later part of a multi-part request: like a follow-up message, but its guide is already written.
+    function continueTurn(turn, guides) {
+        const ask = (guides[0].match(/^\s*Request:\s*(.+)$/m) || [])[1] || "Continue with the next part."
+        const messages = app.chat.messages.slice()
+        const reply = messages[messages.length - 1].body
+        messages.push({mine: true, body: ask, caption: ask, pictures: []})
+        app.updateChat({messages})
+        if (app.chat.id)
+            localChat.saveMessages(app.chat.id, messages.length - 1, [messages[messages.length - 1]])
+        startTurn(Object.assign({}, turn, {
+            files: [], guide: guides[0], nextGuides: guides.slice(1),
+            messages: turn.messages.concat({role: "assistant", content: reply}, {role: "user", content: ask})
+        }))
     }
     Connections {
         target: typeof localChat === "undefined" ? null : localChat

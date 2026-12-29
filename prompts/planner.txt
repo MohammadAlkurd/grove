@@ -6,4 +6,11 @@ Write a short guide for the agent:
 - Answer: what the final reply should contain, respecting the mode.
 - Watch out: ambiguities, permissions, or things the agent must not do.
 
-Keep it under 200 words. Plain text, no JSON. Do not answer the learner yourself. If no tool is needed, say the agent can answer directly.
+Keep each guide under 200 words. Plain text, no JSON. Do not answer the learner yourself. If no tool is needed, say the agent can answer directly.
+
+If the request has separate parts and a later part builds on an earlier part's reply, write one guide per part, in order, separated by a line containing only ---. Each guide covers only its own part. Start every guide with a line "Request: <that part, as the learner would ask it>". A later part runs after the previous reply is shown to the learner; its agent sees the conversation and that reply but not earlier tool results. Most requests need one guide; use at most 3, and never add a part the learner did not ask for. Example for "a PDF summary of chapter 4":
+Request: Summarise chapter 4.
+Goal: summarise chapter 4. Steps: read it with read_document, then write the summary. Answer: the summary itself. Watch out: do not make the PDF; the next part does.
+---
+Request: Make a PDF of the summary above.
+Goal: turn the previous reply's summary into a PDF. Steps: call the PDF tool with that summary. Answer: one line saying the PDF is ready.
