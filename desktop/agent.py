@@ -230,6 +230,33 @@ def mcp_tools(flow, note_file, note_images, notes_open):
     return out
 
 
+def parse_call(text, tools):
+    body = re.sub(r"^<\|channel>.*?<channel\|>|^```(?:json)?\s*|\s*```$", "", text.strip(), flags=re.S).strip()
+    # Native call syntax leaked as text, e.g. <|tool_call>call:NAME{key: 'v'}<tool_call|> or call:NAME(key='v')
+    native = re.fullmatch(r"(?:<\|?tool_call\|?>)?\s*call:([\w.-]+)\s*(\{.*\}|\(.*\))\s*(?:<\|?/?tool_call\|?>)?",
+                          body, re.S)
+    if native:
+        raw = re.sub(r'<\|"\|>(.*?)<\|"\|>', lambda m: json.dumps(m[1], ensure_ascii=False), native[2], flags=re.S)
+        if raw.startswith("("):
+            try:
+                node = ast.parse("f" + raw, mode="eval").body
+                return {"name": native[1], "arguments": {k.arg: ast.literal_eval(k.value) for k in node.keywords}}
+            except (SyntaxError, ValueError):
+                return None
+        data = {"tool": native[1], "arguments": loose_json(raw)}
+    else:
+        try:
+            data = json.loads(body)
+        except ValueError:
+            return None
+    if isinstance(data, list) and len(data) == 1:
+        data = data[0]
+    name = isinstance(data, dict) and (data.get("tool") or data.get("name"))
+    if name in tools and isinstance(data.get("arguments", {}), dict):
+        return {"name": name, "arguments": data.get("arguments") or {}}
+    return None
+
+
 class Agent(QObject):
     """One planner call, then model -> tool -> model until a plain-text reply."""
     delta = Signal(str)
@@ -394,30 +421,9 @@ class Agent(QObject):
         self._run_tool(entry, text if state["event"].get("tool_call") else "", call)
 
     def _text_call(self, text):
-        body = re.sub(r"^<\|channel>.*?<channel\|>|^```(?:json)?\s*|\s*```$", "", text.strip(), flags=re.S).strip()
-        # Native call syntax leaked as text, e.g. <|tool_call>call:NAME{key: 'v'}<tool_call|> or call:NAME(key='v')
-        native = re.fullmatch(r"(?:<\|?tool_call\|?>)?\s*call:([\w.-]+)\s*(\{.*\}|\(.*\))\s*(?:<\|?/?tool_call\|?>)?",
-                              body, re.S)
-        if native:
-            raw = re.sub(r'<\|"\|>(.*?)<\|"\|>', lambda m: json.dumps(m[1], ensure_ascii=False), native[2], flags=re.S)
-            if raw.startswith("("):
-                try:
-                    node = ast.parse("f" + raw, mode="eval").body
-                    return {"name": native[1], "arguments": {k.arg: ast.literal_eval(k.value) for k in node.keywords}}
-                except (SyntaxError, ValueError):
-                    return None
-            data = {"tool": native[1], "arguments": loose_json(raw)}
-        else:
-            try:
-                data = json.loads(body)
-            except ValueError:
-                return None
-        if isinstance(data, list) and len(data) == 1:
-            data = data[0]
-        name = isinstance(data, dict) and (data.get("tool") or data.get("name"))
-        if name in self.tools and isinstance(data.get("arguments", {}), dict):
-            return {"name": name, "arguments": data.get("arguments") or {}}
-        return None
+        """A tool call written as text: the whole reply, or else a ```json block inside it."""
+        blocks = [text] + re.findall(r"```(?:json)?\s*(.*?)```", text, re.S)
+        return next((call for block in blocks if (call := parse_call(block, tools=self.tools))), None)
 
     def _run_tool(self, entry, text, call):
         name, args = call.get("name"), call.get("arguments")

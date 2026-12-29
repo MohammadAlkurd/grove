@@ -191,6 +191,13 @@ class AgentTest(unittest.TestCase):
 
 
 class TextCallTest(unittest.TestCase):
+    def test_json_block_inside_prose(self):
+        from desktop.agent import Agent
+        text = ('Here it is.\n```json\n{"tool": "make_pdf", "arguments": {"source": "\\\\section{A}"}}\n```\n'
+                "I have created the PDF. [Download](#)")
+        call = Agent._text_call(SimpleNamespace(tools={"make_pdf": {}}), text)
+        self.assertEqual(call, {"name": "make_pdf", "arguments": {"source": "\\section{A}"}})
+
     def test_text_call_keeps_single_quoted_latex(self):
         from desktop.agent import Agent
         text = "<|tool_call>call:make_pdf{source: '\\section*{A}\n\\(a \\mid b\\) it\\'s Fermat's\nThe 'why': x',title: 'T'}<tool_call|>"
