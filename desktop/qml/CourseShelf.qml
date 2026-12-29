@@ -502,7 +502,7 @@ FocusScope {
                 Rectangle {
                     visible: shelf.libraryOpen
                     Layout.fillWidth: true
-                    height: Math.min(libraryCol.height + 12, 200)
+                    Layout.preferredHeight: Math.min(libraryCol.height + 12, 200)
                     radius: 10
                     color: app.surface
                     border.color: app.line
