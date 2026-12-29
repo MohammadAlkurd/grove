@@ -6,6 +6,7 @@ WheelHandler {
     required property Flickable flick
     signal scrolled()
     acceptedModifiers: Qt.NoModifier
+    acceptedDevices: PointerDevice.AllDevices  // some Wayland mice report as a touchpad, which the default skips
     onWheel: event => {
         scrolled()
         const dy = event.angleDelta.y !== 0 ? event.angleDelta.y / 2 : event.pixelDelta.y
