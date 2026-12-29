@@ -24,6 +24,58 @@ PAGE_LIMIT = 4
 STEP_LIMIT = 24
 RESULT_CHARS = 16000
 THOUGHT_CHARS = 3000
+TOKEN = re.compile(r'"(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|[A-Za-z_][\w-]*')
+
+QUOTE_END = re.compile(r"(?<!\\)(?:\\\\)*'")  # a quote after an even number of backslashes
+
+
+def loose_json(text):
+    """Parse JS-style call arguments: bare keys and single-quoted raw strings (backslashes kept as written).
+    A quote inside such a string may be an apostrophe, so each possible end is tried until the rest parses."""
+    def gap(i):
+        while i < len(text) and text[i].isspace():
+            i += 1
+        return i
+
+    tries = iter(range(2000))  # caps the search, so a broken call fails fast instead of freezing the app
+
+    def value(i, key=False):  # yields every (value, next index) reading of text at i
+        i = gap(i)
+        if text[i:i + 1] in ("{", "["):
+            yield from items(i + 1, "}" if text[i] == "{" else "]")
+        elif text[i:i + 1] == "'":
+            for m in QUOTE_END.finditer(text, i + 1):  # a key ends at its first quote; a value may end at any quote before , ] or }
+                j = m.end() - 1
+                if text[gap(j + 1):gap(j + 1) + 1] in (":" if key else ",]}"):
+                    if next(tries, None) is None:
+                        return
+                    yield text[i + 1:j].replace("\\'", "'"), j + 1
+                if key:
+                    return
+        elif m := TOKEN.match(text, i):
+            try:
+                yield json.loads(m[0]), m.end()
+            except ValueError:
+                if key and m[0][0] != '"':
+                    yield m[0], m.end()
+
+    def items(i, close):
+        keyed = close == "}"
+        if text[gap(i):gap(i) + 1] == close:
+            yield ({} if keyed else []), gap(i) + 1
+            return
+        for k, after in (value(i, key=True) if keyed else [(None, i)]):
+            if keyed and not (isinstance(k, str) and text[gap(after):gap(after) + 1] == ":"):
+                continue
+            for v, j in value(gap(after) + 1 if keyed else after):
+                sep, j = text[gap(j):gap(j) + 1], gap(j) + 1
+                rest = items(j, close) if sep == "," else [({} if keyed else [], j)] if sep == close else []
+                for r, end in rest:
+                    yield ({k: v, **r} if keyed else [v, *r]), end
+
+    return next((v for v, end in value(0) if gap(end) == len(text)), None)
+
+
 MODES = {
     "normal": ("normal.txt", "Normal: the agent answers the request directly."),
     "teach": ("teach.txt", "Teach: the agent explains with its own worked example and leaves the "
@@ -352,15 +404,12 @@ class Agent(QObject):
                     return {"name": native[1], "arguments": {k.arg: ast.literal_eval(k.value) for k in node.keywords}}
                 except (SyntaxError, ValueError):
                     return None
-            # single-quoted values are raw text (LaTeX backslashes stay as written); only \' is an escape
-            raw = re.sub(r'"(?:[^"\\]|\\.)*"|\'((?:[^\'\\]|\\.)*)\'|([{,]\s*)([A-Za-z_]\w*)\s*:',
-                         lambda m: json.dumps(m[1].replace("\\'", "'"), ensure_ascii=False) if m[1] is not None
-                         else f'{m[2]}"{m[3]}":' if m[3] else m[0], raw, flags=re.S)
-            body = '{"tool": ' + json.dumps(native[1]) + ', "arguments": ' + raw + "}"
-        try:
-            data = json.loads(body)
-        except ValueError:
-            return None
+            data = {"tool": native[1], "arguments": loose_json(raw)}
+        else:
+            try:
+                data = json.loads(body)
+            except ValueError:
+                return None
         if isinstance(data, list) and len(data) == 1:
             data = data[0]
         name = isinstance(data, dict) and (data.get("tool") or data.get("name"))
