@@ -196,6 +196,8 @@ class TextCallTest(unittest.TestCase):
         text = "<|tool_call>call:make_pdf{source: '\\section*{A}\n\\(a \\mid b\\) it\\'s Fermat's',title: 'T'}<tool_call|>"
         call = Agent._text_call(SimpleNamespace(tools={"make_pdf": {}}), text)
         self.assertEqual(call["arguments"], {"source": "\\section*{A}\n\\(a \\mid b\\) it's Fermat's", "title": "T"})
+        call = Agent._text_call(SimpleNamespace(tools={"make_pdf": {}}), "call:make_pdf{'title': 'T', 'n': 'x'}")
+        self.assertEqual(call["arguments"], {"title": "T", "n": "x"})
 
 
 if __name__ == "__main__":

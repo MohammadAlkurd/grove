@@ -353,8 +353,8 @@ class Agent(QObject):
                 except (SyntaxError, ValueError):
                     return None
             # single-quoted values are raw text (LaTeX backslashes stay as written); a quote ends the value
-            # only before , or }, so apostrophes like "Fermat's" stay inside it
-            raw = re.sub(r'"(?:[^"\\]|\\.)*"|\'((?:[^\'\\]|\\.|\'(?!\s*[,}]))*)\'|([{,]\s*)([A-Za-z_]\w*)\s*:',
+            # only before , } or :, so apostrophes like "Fermat's" stay inside it
+            raw = re.sub(r'"(?:[^"\\]|\\.)*"|\'((?:[^\'\\]|\\.|\'(?!\s*[,}:]))*)\'|([{,]\s*)([A-Za-z_]\w*)\s*:',
                          lambda m: json.dumps(m[1].replace("\\'", "'"), ensure_ascii=False) if m[1] is not None
                          else f'{m[2]}"{m[3]}":' if m[3] else m[0], raw, flags=re.S)
             body = '{"tool": ' + json.dumps(native[1]) + ', "arguments": ' + raw + "}"
