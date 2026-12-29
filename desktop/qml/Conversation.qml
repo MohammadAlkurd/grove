@@ -229,7 +229,7 @@ Item {
         const ask = (guides[0].match(/^\s*Request:\s*(.+)$/m) || [])[1] || "Continue with the next part."
         const messages = app.chats[i].messages.slice()
         const reply = messages[messages.length - 1].body
-        messages.push({mine: true, body: ask, caption: ask, pictures: []})
+        messages.push({mine: true, hidden: true, body: ask, pictures: []})  // starts the part; never shown or sent again
         app.updateChat({messages}, i)
         if (app.chats[i].id)
             localChat.saveMessages(app.chats[i].id, messages.length - 1, [messages[messages.length - 1]])
@@ -360,7 +360,9 @@ Item {
         // A scripted preview never becomes history. A stopped or failed request
         // does: the model sees what was asked and any partial reply, marked unfinished.
         for (let i = 1; i < messages.length; i += 2) {
-            if (messages[i].usage && !messages[i].error) {
+            if (messages[i-1].hidden && history.length) {  // a later part: its reply joins the previous one
+                history[history.length - 1].content += "\n\n" + messages[i].body
+            } else if (messages[i].usage && !messages[i].error) {
                 if (activeLive && i - 1 === active.index) activeHistoryPos = history.length
                 history.push({role: "user", content: messages[i-1].body},
                              {role: "assistant", content: messages[i].body})
@@ -625,6 +627,7 @@ Item {
                 Column {
                     required property var modelData
                     required property int index
+                    visible: !modelData.hidden
                     width: content.width; spacing: 11
                     Student { visible: modelData.mine; message: modelData.caption !== undefined ? modelData.caption : modelData.body; pictures: modelData.pictures || [] }
                     TutorLabel { visible: !modelData.mine }
