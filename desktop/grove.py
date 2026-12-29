@@ -1620,7 +1620,7 @@ class ChatBridge(QObject):
             if flow is not None:
                 tools.extend(agentmod.mcp_tools(
                     flow, self.noteFile, self._turn_images.extend,
-                    lambda: bool(memory.opened - {"root"}) or "read_document" in agent.used))
+                    lambda: bool(memory.opened - {"root"}) or "read_document" in agent.used or bool(turn.get("guide"))))
                 flow.guard_haystack = lambda: "\n".join(
                     str(m.get("content", "")) for m in turn["messages"] + agent.transcript
                     if m.get("role") in ("user", "tool"))
