@@ -360,18 +360,17 @@ Item {
         // A scripted preview never becomes history. A stopped or failed request
         // does: the model sees what was asked and any partial reply, marked unfinished.
         for (let i = 1; i < messages.length; i += 2) {
+            const ok = messages[i].usage && !messages[i].error
+            if (!ok && !messages[i].error) continue
+            const body = String(messages[i].body || "")
+            const reply = ok ? body : (body ? body.slice(0, 1500) + "\n\n" : "")
+                + "[This reply did not finish: " + String(messages[i].error).slice(0, 160) + "]"
             if (messages[i-1].hidden && history.length) {  // a later part: its reply joins the previous one
-                history[history.length - 1].content += "\n\n" + messages[i].body
-            } else if (messages[i].usage && !messages[i].error) {
-                if (activeLive && i - 1 === active.index) activeHistoryPos = history.length
-                history.push({role: "user", content: messages[i-1].body},
-                             {role: "assistant", content: messages[i].body})
-            } else if (messages[i].error) {
-                const partial = String(messages[i].body || "").slice(0, 1500)
-                history.push({role: "user", content: messages[i-1].body},
-                             {role: "assistant", content: (partial ? partial + "\n\n" : "")
-                                 + "[This reply did not finish: " + String(messages[i].error).slice(0, 160) + "]"})
+                history[history.length - 1].content += "\n\n" + reply
+                continue
             }
+            if (ok && activeLive && i - 1 === active.index) activeHistoryPos = history.length
+            history.push({role: "user", content: messages[i-1].body}, {role: "assistant", content: reply})
         }
         const tail = history.slice(-12)
         if (activeLive) {
