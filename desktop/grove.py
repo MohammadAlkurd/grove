@@ -734,7 +734,7 @@ class ChatBridge(QObject):
         activeImages — never retryTurn or provider data."""
         keep = ("mine", "body", "caption", "pictures", "parts", "thinking", "expanded",
                 "error", "usage", "files", "courseRecords", "activeImages", "invocations",
-                "interrupted", "replyImages")
+                "interrupted", "replyImages", "hidden")
         out = {key: message[key] for key in keep if key in message and message[key] not in (None, "", [], {})}
         if "mine" in message:
             out["mine"] = bool(message["mine"])
@@ -861,7 +861,7 @@ class ChatBridge(QObject):
         sessions = getattr(self, "_sessions", None)
         if sessions is None:
             return "Saved chats are unavailable."
-        messages = sessions.load_messages(chat_id)
+        messages = [m for m in sessions.load_messages(chat_id) if not m.get("hidden")]
         meta = {}
         for row in sessions.list_chats():
             if row["id"] == chat_id:
@@ -1620,7 +1620,7 @@ class ChatBridge(QObject):
             if flow is not None:
                 tools.extend(agentmod.mcp_tools(
                     flow, self.noteFile, self._turn_images.extend,
-                    lambda: bool(memory.opened - {"root"}) or "read_document" in agent.used))
+                    lambda: bool(memory.opened - {"root"}) or "read_document" in agent.used or bool(turn.get("guide"))))
                 flow.guard_haystack = lambda: "\n".join(
                     str(m.get("content", "")) for m in turn["messages"] + agent.transcript
                     if m.get("role") in ("user", "tool"))

@@ -168,6 +168,9 @@ Item {
         pane.flushPartial()
         const i = app.pendingChat
         if (i < 0) return
+        const turn = pendingTurn, next = usage.nextGuides || []
+        usage = Object.assign({}, usage)
+        delete usage.nextGuides
         const messages = app.chats[i].messages.slice()
         const empty = !app.partial.trim()
         const limited = usage.done_reason === "length"
@@ -218,6 +221,22 @@ Item {
                 Qt.callLater(() => { if (!thread.autoFollow) thread.contentY = keepY })
             })
         }
+        if (next.length && !error && turn && app.chats[i])
+            continueTurn(i, turn, next)
+    }
+    // A later part of a multi-part request: like a follow-up message, but its guide is already written.
+    function continueTurn(i, turn, guides) {
+        const ask = (guides[0].match(/^\s*Request:\s*(.+)$/m) || [])[1] || "Continue with the next part."
+        const messages = app.chats[i].messages.slice()
+        const reply = messages[messages.length - 1].body
+        messages.push({mine: true, hidden: true, body: ask, pictures: []})  // starts the part; never shown or sent again
+        app.updateChat({messages}, i)
+        if (app.chats[i].id)
+            localChat.saveMessages(app.chats[i].id, messages.length - 1, [messages[messages.length - 1]])
+        startTurn(Object.assign({}, turn, {chatIndex: i,
+            files: [], guide: guides[0], nextGuides: guides.slice(1),
+            messages: turn.messages.concat({role: "assistant", content: reply}, {role: "user", content: ask})
+        }))
     }
     Connections {
         target: typeof localChat === "undefined" ? null : localChat
@@ -341,16 +360,17 @@ Item {
         // A scripted preview never becomes history. A stopped or failed request
         // does: the model sees what was asked and any partial reply, marked unfinished.
         for (let i = 1; i < messages.length; i += 2) {
-            if (messages[i].usage && !messages[i].error) {
-                if (activeLive && i - 1 === active.index) activeHistoryPos = history.length
-                history.push({role: "user", content: messages[i-1].body},
-                             {role: "assistant", content: messages[i].body})
-            } else if (messages[i].error) {
-                const partial = String(messages[i].body || "").slice(0, 1500)
-                history.push({role: "user", content: messages[i-1].body},
-                             {role: "assistant", content: (partial ? partial + "\n\n" : "")
-                                 + "[This reply did not finish: " + String(messages[i].error).slice(0, 160) + "]"})
+            const ok = messages[i].usage && !messages[i].error
+            if (!ok && !messages[i].error) continue
+            const body = String(messages[i].body || "")
+            const reply = ok ? body : (body ? body.slice(0, 1500) + "\n\n" : "")
+                + "[This reply did not finish: " + String(messages[i].error).slice(0, 160) + "]"
+            if (messages[i-1].hidden && history.length) {  // a later part: its reply joins the previous one
+                history[history.length - 1].content += "\n\n" + reply
+                continue
             }
+            if (ok && activeLive && i - 1 === active.index) activeHistoryPos = history.length
+            history.push({role: "user", content: messages[i-1].body}, {role: "assistant", content: reply})
         }
         const tail = history.slice(-12)
         if (activeLive) {
@@ -398,7 +418,7 @@ Item {
         pendingTurn = turn
         liveThinking.expanded = false
         liveInvocations = []
-        app.pendingChat = app.current
+        app.pendingChat = turn.chatIndex
         app.lastError = ""
         app.partial = ""
         pane.partialQueue = ""
@@ -407,7 +427,7 @@ Item {
         localChat.send(turn)
     }
     function retry() {
-        const turn = Object.assign({}, app.chat.retryTurn, {think: app.modelSettings.effort})
+        const turn = Object.assign({}, app.chat.retryTurn, {think: app.modelSettings.effort, chatIndex: app.current})
         app.updateChat({messages: app.chat.messages.slice(0, -1), retryTurn: null})
         startTurn(turn)
     }
@@ -606,6 +626,7 @@ Item {
                 Column {
                     required property var modelData
                     required property int index
+                    visible: !modelData.hidden
                     width: content.width; spacing: 11
                     Student { visible: modelData.mine; message: modelData.caption !== undefined ? modelData.caption : modelData.body; pictures: modelData.pictures || [] }
                     TutorLabel { visible: !modelData.mine }

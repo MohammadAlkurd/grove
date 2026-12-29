@@ -8,6 +8,7 @@ import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QT_QUICK_BACKEND", "software")
@@ -73,13 +74,15 @@ class AgentTest(unittest.TestCase):
         self.server.shutdown()
         self.tmp.cleanup()
 
-    def run_turn(self, script, question="hi", mode="normal", native=True, shelf=None, course=False):
+    def run_turn(self, script, question="hi", mode="normal", native=True, shelf=None, course=False, guide=""):
+        if getattr(self, "server", None):
+            self.server.shutdown()
         self.server = make_server(list(script), self.written)
         self.bridge.setCourseEnabled(0, course, {}, "demo")
         self.bridge.send({"provider": {"api": "openai", "port": self.server.server_port}, "model": "demo",
                           "mode": mode, "context": "{}", "files": [], "nativeTools": native,
                           "shelf": shelf or [], "chatIndex": 0,
-                          "messages": [{"role": "user", "content": question}]})
+                          "guide": guide, "messages": [{"role": "user", "content": question}]})
         deadline = time.time() + 20
         while not (self.result or self.errors) and time.time() < deadline:
             APP.processEvents()
@@ -101,6 +104,17 @@ class AgentTest(unittest.TestCase):
         self.assertNotIn("tools", plan)
         self.assertIn("GUIDE: ask one question", self.system(step))
         self.assertNotIn("PLANNER-SECRET", json.dumps(step))
+
+    def test_planner_splits_request_into_parts(self):
+        self.run_turn([{"text": "Write the summary.\n---\nMake a PDF of the summary."}, {"text": "Summary"}])
+        self.assertEqual(self.result[0]["nextGuides"], ["Make a PDF of the summary."])
+        self.assertIn("do not do them yourself:\nMake a PDF", self.system(self.written[1]))
+        self.result.clear()
+        self.written.clear()
+        self.run_turn([{"text": "PDF done"}], guide="Make a PDF of the summary.")
+        self.assertEqual(len(self.written), 1)  # no planner call for a later part
+        self.assertIn("Make a PDF of the summary.", self.system(self.written[0]))
+        self.assertEqual(self.result[0]["nextGuides"], [])
 
     def test_long_document_read_in_bounded_groups(self):
         book = Path(self.tmp.name) / "chapter4.txt"
@@ -174,6 +188,14 @@ class AgentTest(unittest.TestCase):
         self.assertNotIn("Goal", [n["title"] for n in self.memory.children("root")])
         chat.approve()
         self.assertIn("Goal", [n["title"] for n in self.memory.children("root")])
+
+
+class TextCallTest(unittest.TestCase):
+    def test_text_call_keeps_single_quoted_latex(self):
+        from desktop.agent import Agent
+        text = "<|tool_call>call:make_pdf{source: '\\section*{A}\n\\(a \\mid b\\) it\\'s',title: 'T'}<tool_call|>"
+        call = Agent._text_call(SimpleNamespace(tools={"make_pdf": {}}), text)
+        self.assertEqual(call["arguments"], {"source": "\\section*{A}\n\\(a \\mid b\\) it's", "title": "T"})
 
 
 if __name__ == "__main__":
