@@ -863,20 +863,7 @@ FocusScope {
                         clip: true
                         boundsBehavior: Flickable.StopAtBounds
                         flickableDirection: shelf.zoom > 1.001 ? Flickable.HorizontalAndVerticalFlick : Flickable.VerticalFlick
-                        WheelHandler {
-                            // plain wheel: scroll manually and always accept. The
-                            // flickable must never see the event (it would double
-                            // scroll), and trackpads report pixel-only deltas that
-                            // the flickable does not handle at all
-                            acceptedModifiers: Qt.NoModifier
-                            onWheel: event => {
-                                const dy = event.angleDelta.y !== 0 ? event.angleDelta.y * 0.4 : event.pixelDelta.y
-                                if (dy === 0) { event.accepted = true; return }
-                                const maxY = Math.max(0, pdfFlick.contentHeight - pdfFlick.height)
-                                pdfFlick.contentY = Math.max(0, Math.min(maxY, pdfFlick.contentY - dy))
-                                event.accepted = true
-                            }
-                        }
+                        WheelScroll { flick: pdfFlick }
                         PinchHandler {
                             target: null
                             grabPermissions: PointerHandler.TakeOverForbidden
