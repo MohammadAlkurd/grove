@@ -42,8 +42,7 @@ def loose_json(text):
         elif text[i:i + 1] == "'":
             j = i
             while (j := text.find("'", j + 1)) > 0:
-                if text[j - 1] != "\\":
-                    yield text[i + 1:j].replace("\\'", "'"), j + 1
+                yield text[i + 1:j].replace("\\'", "'"), j + 1
         elif m := TOKEN.match(text, i):
             try:
                 yield json.loads(m[0]), m.end()
