@@ -200,6 +200,9 @@ class TextCallTest(unittest.TestCase):
         self.assertEqual(call["arguments"], {"title": "T", "n": "x"})
         call = Agent._text_call(SimpleNamespace(tools={"f": {}}), "call:f{c:[{id:'w',text:'it's'}],s:['x', 'y']}")
         self.assertEqual(call["arguments"], {"c": [{"id": "w", "text": "it's"}], "s": ["x", "y"]})
+        call = Agent._text_call(SimpleNamespace(tools={"f": {}}),
+                                "call:f{src: '\\texttt{['yes']}', s: ['x', 2, 'y'], 'max-tokens': 3}")
+        self.assertEqual(call["arguments"], {"src": "\\texttt{['yes']}", "s": ["x", 2, "y"], "max-tokens": 3})
 
 
 if __name__ == "__main__":
