@@ -352,11 +352,13 @@ class Agent(QObject):
                     return {"name": native[1], "arguments": {k.arg: ast.literal_eval(k.value) for k in node.keywords}}
                 except (SyntaxError, ValueError):
                     return None
-            # single-quoted values are raw text (LaTeX backslashes stay as written); a quote ends the value
-            # only before , } or :, so apostrophes like "Fermat's" stay inside it
-            raw = re.sub(r'"(?:[^"\\]|\\.)*"|\'((?:[^\'\\]|\\.|\'(?!\s*[,}:]))*)\'|([{,]\s*)([A-Za-z_]\w*)\s*:',
-                         lambda m: json.dumps(m[1].replace("\\'", "'"), ensure_ascii=False) if m[1] is not None
-                         else f'{m[2]}"{m[3]}":' if m[3] else m[0], raw, flags=re.S)
+            # single-quoted values are raw text (LaTeX backslashes stay as written). A quote ends a value only
+            # before the next item or a closing bracket, so "Fermat's" or "The 'why':" stay inside it.
+            stop = r"""\s*(?:[]}]\s*(?:[]},]|\Z)|,\s*(?:['"]|[A-Za-z_]\w*\s*:))"""
+            raw = re.sub(r'"(?:[^"\\]|\\.)*"|([{,]\s*)\'?([A-Za-z_]\w*)\'?\s*:'
+                         r"|'((?:[^'\\]|\\.|'(?!" + stop + r"))*)'(?=" + stop + ")",
+                         lambda m: f'{m[1]}"{m[2]}":' if m[2] else json.dumps(m[3].replace("\\'", "'"), ensure_ascii=False)
+                         if m[3] is not None else m[0], raw, flags=re.S)
             body = '{"tool": ' + json.dumps(native[1]) + ', "arguments": ' + raw + "}"
         try:
             data = json.loads(body)

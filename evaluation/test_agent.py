@@ -193,11 +193,13 @@ class AgentTest(unittest.TestCase):
 class TextCallTest(unittest.TestCase):
     def test_text_call_keeps_single_quoted_latex(self):
         from desktop.agent import Agent
-        text = "<|tool_call>call:make_pdf{source: '\\section*{A}\n\\(a \\mid b\\) it\\'s Fermat's',title: 'T'}<tool_call|>"
+        text = "<|tool_call>call:make_pdf{source: '\\section*{A}\n\\(a \\mid b\\) it\\'s Fermat's\nThe 'why': x',title: 'T'}<tool_call|>"
         call = Agent._text_call(SimpleNamespace(tools={"make_pdf": {}}), text)
-        self.assertEqual(call["arguments"], {"source": "\\section*{A}\n\\(a \\mid b\\) it's Fermat's", "title": "T"})
+        self.assertEqual(call["arguments"], {"source": "\\section*{A}\n\\(a \\mid b\\) it's Fermat's\nThe 'why': x", "title": "T"})
         call = Agent._text_call(SimpleNamespace(tools={"make_pdf": {}}), "call:make_pdf{'title': 'T', 'n': 'x'}")
         self.assertEqual(call["arguments"], {"title": "T", "n": "x"})
+        call = Agent._text_call(SimpleNamespace(tools={"f": {}}), "call:f{c:[{id:'w',text:'it's'}],s:['x', 'y']}")
+        self.assertEqual(call["arguments"], {"c": [{"id": "w", "text": "it's"}], "s": ["x", "y"]})
 
 
 if __name__ == "__main__":
