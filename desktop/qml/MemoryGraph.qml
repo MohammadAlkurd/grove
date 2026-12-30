@@ -479,16 +479,22 @@ Column {
     property string newKind: "note"
     property bool confirmDelete: false
     property string editError: ""
+    property string editTitle: ""
     readonly property bool fixedNode: ["root", "pinned", "skills"].includes(selected) || selected.startsWith("pin:")
     function startEdit(mode) {
         editing = mode; editError = ""; confirmDelete = false
-        titleField.text = mode === "edit" ? (selectedNode.title || "") : ""
+        editTitle = mode === "edit" ? (selectedNode.title || "") : ""
+        titleField.text = editTitle
         bodyField.text = mode === "edit" ? (selectedNode.text || "") : ""
     }
     function saveEdit() {
         const op = editing === "add"
             ? {op: "create", id: "new1", parent: selected, kind: newKind, title: titleField.text.trim(), text: bodyField.text}
-            : {op: "edit", id: selected, title: titleField.text.trim(), text: bodyField.text, original: selectedNode.text || ""}
+            : {op: "edit", id: selected, text: bodyField.text, original: selectedNode.text || ""}
+        if (editing === "edit" && titleField.text.trim() !== editTitle) {
+            op.title = titleField.text.trim()
+            op.originalTitle = editTitle
+        }
         editError = localChat.changeMemory(op)
         if (!editError) editing = ""
     }
