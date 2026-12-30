@@ -82,7 +82,7 @@ def run_helper(bridge, line=""):
 class McpFlow(QObject):
     changed = Signal()
 
-    def __init__(self, bridge, worker):
+    def __init__(self, bridge):
         super().__init__(bridge)
         self.bridge, self.turn, self.invocations = bridge, None, []
         self.specs, self.pending, self.phase = [], None, ""

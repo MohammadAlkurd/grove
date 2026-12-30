@@ -1,5 +1,5 @@
 #!/bin/sh
-# Lint, build the worker and run every test with a fresh config, so local settings can't change results.
+# Lint and run every test with a fresh config, so local settings can't change results.
 # Extra arguments go to unittest, e.g. scripts/check.sh -k Memory
 set -e
 cd "$(dirname "$0")/.."
@@ -10,8 +10,6 @@ if $PY -m ruff --version >/dev/null 2>&1; then
 else
     echo "ruff is not installed, skipping lint (pip install ruff)"
 fi
-cargo build --quiet --locked  # the tests run target/debug/grove-chat, which cargo test doesn't rebuild
-cargo test --quiet --locked
 XDG_CONFIG_HOME="$(mktemp -d)"  # a failed mktemp must stop here, not fall back to the real config
 export XDG_CONFIG_HOME QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software
 trap 'rm -rf "$XDG_CONFIG_HOME"' EXIT

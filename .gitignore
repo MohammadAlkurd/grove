@@ -1,5 +1,4 @@
 # builds and environments
-/target/
 /node_modules/
 /.runtime/
 /.venv-mcp/

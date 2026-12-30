@@ -7,7 +7,7 @@ if ! python3 -c 'import sys; raise SystemExit(sys.version_info < (3, 11))' 2>/de
     exit 1
 fi
 missing=""
-for tool in python3 cargo node npm; do
+for tool in python3 node npm; do
     command -v "$tool" >/dev/null 2>&1 || missing="$missing $tool"
 done
 if [ -n "$missing" ]; then
@@ -22,7 +22,6 @@ if ! python3 -c 'import PySide6, cryptography, jsonschema, referencing' 2>/dev/n
 fi
 [ -d .venv-mcp ] || python3 -m venv .venv-mcp
 .venv-mcp/bin/pip install --quiet -r requirements-mcp.txt
-cargo build --quiet --locked --jobs 2
 for tool in bwrap pdflatex; do
     command -v "$tool" >/dev/null 2>&1 || echo "Optional: install $tool to create PDFs."
 done

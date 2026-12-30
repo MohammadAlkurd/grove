@@ -9,14 +9,17 @@ the learner clicks Apply.
 import ast
 import json
 import re
+import socket
+import threading
 import time
+from collections import deque
 from pathlib import Path
 
 import jsonschema
 from referencing import Registry
-from PySide6.QtCore import QObject, QProcess, Property, Signal, Slot
+from PySide6.QtCore import QObject, Property, Signal, Slot
 
-from desktop import books
+from desktop import books, worker
 from desktop.provider_errors import sanitize
 
 PROMPTS = Path(__file__).resolve().parent.parent / "prompts"
@@ -260,6 +263,52 @@ def parse_call(text, tools):
     return None
 
 
+class Call(QObject):
+    """One worker call on a background thread. `ready` fires when events are
+    waiting in `events`; `ended` fires once with "" or the error text."""
+    ready = Signal()
+    ended = Signal(str)
+
+    def __init__(self, parent, query, models=False):
+        super().__init__(parent)
+        self.query, self.models, self.events = query, models, deque()
+        self.stopped, self._sockets = False, []
+
+    def start(self):
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def stop(self):
+        self.stopped = True
+        for sock in self._sockets:
+            self._close(sock)
+
+    def _hold(self, sock):
+        self._sockets.append(sock)
+        if self.stopped:
+            self._close(sock)
+
+    @staticmethod
+    def _close(sock):
+        try:
+            sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+
+    def _emit(self, signal, *args):
+        try:
+            signal.emit(*args)
+        except RuntimeError:  # the receiver was deleted after a stop
+            self.stop()
+
+    def _run(self):
+        def push(event):
+            self.events.append(event)
+            if len(self.events) == 1:  # a single wakeup drains every queued event
+                self._emit(self.ready)
+        error = worker.run(self.query, push, self._hold, self.models)
+        self._emit(self.ended, error)
+
+
 class Agent(QObject):
     """One planner call, then model -> tool -> model until a plain-text reply."""
     delta = Signal(str)
@@ -269,9 +318,9 @@ class Agent(QObject):
     finished = Signal("QVariantMap")
     failed = Signal(str)
 
-    def __init__(self, parent, worker, turn, tools, *, mode="normal", extra="", context="", steps=None):
+    def __init__(self, parent, turn, tools, *, mode="normal", extra="", context="", steps=None):
         super().__init__(parent)
-        self.worker, self.turn, self.mode = str(worker), turn, mode
+        self.turn, self.mode = turn, mode
         self.tools = {t["name"]: t for t in tools}
         self.extra, self.context = extra, context
         self.empty = 0
@@ -279,7 +328,7 @@ class Agent(QObject):
         self.steps = steps if steps is not None else []
         self.transcript, self.guide, self.thought, self.used = [], "", "", set()
         self.next = [str(g) for g in turn.get("nextGuides") or []]  # guides for later parts of the request
-        self.process, self.stopped, self.count = None, False, 0
+        self.call, self.stopped, self.count = None, False, 0
         self.last_failure = None  # (call, error, warned) of the previous call if it failed
 
     def start(self):
@@ -295,8 +344,8 @@ class Agent(QObject):
 
     def stop(self):
         self.stopped = True
-        if self.process is not None and self.process.state() != QProcess.NotRunning:
-            self.process.kill()
+        if self.call is not None:
+            self.call.stop()
 
     def _planned(self, entry, text, event):
         guides = [g.strip()[:4000] for g in re.split(r"^\s*---+\s*$", text, flags=re.M) if g.strip()] or [""]
@@ -357,19 +406,14 @@ class Agent(QObject):
         if self.turn.get("think") is not None:
             wire["think"] = self.turn["think"]
         state = {"text": "", "sent": 0, "hold": None, "event": None}
-        process = self.process = QProcess(self)
-        process.readyReadStandardOutput.connect(lambda: self._read(process, entry, state, stream))
-        process.finished.connect(lambda *_: self._done(process, entry, state, on_done))
-        process.start(self.worker, [])
-        process.write(json.dumps(wire, ensure_ascii=False).encode("utf-8"))
-        process.closeWriteChannel()
+        call = self.call = Call(self, wire)
+        call.ready.connect(lambda: self._read(call, entry, state, stream))
+        call.ended.connect(lambda error: self._done(call, entry, state, on_done, error))
+        call.start()
 
-    def _read(self, process, entry, state, stream):
-        while process.canReadLine():
-            try:
-                event = json.loads(bytes(process.readLine()))
-            except ValueError:
-                continue
+    def _read(self, call, entry, state, stream):
+        while call.events:
+            event = call.events.popleft()
             if event.get("thinking"):
                 entry["thinking"] += event["thinking"]
                 self.thinking.emit(event["thinking"])
@@ -384,18 +428,17 @@ class Agent(QObject):
                 state["event"] = event
         self.changed.emit()
 
-    def _done(self, process, entry, state, on_done):
-        self._read(process, entry, state, False)
-        process.deleteLater()
-        if self.process is process:
-            self.process = None
+    def _done(self, call, entry, state, on_done, error):
+        self._read(call, entry, state, False)
+        call.deleteLater()
+        if self.call is call:
+            self.call = None
         entry["running"] = False
         entry["ms"] = int((time.monotonic() - entry.pop("t0")) * 1000)
         if self.stopped:
             return
         if state["event"] is None:
-            stderr = bytes(process.readAllStandardError()).decode(errors="replace")
-            entry["error"] = entry["summary"] = sanitize(stderr or "worker failed",
+            entry["error"] = entry["summary"] = sanitize(error or "worker failed",
                                                          bool(self.turn["provider"].get("cloud")))
             self.changed.emit()
             return self.failed.emit(entry["error"])
@@ -528,9 +571,9 @@ class MemoryChat(QObject):
     changed = Signal()
     progressChanged = Signal()
 
-    def __init__(self, bridge, memory, worker):
+    def __init__(self, bridge, memory):
         super().__init__(bridge)
-        self._bridge, self._memory, self._worker = bridge, memory, worker
+        self._bridge, self._memory = bridge, memory
         self._messages, self._steps, self._agent, self._staged = [], [], None, None
         self._error, self._session_cloud = "", ""
 
@@ -569,7 +612,7 @@ class MemoryChat(QObject):
         turn = {"provider": provider, "model": str(model), "think": think, "nativeTools": bool(native_tools),
                 "messages": history + [{"role": "user", "content": request}]}
         tools = MemoryTools(self._memory, lambda *staged: setattr(self, "_staged", staged)).tools()
-        agent = self._agent = Agent(self, self._worker, turn, tools, mode="memory",
+        agent = self._agent = Agent(self, turn, tools, mode="memory",
                                     extra=prompt("agent_memory.txt"), steps=self._steps)
 
         def text(piece):
