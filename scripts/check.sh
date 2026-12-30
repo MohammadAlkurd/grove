@@ -12,6 +12,7 @@ else
 fi
 cargo build --quiet --locked  # the tests run target/debug/grove-chat, which cargo test doesn't rebuild
 cargo test --quiet --locked
-export XDG_CONFIG_HOME="$(mktemp -d)" QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software
+XDG_CONFIG_HOME="$(mktemp -d)"  # a failed mktemp must stop here, not fall back to the real config
+export XDG_CONFIG_HOME QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software
 trap 'rm -rf "$XDG_CONFIG_HOME"' EXIT
 $PY -m unittest discover -s evaluation -t . -p 'test_*.py' "$@"
