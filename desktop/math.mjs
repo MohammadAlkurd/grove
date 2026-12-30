@@ -14,8 +14,9 @@ mathjax.asyncLoad = () => {}  // every font file is bundled in
 mathjax.asyncIsSynchronous = true
 const adaptor = liteAdaptor()
 RegisterHTMLHandler(adaptor)
+const texInput = new TeX({packages: ['base', 'ams'], maxMacros: 500, maxBuffer: 8192})
 const doc = mathjax.document('', {
-    InputJax: new TeX({packages: ['base', 'ams'], maxMacros: 500, maxBuffer: 8192}),
+    InputJax: texInput,
     OutputJax: new SVG({fontCache: 'none', linebreaks: {inline: false}})
 })
 doc.outputJax.font.loadDynamicFilesSync()
@@ -41,6 +42,7 @@ function formula(source, tex, display) {
 // Ignore code, skip a lone "$$", and don't pair currency amounts such as "$5 and $10".
 const tokens = /```[\s\S]*?(?:```|$)|`[^`\n]*`|\\\$|\\\[([\s\S]+?)\\\]|\\\(([\s\S]+?)\\\)|\$\$([\s\S]+?)\$\$|\$\$|\$((?:\\\$|[^$`\n])+?)\$(?![\d$])/g
 globalThis.groveMath = function (text) {
+    texInput.reset()  // forget \label names from earlier text
     const parts = []
     let offset = 0
     tokens.lastIndex = 0

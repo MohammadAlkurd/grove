@@ -36,6 +36,12 @@ class TypesetTest(unittest.TestCase):
         self.assertEqual(plain, [])
         self.assertEqual(money, [])
 
+    def test_labels_do_not_carry_over_between_texts(self):
+        text = r"See \(\eqref{sum}\): \[\begin{equation}\label{sum} a+b \end{equation}\]"
+        first, again = self.typeset(text, text)
+        self.assertEqual(first, again)
+        self.assertEqual(len([part for part in again if "svg" in part]), 2)
+
 
 if __name__ == "__main__":
     unittest.main()
