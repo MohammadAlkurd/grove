@@ -92,8 +92,8 @@ With a local model, nothing leaves the machine unless the learner approves an on
 | `evaluation/` | Agent-loop tests |
 
 ```sh
-cargo test
-QT_QPA_PLATFORM=offscreen python3 -m unittest discover -s evaluation -t . -p 'test_*.py'
+scripts/check.sh            # lint, build the worker, run all tests (~15 s)
+scripts/check.sh -k Memory  # only tests whose name matches
 ```
 
 ## License
