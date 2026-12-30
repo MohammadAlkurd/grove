@@ -24,7 +24,7 @@ learner message
 
 - Normal, Teach and Guide modes, each a short prompt in `prompts/`.
 - Course memory: an editable graph of notes, pinned preferences and skills. The model can only *stage* changes; nothing is written until the learner clicks Apply.
-- Skills: short procedures saved in memory. Their titles and "use when" lines are listed to the planner, and the agent opens the full skill only when one matches.
+- Skills: short procedures saved in memory. Saved memory is listed to the planner and agent as a tree of folders, notes and skills, each with the first line of its text; they open whatever may help, even a loosely related folder, and follow any skill they open.
 - Per-chat PDFs and text files, cited by page.
 - MCP tools (web search, image search, PDF creation, or any stdio/HTTP server) with per-call consent.
 - Live LaTeX rendering while the answer streams.
@@ -49,12 +49,12 @@ Testing so far is single-run, hands-on checks, mostly with **Gemma 4 26B A4B on 
 - **Skill from memory.** A saved "Wikipedia lookups" skill was opened first and its citation format followed, but only after the planner was told to check skills. Without that line it was ignored.
 - **Native tool calls** also worked with Llama 3.3 on Cloudflare.
 
-Automated tests are deliberately small: 6 agent-loop tests with a fake provider, plus 15 Rust worker tests.
+Automated tests are deliberately small: agent-loop and parser tests with a fake provider, plus Rust worker tests.
 
 ## Limitations
 
 - **Single runs, mostly one model.** Behaviour on other models is largely untested, and results can vary between runs.
-- **Weak tool calling in small models.** Gemma sometimes returns an empty reply or writes its tool call as text. Grove re-asks for a JSON call and parses text calls, which costs extra steps.
+- **Weak tool calling in small models.** Gemma sometimes returns an empty reply or writes its tool call as text. Grove re-asks for a JSON call and parses text calls, which costs extra steps. (Many "empty" Gemma replies on Cloudflare were real native calls numbered from index 2, which Grove dropped; the worker now takes the first call at any index.)
 - **Context grows within a turn.** Tool results, pages and fetched pictures stay in context until the answer. There is no summarisation yet.
 - **External services are unreliable.** Wikimedia Commons search is often busy, the Exa web search rejected requests in testing, and the `wikipedia-mcp` server was rate-limited by Wikipedia.
 - **Prompt-dependent behaviour.** Stopping after failures and opening skills both rely on one-line prompt rules, not on code enforcement.

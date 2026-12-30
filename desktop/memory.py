@@ -460,8 +460,8 @@ class PinnedMemory:
         except (OSError, sqlite3.Error):
             return None
 
-    def graph_map(self, *, skill_hints=False):
-        """Local graph of reachable nodes. Only explicit skill headers can become catalog hints."""
+    def graph_map(self, *, about=False):
+        """Local graph of reachable nodes; with about, each node also has the first line of its text."""
         if self._broken():
             return {"nodes": [], "edges": []}
         try:
@@ -472,9 +472,8 @@ class PinnedMemory:
                          SELECT 'root' UNION
                          SELECT e.child FROM edges e JOIN reach r ON e.parent=r.id)
                        SELECT n.id, n.title, n.kind,
-                              CASE WHEN ? AND n.kind='skill' AND n.content LIKE 'Use when:%'
-                                   THEN substr(n.content, 10, 140) END
-                       FROM nodes n JOIN reach r ON n.id=r.id""", (skill_hints,)).fetchall()
+                              CASE WHEN ? THEN substr(ltrim(n.content), 1, 300) END
+                       FROM nodes n JOIN reach r ON n.id=r.id""", (about,)).fetchall()
                 edges = db.execute(
                     """WITH RECURSIVE reach(id) AS (
                          SELECT 'root' UNION
@@ -482,10 +481,12 @@ class PinnedMemory:
                        SELECT e.parent, e.child FROM edges e
                        WHERE e.parent IN (SELECT id FROM reach) AND e.child IN (SELECT id FROM reach)""").fetchall()
                 nodes = []
-                for node_id, title, kind, hint in rows:
+                for node_id, title, kind, text in rows:
                     node = {"id": node_id, "title": title, "kind": kind}
-                    if hint:
-                        node["when"] = hint.splitlines()[0].strip()
+                    lines = (text or "").strip().splitlines()
+                    if lines:  # mark a cut line or hidden text so a partial line is not read as the whole record
+                        more = len(lines[0]) > 120 or len(lines) > 1 or len(text) >= 300
+                        node["about"] = lines[0][:120].rstrip() + (" …" if more else "")
                     nodes.append(node)
                 return {"nodes": nodes,
                         "edges": [{"parent": e[0], "child": e[1]} for e in edges]}
