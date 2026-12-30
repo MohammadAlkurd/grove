@@ -74,7 +74,8 @@ class AgentTest(unittest.TestCase):
         self.server.shutdown()
         self.tmp.cleanup()
 
-    def run_turn(self, script, question="hi", mode="normal", native=True, shelf=None, course=False, guide=""):
+    def run_turn(self, script, question="hi", mode="normal", native=True, shelf=None, course=False, guide="",
+                 expect_error=False):
         if getattr(self, "server", None):
             self.server.shutdown()
         self.server = make_server(list(script), self.written)
@@ -87,6 +88,8 @@ class AgentTest(unittest.TestCase):
         while not (self.result or self.errors) and time.time() < deadline:
             APP.processEvents()
             time.sleep(0.01)
+        if expect_error:
+            return self.errors
         self.assertFalse(self.errors, self.errors)
         self.assertTrue(self.result, "turn never finished")
         return "".join(self.text)
@@ -157,6 +160,14 @@ class AgentTest(unittest.TestCase):
         script = [{"text": "plan"}, {"call": ("memory_read", {"ids": "root"})}, {"text": "ok"}]
         self.run_turn(script, course=True)
         self.assertIn("Invalid arguments", self.written[2]["messages"][-1]["content"])
+
+    def test_repeated_failed_call_is_refused_once_then_ends_turn(self):
+        bad = {"call": ("memory_read", {"ids": "root"})}
+        errors = self.run_turn([{"text": "plan"}, bad, bad, bad], course=True, expect_error=True)
+        warning = self.written[3]["messages"][-1]["content"]
+        self.assertIn("same as your last one, which failed: Invalid arguments", warning)
+        self.assertEqual(len(self.written), 4)
+        self.assertIn("kept repeating a memory_read call that failed: Invalid arguments", errors[0])
 
     def test_json_fallback_calls_tool_without_showing_json(self):
         book = Path(self.tmp.name) / "notes.txt"

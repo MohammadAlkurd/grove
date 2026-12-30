@@ -173,7 +173,7 @@ class MemoryTools:
     def change(self, args, done):
         result = self.memory.prepare(args["changes"], self.opened, self.head)
         if "error" in result:
-            return done("Rejected; nothing was staged. " + result["error"])
+            return done("Rejected; nothing was staged. " + result["error"], failed=True)
         self.stage(list(args["changes"]), set(self.opened), result["head"], result["review"],
                    str(args.get("summary", ""))[:400])
         done("Staged for review. Nothing is saved until the learner clicks Apply.")
@@ -216,9 +216,9 @@ def mcp_tools(flow, note_file, note_images, notes_open):
                                                        for f in result["files"])
                                 + ". The learner sees a download card.")
                 if result.get("declined"):
-                    return done("The learner declined this call. Do not retry it.")
+                    return done("The learner declined this call. Do not retry it.", failed=True)
                 if result.get("error"):
-                    return done("Failed: " + str(result["error"]))
+                    return done("Failed: " + str(result["error"]), failed=True)
                 images = result.get("images") or []
                 note_images(images)
                 shown = "; ".join(i.get("title") or i.get("source") or "picture" for i in images)
@@ -277,6 +277,7 @@ class Agent(QObject):
         self.transcript, self.guide, self.thought, self.used = [], "", "", set()
         self.next = [str(g) for g in turn.get("nextGuides") or []]  # guides for later parts of the request
         self.process, self.stopped, self.count = None, False, 0
+        self.last_failure = None  # (call, error, warned) of the previous call if it failed
 
     def start(self):
         if self.turn.get("guide"):  # a later part of the request: the planner already wrote its guide
@@ -432,6 +433,11 @@ class Agent(QObject):
                 args = json.loads(args or "{}")
             except ValueError:
                 pass
+        key = json.dumps([name, args], sort_keys=True, default=str)
+        repeat = self.last_failure if self.last_failure and self.last_failure[0] == key else None
+        if repeat and repeat[2]:
+            entry["error"] = entry["summary"] = f"{name} repeated after failing"
+            return self.failed.emit(f"The model kept repeating a {name} call that failed: {repeat[1][:300]}")
         call_id = f"call_{len(self.transcript)}"
         if self.native:
             self.transcript.append({"role": "assistant", "content": text,
@@ -445,11 +451,12 @@ class Agent(QObject):
         self.changed.emit()
         finished = []
 
-        def done(result, images=()):
+        def done(result, images=(), failed=False):
             if finished or self.stopped:
                 return
             finished.append(True)
             result = str(result)[:RESULT_CHARS]
+            self.last_failure = (key, repeat[1] if repeat else result, bool(repeat)) if failed or repeat else None
             entry["summary"] += " → " + result.splitlines()[0][:120] if result else ""
             if self.native:
                 self.transcript.append({"role": "tool", "tool_call_id": call_id, "name": name, "content": result})
@@ -461,22 +468,25 @@ class Agent(QObject):
             self.changed.emit()
             self._step()
 
+        if repeat:
+            return done(f"This call is the same as your last one, which failed: {repeat[1]}\n"
+                        "Change the arguments or do something else. Sending it again ends the turn.", failed=True)
         spec = self.tools.get(name)
         if spec is None:
-            return done(f"Unknown tool {name}. Available: {', '.join(self.tools)}.")
+            return done(f"Unknown tool {name}. Available: {', '.join(self.tools)}.", failed=True)
         try:  # an empty registry: schema $refs never trigger network fetches
             validator = jsonschema.Draft202012Validator(spec["input_schema"], registry=Registry())
             problem = next(validator.iter_errors(args), None)
         except Exception:
-            return done(f"{name} has a tool schema Grove cannot check.")
+            return done(f"{name} has a tool schema Grove cannot check.", failed=True)
         if problem:
             where = "/".join(map(str, problem.absolute_path))
             return done(f"Invalid arguments: {where + ': ' if where else ''}{problem.message}. "
-                        f"Call {name}({signature(spec)}).")
+                        f"Call {name}({signature(spec)}).", failed=True)
         try:
             spec["run"](args, done)
         except Exception as error:  # a tool bug must not hang the turn
-            done(f"The tool failed: {type(error).__name__}.")
+            done(f"The tool failed: {type(error).__name__}.", failed=True)
 
 
 class StagedChange(QObject):
