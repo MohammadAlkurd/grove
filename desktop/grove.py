@@ -28,7 +28,6 @@ from desktop.vault import Vault, VaultError
 DESKTOP = Path(__file__).resolve().parent
 ROOT = DESKTOP.parent
 MAIN_QML = DESKTOP / "qml/Main.qml"
-WORKER = ROOT / "target/debug/grove-chat"
 IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif"}
 
 
@@ -183,7 +182,7 @@ class ChatBridge(QObject):
         self._mcp_flow = None
         self._book_plan = None
         if memory is not None:
-            self._organizer = agentmod.MemoryChat(self, memory, WORKER)
+            self._organizer = agentmod.MemoryChat(self, memory)
             self._course = CourseFlags(self)
         self._vault_inbox = []
         self._vault_pending = 0
@@ -197,8 +196,7 @@ class ChatBridge(QObject):
         self._live_math = ""  # streaming prefix being typeset
         self._live_src = ""
         self.lookup_ids = count(1)
-        self.lookups = set()
-        self.lookup_clouds = {}
+        self.lookups = {}  # running model lookup -> its cloud
         self._session_keys = {}
         self._cf_account = ""
         self.paste_ids = count(1)
@@ -359,9 +357,9 @@ class ChatBridge(QObject):
         self._session_keys.pop(cloud, None)
         if cloud == "cloudflare":
             self._cf_account = ""
-        for process, process_cloud in list(self.lookup_clouds.items()):
-            if process_cloud == cloud and process.state() != QProcess.NotRunning:
-                process.kill()
+        for call, call_cloud in list(self.lookups.items()):
+            if call_cloud == cloud:
+                call.stop()
 
 
     def _provider(self, provider):
@@ -1508,31 +1506,19 @@ class ChatBridge(QObject):
     @Slot("QVariantMap", str, result=int)
     def lookup(self, provider, model):
         provider = self._provider(provider)
-        process = QProcess(self)
-        self.lookups.add(process)
-        self.lookup_clouds[process] = provider.get("cloud")
+        call = agentmod.Call(self, {"provider": provider, "model": model}, models=True)
+        self.lookups[call] = provider.get("cloud")
         key = next(self.lookup_ids)
 
-        def done():
-            self.lookups.discard(process)
-            self.lookup_clouds.pop(process, None)
-            try:
-                error = bytes(process.readAllStandardError()).decode(errors="replace").strip()
-                try:
-                    models = json.loads(bytes(process.readAllStandardOutput()))
-                except ValueError:
-                    models = []
-                    error = error or "Could not read model information."
-            except RuntimeError:
-                return  # teardown already destroyed the process object
+        def done(error):
+            if self.lookups.pop(call, False) is False:
+                return  # Grove closed meanwhile
+            models = call.events.popleft() if call.events and not error else []
             self.catalogReady.emit(key, models, error[:200])
-            delete_later(process)
+            call.deleteLater()
 
-        process.finished.connect(done)
-        process.errorOccurred.connect(lambda error: done() if error == QProcess.FailedToStart else None)
-        process.start(str(WORKER), ["--models"])
-        process.write(json.dumps({"provider": provider, "model": model}).encode())
-        process.closeWriteChannel()
+        call.ended.connect(done)
+        call.start()
         return key
 
 
@@ -1547,10 +1533,9 @@ class ChatBridge(QObject):
             capture.close()
         self._captures = {}
         self.typesetter.close()
-        for process in list(self.lookups):
-            if process.state() != QProcess.NotRunning:
-                process.kill()
-                process.waitForFinished(2000)
+        for call in self.lookups:
+            call.stop()
+        self.lookups = {}
 
     def _library_import_attachments(self, snapshot):
         """Images and text/markdown attachments join the library when the
@@ -1656,8 +1641,8 @@ class ChatBridge(QObject):
                 flow.guard_haystack = lambda: "\n".join(
                     str(m.get("content", "")) for m in turn["messages"] + agent.transcript
                     if m.get("role") in ("user", "tool"))
-            agent = self._agent = agentmod.Agent(self, WORKER, turn, tools, mode=mode,
-                                                 context="\n\n".join(notes), steps=self._turn_invocations)
+            agent = self._agent = agentmod.Agent(self, turn, tools, mode=mode,
+                                          context="\n\n".join(notes), steps=self._turn_invocations)
             agent.delta.connect(self._agent_delta)
             agent.reset.connect(self._agent_reset)
             agent.thinking.connect(self.thinkingDelta)
@@ -1670,7 +1655,7 @@ class ChatBridge(QObject):
             return begin()
         if self._mcp_flow is not None:
             self._mcp_flow.cancel()
-        flow = self._mcp_flow = McpFlow(self, WORKER)
+        flow = self._mcp_flow = McpFlow(self)
         flow.changed.connect(self.mcpActivityChanged)
         flow.discover(turn, self._turn_invocations, begin)
 

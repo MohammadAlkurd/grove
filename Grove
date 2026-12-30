@@ -1,11 +1,6 @@
 #!/bin/sh
 set -eu
 cd -- "$(dirname "$0")"
-if [ -x /usr/bin/cargo ]; then
-    PATH="/usr/bin:$PATH" /usr/bin/cargo build --quiet --locked --jobs 2
-else
-    cargo build --quiet --locked --jobs 2
-fi
 if [ -x .venv/bin/python ]; then
     exec .venv/bin/python -m desktop.grove
 fi

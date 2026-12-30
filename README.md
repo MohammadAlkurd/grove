@@ -49,7 +49,7 @@ Testing so far is single-run, hands-on checks, mostly with **Gemma 4 26B A4B on 
 - **Skill from memory.** A saved "Wikipedia lookups" skill was opened first and its citation format followed, but only after the planner was told to check skills. Without that line it was ignored.
 - **Native tool calls** also worked with Llama 3.3 on Cloudflare.
 
-Automated tests are deliberately small: agent-loop and parser tests with a fake provider, plus Rust worker tests.
+Automated tests are deliberately small: agent-loop and parser tests with a fake provider, plus provider request and stream tests.
 
 ## Limitations
 
@@ -62,7 +62,7 @@ Automated tests are deliberately small: agent-loop and parser tests with a fake 
 
 ## Install
 
-Requires Linux, Python 3.11+, Rust 1.85+, Node/npm (only to build), and a model server such as [Ollama](https://ollama.com) or a cloud API key.
+Requires Linux, Python 3.11+, Node/npm (only to build), and a model server such as [Ollama](https://ollama.com) or a cloud API key.
 
 ```sh
 scripts/setup.sh
@@ -87,12 +87,12 @@ With a local model, nothing leaves the machine unless the learner approves an on
 | --- | --- |
 | `desktop/agent.py` | Planner and agent loop, document and memory tools |
 | `desktop/` | Python app (PySide6) and QML interface |
-| `src/` | Rust worker: provider transport and streaming |
+| `desktop/worker.py` | Provider requests, streaming and model catalogs (standard library only) |
 | `prompts/` | All model instructions |
 | `evaluation/` | Agent-loop tests |
 
 ```sh
-scripts/check.sh            # lint, build the worker, run all tests (~15 s)
+scripts/check.sh            # lint and run all tests (~15 s)
 scripts/check.sh -k Memory  # only tests whose name matches
 ```
 
