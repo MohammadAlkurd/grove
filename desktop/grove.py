@@ -43,17 +43,18 @@ def memory_outline(graph, limit=80):
     children = {}
     for edge in graph["edges"]:
         children.setdefault(edge["parent"], []).append(edge["child"])
-    lines, seen = [], {"root", "pinned"}
+    lines, seen = [], set()
 
     def walk(parent, depth):
         for node_id in sorted(children.get(parent, []), key=lambda i: (nodes[i]["kind"] != "folder", nodes[i]["title"])):
-            if node_id in seen or len(lines) >= limit:
+            if node_id in ("root", "pinned") or len(lines) >= limit:
                 continue
-            seen.add(node_id)
             node = nodes[node_id]
-            about = f" — {node['about']}" if node.get("about") else ""
+            about = " (listed above)" if node_id in seen else f" — {node['about']}" if node.get("about") else ""
             lines.append(f"{'  ' * depth}- {node_id}: {node['kind']} \"{node['title']}\"{about}")
-            walk(node_id, depth + 1)
+            if node_id not in seen:  # a record linked into several folders is expanded once
+                seen.add(node_id)
+                walk(node_id, depth + 1)
 
     walk("root", 0)
     return lines if len(lines) > 1 else []  # the built-in Skills folder alone is nothing saved

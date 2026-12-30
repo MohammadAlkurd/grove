@@ -234,6 +234,8 @@ class MemoryOutlineTest(unittest.TestCase):
                                      "title": "Syllabus", "text": "Sections 4.1-4.5\nSkip 4.6"})
                 bridge.changeMemory({"op": "create", "id": "k", "parent": "skills", "kind": "skill",
                                      "title": "Study guides", "text": "1. Open the syllabus first."})
+                syllabus = next(n["id"] for n in bridge.memoryMap()["nodes"] if n["title"] == "Syllabus")
+                bridge.changeMemory({"op": "link", "parent": "skills", "target": syllabus})
                 lines = memory_outline(bridge.memory.graph_map(about=True))
             finally:
                 bridge.close()
@@ -241,5 +243,6 @@ class MemoryOutlineTest(unittest.TestCase):
             'folder "Math" — Discrete math course',
             'note "Syllabus" — Sections 4.1-4.5 …',
             'folder "Skills"',
-            'skill "Study guides" — 1. Open the syllabus first.'])
+            'skill "Study guides" — 1. Open the syllabus first.',
+            'note "Syllabus" (listed above)'])
         self.assertTrue(lines[1].startswith("  - ") and lines[3].startswith("  - "))
