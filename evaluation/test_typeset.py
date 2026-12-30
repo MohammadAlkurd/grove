@@ -42,6 +42,15 @@ class TypesetTest(unittest.TestCase):
         self.assertEqual(first, again)
         self.assertEqual(len([part for part in again if "svg" in part]), 2)
 
+    def test_cached_formulas_follow_a_redeclared_operator(self):
+        svg = lambda parts: [part["svg"] for part in parts if "svg" in part][-1]
+        use = r"\(\rk x\)"
+        rk, cached, rank, again = self.typeset(
+            r"\(\DeclareMathOperator{\rk}{rk}\) " + use, use, r"\(\DeclareMathOperator{\rk}{rank}\) " + use, use)
+        self.assertEqual(svg(cached), svg(rk))
+        self.assertEqual(svg(again), svg(rank))
+        self.assertNotEqual(svg(again), svg(rk))
+
 
 if __name__ == "__main__":
     unittest.main()

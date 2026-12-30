@@ -41,14 +41,17 @@ function render(tex) {
 
 // Each formula takes about 60 ms in Qt's engine, and a streaming reply is typeset
 // again after every paragraph, so formulas are rendered once. Labels and
-// references depend on the rest of the text, so those are always rendered.
+// references depend on the rest of the text, so those are always rendered, and so
+// is all text that declares operators. Errors are retried, in case one was missing.
 const cache = new Map()
+const DEFINES = /\\DeclareMathOperator\b/  // the only defining command in base and ams
+let caching = true
 function formula(source, tex, display) {
     tex = tex.trim()
-    let box = cache.get(tex)
+    let box = caching ? cache.get(tex) : undefined
     if (!box) {
         box = render(tex)
-        if (box && !/\\(label|ref|eqref|tag)\b/.test(tex)) {
+        if (caching && box?.svg && !/\\(label|ref|eqref|tag)\b/.test(tex)) {
             if (cache.size >= 2000) cache.clear()
             cache.set(tex, box)
         }
@@ -60,6 +63,8 @@ function formula(source, tex, display) {
 const tokens = /```[\s\S]*?(?:```|$)|`[^`\n]*`|\\\$|\\\[([\s\S]+?)\\\]|\\\(([\s\S]+?)\\\)|\$\$([\s\S]+?)\$\$|\$\$|\$((?:\\\$|[^$`\n])+?)\$(?![\d$])/g
 globalThis.groveMath = function (text) {
     texInput.reset()  // forget \label names from earlier text
+    caching = !DEFINES.test(text)
+    if (!caching) cache.clear()  // declarations last beyond this text and can change earlier output
     const parts = []
     let offset = 0
     tokens.lastIndex = 0
