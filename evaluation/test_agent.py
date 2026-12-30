@@ -264,10 +264,11 @@ class MemoryOutlineTest(unittest.TestCase):
                 reverse = bridge.changeMemory({"op": "link", "parent": ids["Study guides"], "target": ids["Syllabus"]})
                 tools, results = MemoryTools(bridge.memory, lambda *_: None), []
                 read, change = (spec["run"] for spec in tools.tools())
+                done = lambda result, **_: results.append(result)  # noqa: E731
                 listed_link = {"changes": [{"op": "link", "parent": ids["Loose"], "target": ids["Study guides"]}]}
-                change(listed_link, results.append)
-                read({"ids": ["skills"]}, results.append)  # lists the skill without opening it
-                change(listed_link, results.append)
+                change(listed_link, done)
+                read({"ids": ["skills"]}, done)  # lists the skill without opening it
+                change(listed_link, done)
                 skill = bridge.memory.inspect_node(ids["Study guides"])
                 syllabus = bridge.memory.inspect_node(ids["Syllabus"])
                 graph = bridge.memory.graph_map(about=True)
