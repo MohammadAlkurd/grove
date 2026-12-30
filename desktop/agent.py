@@ -195,7 +195,7 @@ class MemoryTools:
                                                            "minItems": 1, "maxItems": 6}},
                   "required": ["ids"]}, self.read),
             tool("memory_change", "Stage changes to saved memory for the learner to Apply or Discard. "
-                 "Open every record you change first; a link may use any id a memory_read result showed.",
+                 "Open every record you change first; link and unlink may use any id a memory_read result showed.",
                  {"type": "object", "properties": {"changes": {"type": "array", "items": change,
                                                                "minItems": 1, "maxItems": 8},
                                                    "summary": {"type": "string"}},
