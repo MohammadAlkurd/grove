@@ -4,6 +4,7 @@
 /.runtime/
 /.venv-mcp/
 /.venv-search/
+/desktop/math.js
 __pycache__/
 *.pyc
 

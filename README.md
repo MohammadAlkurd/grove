@@ -62,7 +62,7 @@ Automated tests are deliberately small: 6 agent-loop tests with a fake provider,
 
 ## Install
 
-Requires Linux, Python 3.11+, Rust 1.85+, Node/npm, and a model server such as [Ollama](https://ollama.com) or a cloud API key.
+Requires Linux, Python 3.11+, Rust 1.85+, Node/npm (only to build), and a model server such as [Ollama](https://ollama.com) or a cloud API key.
 
 ```sh
 scripts/setup.sh
