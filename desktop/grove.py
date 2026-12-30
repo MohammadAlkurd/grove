@@ -19,6 +19,7 @@ from desktop.memory import PinnedMemory
 from desktop.qtutil import delete_later
 from desktop import agent as agentmod
 from desktop import books
+from desktop.typeset import Typesetter
 from desktop.mcp_flow import McpFlow, mcp_configured
 from desktop import mcp_config
 from desktop.vault import Vault, VaultError
@@ -187,13 +188,13 @@ class ChatBridge(QObject):
         self._vault_inbox = []
         self._vault_pending = 0
         self.vaultTaskDone.connect(self._handle_vault_task)
-        self.math = QProcess(self)
-        self.math.finished.connect(self.math_complete)
-        self.math.errorOccurred.connect(self.math_error)
+        self.typesetter = Typesetter(self)
+        self.typesetter.done.connect(self._typeset_done)
         self.timeout = QTimer(self, singleShot=True, interval=5000)
-        self.timeout.timeout.connect(self.math.kill)
-        self.live_math = QProcess(self)
-        self.live_math.finished.connect(self._live_math_done)
+        self.timeout.timeout.connect(self.typesetter.interrupt)
+        self._typeset_ids = count(1)
+        self._final_math = ""  # key of the finished answer being typeset
+        self._live_math = ""  # streaming prefix being typeset
         self._live_src = ""
         self.lookup_ids = count(1)
         self.lookups = set()
@@ -1545,8 +1546,8 @@ class ChatBridge(QObject):
         for capture in self._captures.values():
             capture.close()
         self._captures = {}
-        processes = list(self.lookups) + [self.math, self.live_math]
-        for process in processes:
+        self.typesetter.close()
+        for process in list(self.lookups):
             if process.state() != QProcess.NotRunning:
                 process.kill()
                 process.waitForFinished(2000)
@@ -1683,22 +1684,28 @@ class ChatBridge(QObject):
     def _typeset_live(self):
         """Typeset the finished paragraphs of the streaming answer, one node run at a time."""
         prefix = self.answer[:self.answer.rfind("\n\n") + 1]
-        if (self.live_math.state() != QProcess.NotRunning or len(prefix) <= len(self._live_src)
+        if (self._live_math or len(prefix) <= len(self._live_src)
                 or prefix.count("$$") % 2 or prefix.count("```") % 2
                 or prefix.count(r"\[") != prefix.count(r"\]")
                 or not any(m in prefix[len(self._live_src):] for m in (r"\(", r"\[", "$"))):
             return
-        self.live_math.setProperty("source", prefix)
-        self.live_math.start("node", ["--max-old-space-size=96", str(DESKTOP / "math.mjs")])
-        self.live_math.write(prefix.encode())
-        self.live_math.closeWriteChannel()
+        self._live_math = prefix
+        self.typesetter.typeset("live", prefix)
 
-    def _live_math_done(self):
-        prefix = self.live_math.property("source") or ""
+    def _typeset_done(self, key, result):
         try:
-            parts = json.loads(bytes(self.live_math.readAllStandardOutput()))
+            parts = json.loads(result)
         except ValueError:
             parts = []
+        if key == "live":
+            self._live_math_done(parts)
+        elif key == self._final_math:
+            self._final_math = ""
+            self.timeout.stop()
+            self.finished.emit(self.result, parts)
+
+    def _live_math_done(self, parts):
+        prefix, self._live_math = self._live_math, ""
         if self.answer.startswith(prefix):
             self._live_src = prefix  # never retry the same text, even when nothing rendered
             if parts:
@@ -1730,9 +1737,8 @@ class ChatBridge(QObject):
         event.pop("tool_call", None)
         self.result = event
         if any(marker in self.answer for marker in (r"\(", r"\[", "$")):
-            self.math.start("node", ["--max-old-space-size=96", str(DESKTOP / "math.mjs")])
-            self.math.write(self.answer.encode())
-            self.math.closeWriteChannel()
+            self._final_math = str(next(self._typeset_ids))
+            self.typesetter.typeset(self._final_math, self.answer)
             self.timeout.start()
         else:
             self.finished.emit(self.result, [])
@@ -2123,19 +2129,6 @@ class ChatBridge(QObject):
                 current["error"] = error
             current["summary"] = error or summary or "Done"
 
-    def math_complete(self):
-        self.timeout.stop()
-        try:
-            parts = json.loads(bytes(self.math.readAllStandardOutput()))
-        except ValueError:
-            parts = []
-        self.finished.emit(self.result, parts)
-
-    def math_error(self, error):
-        if error == QProcess.FailedToStart:
-            self.timeout.stop()
-            self.finished.emit(self.result, [])
-
     @Slot()
     def stop(self):
         """Cancel the turn wherever it is and emit exactly one terminal signal."""
@@ -2148,9 +2141,8 @@ class ChatBridge(QObject):
         if self._agent is not None:
             agent, self._agent = self._agent, None
             agent.stop()
-        for process in (self.math, self.live_math):
-            if process.state() != QProcess.NotRunning:
-                process.kill()
+        if self._final_math:
+            self.typesetter.interrupt()  # the reply still finishes, without typeset math
         if busy:
             self._close_turn_invocation("", "Stopped")
             self.failed.emit("Stopped.")

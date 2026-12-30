@@ -15,6 +15,7 @@ if [ -n "$missing" ]; then
     exit 1
 fi
 npm ci --silent
+node scripts/build-math.mjs
 if ! python3 -c 'import PySide6, cryptography, jsonschema, referencing' 2>/dev/null; then
     [ -d .venv ] || python3 -m venv .venv
     .venv/bin/pip install --quiet -r requirements.txt
