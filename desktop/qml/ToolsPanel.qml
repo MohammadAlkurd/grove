@@ -10,7 +10,7 @@ Column {
     spacing: 14
     objectName: "toolsPanel"
 
-    property var state: ({servers: [], error: "", installed: true})
+    property var tools: ({servers: [], error: "", installed: true})
     property string testResult: ""
     property string testServer: ""
     property bool adding: false
@@ -33,7 +33,7 @@ Column {
         return words.charAt(0).toUpperCase() + words.slice(1)
     }
 
-    function refresh() { if (typeof localChat !== "undefined") state = localChat.mcpToolsState() }
+    function refresh() { if (typeof localChat !== "undefined") tools = localChat.mcpToolsState() }
     function isUrl() { return /^https?:\/\//.test(targetField.text.trim()) }
 
     function buildEntry(withSecrets) {
@@ -135,19 +135,19 @@ Column {
 
     // ---- invalid existing config: shown, never overwritten --------------------
     Rectangle {
-        visible: !!panel.state.error
+        visible: !!panel.tools.error
         width: panel.width; radius: 10; color: app.dark ? "#3A2323" : "#FBEAEA"
         border.color: app.sine
         height: errText.implicitHeight + 18
         Txt {
             id: errText
             x: 10; y: 9; width: parent.width - 20
-            text: panel.state.error; color: app.sine; size: 13
+            text: panel.tools.error; color: app.sine; size: 13
             wrapMode: Text.Wrap; textFormat: Text.PlainText
         }
     }
     Body {
-        visible: !panel.state.installed
+        visible: !panel.tools.installed
         text: "MCP support is not installed. Run: " + (typeof localChat !== "undefined" ? localChat.mcpInstallHint() : "")
         color: app.sine
     }
@@ -155,7 +155,7 @@ Column {
     // ---- configured servers (hidden while the add form is open — the form ----
     // ---- needs the room and the cards are not part of the decision) -----------
     Repeater {
-        model: panel.adding ? [] : (panel.state.servers || [])
+        model: panel.adding ? [] : (panel.tools.servers || [])
         delegate: Rectangle {
             id: serverCard
             required property var modelData
@@ -233,7 +233,7 @@ Column {
         }
     }
     Txt {
-        visible: (panel.state.servers || []).length === 0 && !panel.state.error
+        visible: (panel.tools.servers || []).length === 0 && !panel.tools.error
         objectName: "toolsEmpty"
         text: "No tools yet. Add one below."
         size: 13; color: app.muted; width: panel.width; wrapMode: Text.Wrap; textFormat: Text.PlainText
@@ -244,7 +244,7 @@ Column {
         model: panel.adding || typeof localChat === "undefined" ? [] : localChat.mcpPresets()
         delegate: Rectangle {
             required property var modelData
-            visible: !(panel.state.servers || []).some(s => s.name === modelData.name)
+            visible: !(panel.tools.servers || []).some(s => s.name === modelData.name)
             width: panel.width; radius: 12
             color: "transparent"; border.color: app.line
             height: presetCol.implicitHeight + 18

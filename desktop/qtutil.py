@@ -9,10 +9,3 @@ def delete_later(process):
     except RuntimeError:
         pass
 
-
-
-def _safe_emit(signal, *args):
-    try:
-        signal.emit(*args)
-    except RuntimeError:
-        pass
