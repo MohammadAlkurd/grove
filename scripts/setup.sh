@@ -14,7 +14,7 @@ if [ -n "$missing" ]; then
     echo "Install these first:$missing" >&2
     exit 1
 fi
-if [ ! desktop/math.js -nt package-lock.json ] || [ ! desktop/math.js -nt scripts/build-math.mjs ]; then
+if [ ! -f desktop/math.js ] || [ -n "$(find package-lock.json scripts/build-math.mjs desktop/math.mjs -newer desktop/math.js)" ]; then
     npm ci --silent
     node scripts/build-math.mjs
 fi
