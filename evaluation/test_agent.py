@@ -165,7 +165,7 @@ class AgentTest(unittest.TestCase):
         bad = {"call": ("memory_read", {"ids": "root"})}
         errors = self.run_turn([{"text": "plan"}, bad, bad, bad], course=True, expect_error=True)
         warning = self.written[3]["messages"][-1]["content"]
-        self.assertIn("same as your last one, which failed: Invalid arguments", warning)
+        self.assertIn("Sending it again ends the turn. The error was: Invalid arguments", warning)
         self.assertEqual(len(self.written), 4)
         self.assertIn("kept repeating a memory_read call that failed: Invalid arguments", errors[0])
 

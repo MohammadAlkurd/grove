@@ -469,8 +469,8 @@ class Agent(QObject):
             self._step()
 
         if repeat:
-            return done(f"This call is the same as your last one, which failed: {repeat[1]}\n"
-                        "Change the arguments or do something else. Sending it again ends the turn.", failed=True)
+            return done("This call is the same as your last one, which failed. Change the arguments or do "
+                        f"something else. Sending it again ends the turn. The error was: {repeat[1]}", failed=True)
         spec = self.tools.get(name)
         if spec is None:
             return done(f"Unknown tool {name}. Available: {', '.join(self.tools)}.", failed=True)
