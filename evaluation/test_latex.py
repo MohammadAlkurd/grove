@@ -31,6 +31,10 @@ class EditTest(unittest.TestCase):
         self.assertIn("then a^{p-1}", shown)
         self.assertLess(len(shown), 600)
 
+    def test_overlapping_matches_are_ambiguous(self):
+        with self.assertRaisesRegex(ValueError, "matches 2 places"):
+            latex_server.edited("\\documentclass{article}\naaa\n", "aa", "b")
+
     def test_empty_find_is_refused(self):
         with self.assertRaises(ValueError):
             latex_server.edited(self.SOURCE, " ", "x")

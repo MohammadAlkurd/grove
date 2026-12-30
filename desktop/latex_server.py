@@ -5,6 +5,7 @@ external files. Compilation happens only inside a bubblewrap sandbox.
 import base64
 import difflib
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -118,9 +119,10 @@ def edited(source, find, replace):
         if len(loose) == 1:
             find = loose[0][0]
     lines = source.splitlines()
-    count = source.count(find)
+    starts = [m.start() for m in re.finditer("(?=" + re.escape(find) + ")", source)]  # overlapping ones too
+    count = len(starts)
     if count > 1:
-        where = sorted({source.count("\n", 0, m.start()) + 1 for m in re.finditer(re.escape(find), source)})
+        where = sorted({source.count("\n", 0, start) + 1 for start in starts})
         raise ValueError(f"find matches {count} places (lines {', '.join(map(str, where[:8]))}). "
                          "Copy a longer piece of text so it matches only the place to change.")
     if not count:
@@ -149,8 +151,10 @@ def build(source, title):
             "Rewrite the whole source with single backslashes and try again.")
     if len(source) > MAX_SOURCE:
         raise ValueError("The document must be at most %d characters." % MAX_SOURCE)
-    DRAFT.parent.mkdir(parents=True, exist_ok=True)
-    DRAFT.write_text(json.dumps({"title": title, "source": source}), encoding="utf-8")
+    DRAFT.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with os.fdopen(os.open(DRAFT, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600), "w",
+                   encoding="utf-8") as draft:
+        draft.write(json.dumps({"title": title, "source": source}))
     pdf, info = compile_pdf(source)
     note = "PDF created: %d pages" % info["pages"]
     if info["overfull"]:
