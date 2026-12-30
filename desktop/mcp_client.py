@@ -248,8 +248,8 @@ def extract_files(result, arguments, secrets):
             continue
         if len(files) >= MAX_FILES_PER_CALL:
             continue
-        name = (arguments.get("title") or unquote(Path(urlsplit(str(resource.uri)).path).stem)
-                or "document")
+        name = redact(arguments.get("title") or unquote(Path(urlsplit(str(resource.uri)).path).stem),
+                      secrets) or "document"
         target = write_pdf(blob, name, folder)
         if target is None:
             continue
