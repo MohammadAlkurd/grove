@@ -181,18 +181,21 @@ class MemoryTools:
     def tools(self):
         change = {"type": "object", "properties": {
             "op": {"type": "string", "enum": ["create", "edit", "link", "unlink", "pin"]},
-            "id": {"type": "string"}, "parent": {"type": "string"}, "target": {"type": "string"},
+            "id": {"type": "string"},
+            "parent": {"type": "string", "description": "create: where to put it; link/unlink: the record to link under"},
+            "target": {"type": "string", "description": "link/unlink/pin: the record being linked"},
             "kind": {"type": "string", "enum": ["folder", "note", "skill"]}, "title": {"type": "string"},
             "text": {"type": "string"}, "scope": {"type": "string", "enum": ["all", "normal", "teach", "guide"]}},
             "required": ["op"]}
         return [
             tool("memory_read", "Open saved memory records by id. 'root' lists the top level; "
-                 "'pinned' lists response preferences.",
+                 "'pinned' lists response preferences. Each record lists the records under it (children) "
+                 "and the ones it is under (parents).",
                  {"type": "object", "properties": {"ids": {"type": "array", "items": {"type": "string"},
                                                            "minItems": 1, "maxItems": 6}},
                   "required": ["ids"]}, self.read),
             tool("memory_change", "Stage changes to saved memory for the learner to Apply or Discard. "
-                 "Open every record you change or link to first.",
+                 "Open every record you change first; link and unlink may use any id a memory_read result showed.",
                  {"type": "object", "properties": {"changes": {"type": "array", "items": change,
                                                                "minItems": 1, "maxItems": 8},
                                                    "summary": {"type": "string"}},
