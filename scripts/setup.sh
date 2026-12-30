@@ -19,10 +19,10 @@ if [ ! -f desktop/math.js ] || [ -n "$(find package-lock.json scripts/build-math
     node scripts/build-math.mjs
 fi
 if ! python3 -c 'import PySide6, cryptography, jsonschema, referencing' 2>/dev/null; then
-    [ -d .venv ] || python3 -m venv .venv
+    [ -x .venv/bin/pip ] || python3 -m venv .venv
     .venv/bin/pip install --quiet -r requirements.txt
 fi
-[ -d .venv-mcp ] || python3 -m venv .venv-mcp
+[ -x .venv-mcp/bin/pip ] || python3 -m venv .venv-mcp
 .venv-mcp/bin/pip install --quiet -r requirements-mcp.txt
 for tool in bwrap pdflatex; do
     command -v "$tool" >/dev/null 2>&1 || echo "Optional: install $tool to create PDFs."

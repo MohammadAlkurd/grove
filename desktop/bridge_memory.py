@@ -51,8 +51,10 @@ class MemoryBridge:
         if not self.memory:
             return "Memory is not available."
         op = dict(op)
-        original = op.pop("original", None)
-        if op.get("op") == "edit" and (self.memory.inspect_node(str(op.get("id"))) or {}).get("text") != original:
+        original, original_title = op.pop("original", None), op.pop("originalTitle", None)
+        current = (self.memory.inspect_node(str(op.get("id"))) or {}) if op.get("op") == "edit" else {}
+        if current and ("text" in op and current.get("text") != original
+                        or original_title is not None and current.get("title") != original_title):
             return "This note changed since you started editing. Cancel and edit it again."
         opened = {n["id"] for n in self.memory.graph_map()["nodes"]}
         error = self.memory.apply([op], opened, self.memory.head(), author="learner")

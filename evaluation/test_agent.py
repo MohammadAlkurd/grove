@@ -258,6 +258,33 @@ class MemoryOutlineTest(unittest.TestCase):
             'note "Syllabus" (listed above)'])
         self.assertTrue(lines[1].startswith("  - ") and lines[3].startswith("  - "))
 
+    def test_rename_keeps_text_rejects_sibling_clash_and_undoes(self):
+        from desktop.grove import ChatBridge
+        with tempfile.TemporaryDirectory() as tmp:
+            bridge = ChatBridge(memory=PinnedMemory(Path(tmp) / "memory.db"))
+            try:
+                for title in ("Math", "Physics"):
+                    bridge.changeMemory({"op": "create", "id": "x", "parent": "root", "kind": "folder",
+                                         "title": title, "text": "notes"})
+                math = next(n["id"] for n in bridge.memoryMap()["nodes"] if n["title"] == "Math")
+                self.assertIn("already exists", bridge.changeMemory({"op": "edit", "id": math, "title": "Physics"}))
+                self.assertEqual(bridge.changeMemory({"op": "edit", "id": math, "title": " Discrete math "}), "")
+                node = bridge.memoryNode(math)
+                self.assertEqual((node["title"], node["text"]), ("Discrete math", "notes"))
+                latest = bridge.memory.history()[0]
+                self.assertEqual(latest["changes"], [{"title": 'Rename "Math"', "before": "Math",
+                                                      "after": "Discrete math"}])
+                physics = next(n["id"] for n in bridge.memoryMap()["nodes"] if n["title"] == "Physics")
+                self.assertIn("changed since", bridge.changeMemory({"op": "edit", "id": physics, "title": "Math",
+                                                                    "originalTitle": "Old"}))
+                self.assertEqual(bridge.changeMemory({"op": "edit", "id": physics, "title": "Math"}), "")
+                self.assertIn("now named", bridge.memory.undo(latest["id"]))
+                self.assertEqual(bridge.memory.undo(bridge.memory.history()[0]["id"]), "")
+                self.assertEqual(bridge.memory.undo(latest["id"]), "")
+                self.assertEqual(bridge.memoryNode(math)["title"], "Math")
+            finally:
+                bridge.close()
+
     def test_related_records_link_both_ways_and_large_trees_list_folders(self):
         from desktop.grove import ChatBridge, memory_outline
         from desktop.agent import MemoryTools

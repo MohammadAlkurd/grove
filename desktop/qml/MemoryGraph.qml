@@ -479,16 +479,22 @@ Column {
     property string newKind: "note"
     property bool confirmDelete: false
     property string editError: ""
+    property string editTitle: ""
     readonly property bool fixedNode: ["root", "pinned", "skills"].includes(selected) || selected.startsWith("pin:")
     function startEdit(mode) {
         editing = mode; editError = ""; confirmDelete = false
-        titleField.text = ""
+        editTitle = mode === "edit" ? (selectedNode.title || "") : ""
+        titleField.text = editTitle
         bodyField.text = mode === "edit" ? (selectedNode.text || "") : ""
     }
     function saveEdit() {
         const op = editing === "add"
             ? {op: "create", id: "new1", parent: selected, kind: newKind, title: titleField.text.trim(), text: bodyField.text}
             : {op: "edit", id: selected, text: bodyField.text, original: selectedNode.text || ""}
+        if (editing === "edit" && titleField.text.trim() !== editTitle) {
+            op.title = titleField.text.trim()
+            op.originalTitle = editTitle
+        }
         editError = localChat.changeMemory(op)
         if (!editError) editing = ""
     }
@@ -566,7 +572,6 @@ Column {
             }
             TextField {
                 id: titleField
-                visible: graph.editing === "add"
                 width: parent.width; height: 34; leftPadding: 10
                 placeholderText: "Title"; placeholderTextColor: app.muted
                 font.family: app.sans; font.pixelSize: 13; color: app.ink
@@ -589,7 +594,7 @@ Column {
                 Btn {
                     objectName: "graphSave"; text: "Save"; size: 12; height: 28
                     fill: app.green; ink: app.accentText; over: app.pressedGreen
-                    enabled: graph.editing === "edit" || titleField.text.trim().length > 0
+                    enabled: titleField.text.trim().length > 0
                     onClicked: graph.saveEdit()
                 }
                 Btn { text: "Cancel"; size: 12; height: 28; outline: app.line; onClicked: graph.editing = "" }

@@ -36,6 +36,9 @@ SCHEMA = [
         edge_id TEXT, initial_text TEXT)""",
     """CREATE TABLE book_refs(node_id TEXT PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE,
         path TEXT NOT NULL, mtime_ns INTEGER, size INTEGER, start INTEGER, visual INTEGER)""",
+    """CREATE TABLE title_changes(revision_id TEXT REFERENCES revisions(id),
+        node_id TEXT REFERENCES nodes(id), before_title TEXT NOT NULL, after_title TEXT NOT NULL,
+        PRIMARY KEY(revision_id,node_id))""",
 ]
 
 BUILTIN = {ROOT, PINNED, SKILLS} | set(SCOPE_NODES.values())
@@ -106,19 +109,10 @@ class PinnedMemory:
                     meta = dict(db.execute("SELECT key,value FROM metadata"))
                     if not meta.get("device") or "head" not in meta:
                         raise MemoryError("Memory storage is damaged.")
-                    for additive in ("graph_changes", "node_creations", "book_refs"):
+                    for additive in ("graph_changes", "node_creations", "book_refs", "title_changes"):
                         if additive not in tables:
                             db.execute("BEGIN IMMEDIATE")
-                            if additive == "graph_changes":
-                                db.execute("""CREATE TABLE graph_changes(revision_id TEXT REFERENCES revisions(id),
-                                    edge_id TEXT, parent TEXT REFERENCES nodes(id), child TEXT REFERENCES nodes(id),
-                                    added INTEGER, PRIMARY KEY(revision_id,edge_id))""")
-                            elif additive == "node_creations":
-                                db.execute("""CREATE TABLE node_creations(node_id TEXT PRIMARY KEY,
-                                    revision_id TEXT, edge_id TEXT, initial_text TEXT)""")
-                            else:
-                                db.execute("""CREATE TABLE book_refs(node_id TEXT PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE,
-                                    path TEXT NOT NULL, mtime_ns INTEGER, size INTEGER, start INTEGER, visual INTEGER)""")
+                            db.execute(next(s for s in SCHEMA if s.startswith(f"CREATE TABLE {additive}(")))
                             db.commit()
                 finally:
                     db.close()
@@ -176,7 +170,12 @@ class PinnedMemory:
                     pass
             raise MemoryError("Memory storage could not be initialized.") from error
 
-    def _commit(self, db, updates, author, model, summary, reverts=None, creates=None, edge_deltas=None):
+    def _commit(self, db, updates, author, model, summary, reverts=None, creates=None, edge_deltas=None, titles=None):
+        renames = {}
+        for node_id, after in (titles or {}).items():
+            row = db.execute("SELECT title FROM nodes WHERE id=?", (node_id,)).fetchone()
+            if row is not None and row[0] != after:
+                renames[node_id] = (row[0], after)
         changes = {}
         for node_id, after in updates.items():
             row = db.execute("SELECT content FROM nodes WHERE id=?", (node_id,)).fetchone()
@@ -184,7 +183,7 @@ class PinnedMemory:
                 raise MemoryError("Memory storage is missing a pinned node.")
             if row[0] != after:
                 changes[node_id] = (row[0], after)
-        if not changes and not creates and not edge_deltas:
+        if not changes and not renames and not creates and not edge_deltas:
             return None
         meta = dict(db.execute("SELECT key,value FROM metadata"))
         if not meta.get("device") or "head" not in meta:
@@ -198,6 +197,9 @@ class PinnedMemory:
         for node_id, (before, after) in changes.items():
             db.execute("INSERT INTO changes VALUES(?,?,?,?)", (revision, node_id, before, after))
             db.execute("UPDATE nodes SET content=?, last_revision=? WHERE id=?", (after, revision, node_id))
+        for node_id, (before, after) in renames.items():
+            db.execute("INSERT INTO title_changes VALUES(?,?,?,?)", (revision, node_id, before, after))
+            db.execute("UPDATE nodes SET title=?, last_revision=? WHERE id=?", (after, revision, node_id))
         for created in creates or []:
             db.execute("INSERT INTO nodes VALUES(?,?,?,?,?)",
                        (created["id"], created["kind"], created["title"], created["content"], revision))
@@ -317,7 +319,11 @@ class PinnedMemory:
                         """SELECT c.before_text, c.after_text, n.title, n.last_revision
                            FROM changes c JOIN nodes n ON n.id=c.node_id WHERE c.revision_id=?""",
                         (rev_id,)).fetchall()
-                    for before, after, title, last in rows:
+                    renames = db.execute(
+                        """SELECT t.before_title, t.after_title, n.last_revision
+                           FROM title_changes t JOIN nodes n ON n.id=t.node_id WHERE t.revision_id=?""",
+                        (rev_id,)).fetchall()
+                    for before, after, title, last in rows + [(b, a, f'Rename "{b}"', last) for b, a, last in renames]:
                         changes.append({"title": title, "before": before, "after": after})
                         if last != rev_id:
                             undoable = False
@@ -345,7 +351,7 @@ class PinnedMemory:
                     result.append({
                         "id": rev_id, "createdAt": created, "summary": summary,
                         "author": author, "model": model, "reverts": reverts or "",
-                        "changes": changes, "canUndo": undoable and bool(rows or structural),
+                        "changes": changes, "canUndo": undoable and bool(rows or renames or structural),
                     })
                 return result
             finally:
@@ -366,13 +372,21 @@ class PinnedMemory:
                     return "That memory revision is unknown."
                 changes = db.execute(
                     "SELECT node_id, before_text FROM changes WHERE revision_id=?", (revision_id,)).fetchall()
+                renames = db.execute(
+                    "SELECT node_id, before_title FROM title_changes WHERE revision_id=?", (revision_id,)).fetchall()
                 structural = db.execute(
                     "SELECT edge_id, parent, child, added FROM graph_changes WHERE revision_id=? ORDER BY rowid",
                     (revision_id,)).fetchall()
-                if not changes and not structural:
+                if not changes and not renames and not structural:
                     db.rollback()
                     return "That memory revision has no changes to undo."
-                for node_id, _before in changes:
+                for node_id, title in renames:
+                    if db.execute("""SELECT 1 FROM edges e JOIN edges s ON s.parent=e.parent
+                                     JOIN nodes n ON n.id=s.child WHERE e.child=? AND s.child<>? AND n.title=?""",
+                                  (node_id, node_id, title)).fetchone():
+                        db.rollback()
+                        return f'Another record in the same folder is now named "{title}". Rename it first.'
+                for node_id, _before in changes + renames:
                     last = db.execute("SELECT last_revision FROM nodes WHERE id=?", (node_id,)).fetchone()
                     if last is None or last[0] != revision_id:
                         db.rollback()
@@ -411,7 +425,7 @@ class PinnedMemory:
                     reverse_deltas = inverse
                 updates = {node_id: before for node_id, before in changes}
                 self._commit(db, updates, "user", "", "Undo: " + row[0], reverts=revision_id,
-                             edge_deltas=reverse_deltas)
+                             edge_deltas=reverse_deltas, titles=dict(renames))
                 db.commit()
                 return ""
             except MemoryError as error:
@@ -513,6 +527,7 @@ class PinnedMemory:
         seen_new = {}
         seen_ops = set()
         updates = {}
+        titles = {}
         creates = []
         edge_deltas = []
         review = []
@@ -629,9 +644,12 @@ class PinnedMemory:
                                "title": title, "before": "", "after": text or "(empty)", "destination": parent_title})
             elif kind == "edit":
                 node = resolve(op.get("id"))
-                text = op.get("text")
-                if not isinstance(node, str) or not isinstance(text, str) or len(text) > CONTENT_LIMIT:
-                    raise MemoryError("The proposal contains an invalid edit.")
+                text, title = op.get("text"), op.get("title")
+                if (not isinstance(node, str) or text is None and title is None
+                        or text is not None and (not isinstance(text, str) or len(text) > CONTENT_LIMIT)
+                        or title is not None and (not isinstance(title, str) or not 0 < len(title.strip()) <= TITLE_LIMIT)):
+                    raise MemoryError("An edit needs the record id and a new title (1-%d characters), new text, "
+                                      "or both." % TITLE_LIMIT)
                 if node in SCOPE_NODES.values():
                     raise MemoryError("Use the pin operation with scope all, normal, teach or guide and full replacement text, not edit. Do not create substitute notes.")
                 if node in BUILTIN:
@@ -642,15 +660,24 @@ class PinnedMemory:
                     raise MemoryError("An edit target was not opened first.")
                 if node in written_nodes:
                     raise MemoryError("The proposal writes the same node twice.")
-                before = updates.get(node, nodes[node]["content"])
-                if before == text:
+                before, old = updates.get(node, nodes[node]["content"]), nodes[node]["title"]
+                text, title = before if text is None else text, old if title is None else title.strip()
+                if before == text and old == title:
                     if node in moved_nodes:
                         continue  # a redundant edit inside a structural move changes nothing
                     raise MemoryError("The proposal does not change anything.")
-                updates[node] = text
+                if old != title:
+                    parents = {p for p, c in edge_pairs if c == node}
+                    if any(nodes[c]["title"] == title for p, c in edge_pairs if p in parents and c != node):
+                        raise MemoryError("A node with that title already exists there.")
+                    titles[node] = nodes[node]["title"] = title
+                if before != text:
+                    updates[node] = text
                 written_nodes.add(node)
-                review.append({"action": "edit", "label": f'Edit "{nodes[node]["title"]}"',
-                               "title": nodes[node]["title"], "before": before, "after": text})
+                label = (f'Edit "{old}"' if old == title else f'Rename "{old}" to "{title}"'
+                         + (" and edit it" if before != text else ""))
+                review.append({"action": "edit", "label": label, "title": title,
+                               "before": before if before != text else old, "after": text if before != text else title})
             elif kind in ("link", "unlink"):
                 raw_target = op.get("target")
                 if kind == "link" and isinstance(raw_target, str):
@@ -729,9 +756,9 @@ class PinnedMemory:
                                "title": nodes[node]["title"], "before": nodes[node]["content"], "after": "(deleted)"})
             else:
                 raise MemoryError("The proposal contains an unknown change.")
-        if not updates and not creates and not edge_deltas:
+        if not updates and not titles and not creates and not edge_deltas:
             raise MemoryError("The proposal does not change anything.")
-        return {"updates": updates, "creates": creates, "edge_deltas": edge_deltas, "review": review}
+        return {"updates": updates, "titles": titles, "creates": creates, "edge_deltas": edge_deltas, "review": review}
 
     def prepare(self, ops, opened, head):
         """Validate proposal ops without committing. Returns {review, head} or {'error': ...}."""
@@ -789,7 +816,7 @@ class PinnedMemory:
                 count = len(plan["review"])
                 summary = "Memory chat: " + (plan["review"][0]["label"] if count == 1 else f"{count} changes")
                 self._commit(db, plan["updates"], author, model, summary,
-                             creates=plan["creates"], edge_deltas=plan["edge_deltas"])
+                             creates=plan["creates"], edge_deltas=plan["edge_deltas"], titles=plan["titles"])
                 if book is not None:
                     node_id = plan["creates"][0]["id"]
                     db.execute("INSERT INTO book_refs VALUES(?,?,?,?,?,?)",

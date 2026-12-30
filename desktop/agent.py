@@ -183,7 +183,8 @@ class MemoryTools:
 
     def tools(self):
         change = {"type": "object", "properties": {
-            "op": {"type": "string", "enum": ["create", "edit", "link", "unlink", "pin"]},
+            "op": {"type": "string", "enum": ["create", "edit", "link", "unlink", "pin"],
+                   "description": "edit: give a new title, new text, or both"},
             "id": {"type": "string"},
             "parent": {"type": "string", "description": "create: where to put it; link/unlink: the record to link under"},
             "target": {"type": "string", "description": "link/unlink/pin: the record being linked"},
