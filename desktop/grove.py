@@ -2111,9 +2111,7 @@ class ChatBridge(QObject):
             agent, self._agent = self._agent, None
             agent.stop()
         if self._final_math:
-            self._final_math = ""
-            self.timeout.stop()
-            self.typesetter.interrupt()
+            self.typesetter.interrupt()  # the reply still finishes, without typeset math
         if busy:
             self._close_turn_invocation("", "Stopped")
             self.failed.emit("Stopped.")
