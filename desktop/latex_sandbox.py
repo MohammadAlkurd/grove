@@ -121,7 +121,8 @@ def compile_latex(source, passes=2, budget=PASS_BUDGET):
             result["error"] = "The compile produced no valid PDF."
             return result
         result["pdf"] = pdf
-        result["pages"] = pdf.count(b"/Type /Page") or max(pdf.count(b"/Type/Page"), 1)
+        pages = re.search(r"Output written on main\.pdf \((\d+) pages?", log)  # page objects may be compressed
+        result["pages"] = int(pages[1]) if pages else 1
         result["overfull"] = sum(1 for m in re.finditer(r"Overfull \\hbox \((\d+(?:\.\d+)?)pt", log)
                                  if float(m.group(1)) > 20)
         return result
