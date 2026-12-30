@@ -266,7 +266,8 @@ def parse_call(text, tools):
         name = keyed[1] or keyed[2]
         props = ((tools.get(name) or {}).get("input_schema") or {}).get("properties") or {}
         data = {"tool": name, "arguments": {
-            k.strip(): v if (props.get(k.strip()) or {}).get("type") == "string" else loose_value(v)
+            k.strip(): v if isinstance(props.get(k.strip()), dict) and props[k.strip()].get("type") == "string"
+            else loose_value(v)
             for k, v in pairs}}
     elif native:
         raw = re.sub(r'<\|"\|>(.*?)<\|"\|>', lambda m: json.dumps(m[1], ensure_ascii=False), native[2], flags=re.S)
