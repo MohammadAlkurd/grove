@@ -33,7 +33,7 @@ QtObject {
     function keyFor(providerValue, modelId) {
         return providerValue.cloud
             ? JSON.stringify([providerValue.api, "cloud", providerValue.cloud, modelId])
-            : JSON.stringify([providerValue.api, providerValue.port, modelId])
+            : JSON.stringify([providerValue.api].concat(providerValue.host ? [providerValue.host] : [], [providerValue.port, modelId]))
     }
     readonly property string key: keyFor(provider, model)
     property int requestId: -1

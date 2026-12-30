@@ -34,7 +34,7 @@ learner message
 
 | Where | Providers |
 | --- | --- |
-| Local | Ollama, any OpenAI-compatible server |
+| Local or LAN | Ollama, any OpenAI-compatible server (LM Studio, llama.cpp), on this computer or another one by IP address |
 | Cloud | Gemini, OpenAI, Anthropic, OpenRouter, Cloudflare Workers AI |
 
 Model lists and capabilities (tools, vision, thinking) are read from each provider's catalog, not hardcoded.
