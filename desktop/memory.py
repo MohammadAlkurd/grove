@@ -512,6 +512,7 @@ class PinnedMemory:
         nodes, edges = self._snapshot(db)
         edge_pairs = set(edges.values())
         known = set(opened or []) | {ROOT}
+        listed = {node for pair in edges.values() if known & set(pair) for node in pair}  # shown by memory_read
         seen_new = {}
         seen_ops = set()
         updates = {}
@@ -661,14 +662,14 @@ class PinnedMemory:
                 target = resolve(op.get("target"))
                 if not isinstance(parent, str) or not isinstance(target, str) or parent == target:
                     raise MemoryError('A link change needs "parent" (the record to link under) and a different "target".')
-                if not is_open(parent):
+                if not (is_open(parent) or parent in listed):
                     shown = str(parent)[:60]
                     pending_ids = seen_new.values()
                     creation_note = " Creation already includes its parent link." if target in pending_ids or parent in pending_ids else ""
-                    raise MemoryError("The link parent %r was not opened first. Use the exact opened parent id, not its title." % shown + creation_note)
-                if not is_open(target):
+                    raise MemoryError("The link parent %r was not in any memory_read result. Use its exact id, not its title." % shown + creation_note)
+                if not (is_open(target) or target in listed):
                     shown = str(target)[:60]
-                    raise MemoryError("The link target %r was not opened first. Use the exact opened target id, not its title." % shown)
+                    raise MemoryError("The link target %r was not in any memory_read result. Use its exact id, not its title." % shown)
                 if target in BUILTIN:
                     raise MemoryError("Built-in memory nodes cannot be linked elsewhere.")
                 if parent not in nodes or target not in nodes:

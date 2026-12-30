@@ -249,6 +249,7 @@ class MemoryOutlineTest(unittest.TestCase):
 
     def test_related_records_link_both_ways_and_large_trees_list_folders(self):
         from desktop.grove import ChatBridge, memory_outline
+        from desktop.agent import MemoryTools
         with tempfile.TemporaryDirectory() as tmp:
             bridge = ChatBridge(memory=PinnedMemory(Path(tmp) / "memory.db"))
             try:
@@ -261,6 +262,12 @@ class MemoryOutlineTest(unittest.TestCase):
                 self.assertEqual(bridge.changeMemory({"op": "link", "parent": ids["Syllabus"],
                                                       "target": ids["Study guides"]}), "")
                 reverse = bridge.changeMemory({"op": "link", "parent": ids["Study guides"], "target": ids["Syllabus"]})
+                tools, results = MemoryTools(bridge.memory, lambda *_: None), []
+                read, change = (spec["run"] for spec in tools.tools())
+                listed_link = {"changes": [{"op": "link", "parent": ids["Loose"], "target": ids["Study guides"]}]}
+                change(listed_link, results.append)
+                read({"ids": ["skills"]}, results.append)  # lists the skill without opening it
+                change(listed_link, results.append)
                 skill = bridge.memory.inspect_node(ids["Study guides"])
                 syllabus = bridge.memory.inspect_node(ids["Syllabus"])
                 graph = bridge.memory.graph_map(about=True)
@@ -270,6 +277,8 @@ class MemoryOutlineTest(unittest.TestCase):
         self.assertEqual([c["title"] for c in syllabus["children"]], ["Study guides"])
         self.assertEqual([p["title"] for p in skill["parents"]], ["Skills", "Syllabus"])
         self.assertIn("already linked the other way", reverse)
+        self.assertIn("was not in any memory_read result", results[0])
+        self.assertTrue(results[2].startswith("Staged"), results[2])
         self.assertEqual(len(full), 6)
         self.assertEqual([line.split(": ", 1)[-1] for line in folders], [
             'folder "Math" (1 inside)', 'folder "Skills" (1 inside)',
