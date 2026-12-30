@@ -1,5 +1,6 @@
 import sys
 import unittest
+import unittest.mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "desktop"))
@@ -39,6 +40,12 @@ class EditTest(unittest.TestCase):
         self.assertIn("3 | ok \\foo{} there", shown)
         self.assertIn("2 | \\begin{document}", shown)
         self.assertEqual(latex_server.source_lines(self.SOURCE, "no line"), "")
+
+    def test_undefined_command_is_named(self):
+        error = "main.tex:3: Undefined control sequence.\nl.3 ok \\foo\n            {} there"
+        with unittest.mock.patch.object(latex_server, "compile_latex", return_value={"error": error, "pdf": None}):
+            with self.assertRaisesRegex(latex_server.CompileFailed, r"does not know \\foo\."):
+                latex_server.compile_pdf(self.SOURCE)
 
 
 if __name__ == "__main__":

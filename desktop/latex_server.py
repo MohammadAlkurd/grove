@@ -101,6 +101,10 @@ def compile_pdf(source):
             hint = (" Hint: this usually means '\\\\' was used to start a new line in normal text. "
                     "LaTeX does not work like markdown: separate paragraphs with a blank line, "
                     "use \\\\ only inside tabular rows or math, and never at the start of a line.")
+        unknown = re.search(r"Undefined control sequence\.\s+l\.\d+ .*?(\\[A-Za-z@]+)\s*$", error, re.M)
+        if unknown:
+            hint = (f" Hint: LaTeX does not know {unknown[1]}. Add the \\usepackage that defines it, "
+                    "or write it another way.")
         raise CompileFailed(error + hint + source_lines(source, error))
     return outcome["pdf"], {"pages": outcome["pages"], "overfull": outcome["overfull"]}
 
