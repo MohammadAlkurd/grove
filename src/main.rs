@@ -256,6 +256,7 @@ fn openai_chunk(
 
 #[derive(Default)]
 struct NativeCallAccum {
+    index: u64,
     name: String,
     arguments: String,
 }
@@ -265,17 +266,19 @@ fn collect_native_call_chunks(message: &Value, calls: &mut Vec<NativeCallAccum>)
         return;
     };
     for chunk in chunks {
-        let index = chunk
-            .get("index")
-            .and_then(|value| value.as_u64())
-            .unwrap_or(0) as usize;
-        if index != 0 {
-            continue; // Grove executes exactly one action per step
-        }
+        let index = chunk.get("index").and_then(|value| value.as_u64());
         if calls.is_empty() {
-            calls.push(NativeCallAccum::default());
+            // Grove executes exactly one action per step: the first call, whatever
+            // index the provider gives it (Cloudflare's Gemma can start at 2).
+            calls.push(NativeCallAccum {
+                index: index.unwrap_or(0),
+                ..Default::default()
+            });
         }
         let accum = &mut calls[0];
+        if index.is_some_and(|index| index != accum.index) {
+            continue;
+        }
         let function = &chunk["function"];
         if let Some(name) = function["name"].as_str() {
             accum.name.push_str(name);
@@ -457,6 +460,21 @@ mod main_tests {
             ]
         }))
         .expect("turn")
+    }
+
+    #[test]
+    fn native_call_keeps_the_first_index_the_provider_sends() {
+        let mut calls = vec![];
+        for delta in [
+            json!({"tool_calls":[{"index":2,"function":{"name":"latex_create_pdf","arguments":""}}]}),
+            json!({"tool_calls":[{"index":2,"function":{"name":null,"arguments":"{\"source\": \"x\"}"}}]}),
+            json!({"tool_calls":[{"index":3,"function":{"name":"other","arguments":"{}"}}]}),
+        ] {
+            collect_native_call_chunks(&delta, &mut calls);
+        }
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].name, "latex_create_pdf");
+        assert_eq!(calls[0].arguments, "{\"source\": \"x\"}");
     }
 
     #[test]

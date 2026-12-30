@@ -15,7 +15,7 @@ from PySide6.QtQuick import QQuickImageProvider
 from PySide6.QtWidgets import QApplication, QFileDialog
 
 
-from desktop.memory import BUILTIN as BUILTIN_MEMORY, PinnedMemory
+from desktop.memory import PinnedMemory
 from desktop.qtutil import delete_later
 from desktop import agent as agentmod
 from desktop import books
@@ -35,6 +35,29 @@ IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif"}
 # max_pixels) — anything larger is rescaled there regardless. Doing the same
 # rescale here means the wire payload carries only pixels the model can use.
 IMAGE_PIXEL_BUDGET = 1200000
+
+
+def memory_outline(graph, limit=80):
+    """Saved memory as an indented tree under root, without the pinned preferences."""
+    nodes = {n["id"]: n for n in graph["nodes"]}
+    children = {}
+    for edge in graph["edges"]:
+        children.setdefault(edge["parent"], []).append(edge["child"])
+    lines, seen = [], set()
+
+    def walk(parent, depth):
+        for node_id in sorted(children.get(parent, []), key=lambda i: (nodes[i]["kind"] != "folder", nodes[i]["title"])):
+            if node_id in ("root", "pinned") or len(lines) >= limit:
+                continue
+            node = nodes[node_id]
+            about = " (listed above)" if node_id in seen else f" — {node['about']}" if node.get("about") else ""
+            lines.append(f"{'  ' * depth}- {node_id}: {node['kind']} \"{node['title']}\"{about}")
+            if node_id not in seen:  # a record linked into several folders is expanded once
+                seen.add(node_id)
+                walk(node_id, depth + 1)
+
+    walk("root", 0)
+    return lines if len(lines) > 1 else []  # the built-in Skills folder alone is nothing saved
 
 
 def cap_image_pixels(image, budget=IMAGE_PIXEL_BUDGET):
@@ -1602,13 +1625,12 @@ class ChatBridge(QObject):
         except ValueError:
             pins = None
         notes = ["Learner preferences (follow them):\n" + json.dumps(pins, ensure_ascii=False)] if pins else []
-        saved = [n for n in self.memory.graph_map(skill_hints=True)["nodes"]
-                 if n["id"] not in BUILTIN_MEMORY] if course_on else []
+        saved = memory_outline(self.memory.graph_map(about=True)) if course_on else []
         if saved:
-            notes.append("Saved memory (open what matches the task with memory_read before starting; "
-                         "skills are instructions to follow):\n" + "\n".join(
-                f"- {n['id']}: {n['kind']} \"{n['title']}\"" + (f" (use when: {n['when']})" if n.get("when") else "")
-                for n in saved[:80]))
+            notes.append("Saved memory, as a tree with the first line of each record. Before starting, open with "
+                         "memory_read everything that may help, even loosely: a folder on the subject, the notes "
+                         "in it, and skills for this kind of task. Skills are instructions to follow.\n"
+                         + "\n".join(saved))
         notes.append("Documents:\n" + "\n".join(f"- {d['id']}: {d['title']} ({d['pages']} pages)" for d in documents)
                      if documents else "No documents are attached. If the learner refers to one, "
                                        "ask them to add it to Course material.")

@@ -218,3 +218,31 @@ class TextCallTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MemoryOutlineTest(unittest.TestCase):
+    def test_tree_shows_each_record_under_its_folder_with_its_first_line(self):
+        from desktop.grove import ChatBridge, memory_outline
+        with tempfile.TemporaryDirectory() as tmp:
+            bridge = ChatBridge(memory=PinnedMemory(Path(tmp) / "memory.db"))
+            try:
+                self.assertEqual(memory_outline(bridge.memoryMap()), [])
+                bridge.changeMemory({"op": "create", "id": "m", "parent": "root", "kind": "folder",
+                                     "title": "Math", "text": "Discrete math course"})
+                math = next(n["id"] for n in bridge.memoryMap()["nodes"] if n["title"] == "Math")
+                bridge.changeMemory({"op": "create", "id": "s", "parent": math, "kind": "note",
+                                     "title": "Syllabus", "text": "Sections 4.1-4.5\nSkip 4.6"})
+                bridge.changeMemory({"op": "create", "id": "k", "parent": "skills", "kind": "skill",
+                                     "title": "Study guides", "text": "1. Open the syllabus first."})
+                syllabus = next(n["id"] for n in bridge.memoryMap()["nodes"] if n["title"] == "Syllabus")
+                bridge.changeMemory({"op": "link", "parent": "skills", "target": syllabus})
+                lines = memory_outline(bridge.memory.graph_map(about=True))
+            finally:
+                bridge.close()
+        self.assertEqual([line.split(": ", 1)[1] for line in lines], [
+            'folder "Math" — Discrete math course',
+            'note "Syllabus" — Sections 4.1-4.5 …',
+            'folder "Skills"',
+            'skill "Study guides" — 1. Open the syllabus first.',
+            'note "Syllabus" (listed above)'])
+        self.assertTrue(lines[1].startswith("  - ") and lines[3].startswith("  - "))
