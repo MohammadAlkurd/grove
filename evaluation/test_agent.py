@@ -53,7 +53,7 @@ def make_server(script, written):
             self.wfile.flush()
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Mock)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
     return server
 
 
@@ -71,13 +71,17 @@ class AgentTest(unittest.TestCase):
 
     def tearDown(self):
         self.bridge.close()
-        self.server.shutdown()
+        self.stop_server()
         self.tmp.cleanup()
+
+    def stop_server(self):
+        if getattr(self, "server", None):
+            self.server.shutdown()
+            self.server.server_close()
 
     def run_turn(self, script, question="hi", mode="normal", native=True, shelf=None, course=False, guide="",
                  expect_error=False):
-        if getattr(self, "server", None):
-            self.server.shutdown()
+        self.stop_server()
         self.server = make_server(list(script), self.written)
         self.bridge.setCourseEnabled(0, course, {}, "demo")
         self.bridge.send({"provider": {"api": "openai", "port": self.server.server_port}, "model": "demo",
@@ -227,10 +231,6 @@ class TextCallTest(unittest.TestCase):
         self.assertEqual(call["arguments"], {"src": "Terms: " + terms, "t": "a'b", "u": "c"})
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class MemoryOutlineTest(unittest.TestCase):
     def test_tree_shows_each_record_under_its_folder_with_its_first_line(self):
         from desktop.grove import ChatBridge, memory_outline
@@ -295,3 +295,7 @@ class MemoryOutlineTest(unittest.TestCase):
         self.assertEqual([line.split(": ", 1)[-1] for line in folders], [
             'folder "Math" (1 inside)', 'folder "Skills" (1 inside)',
             '(Only folders are listed. memory_read "root" or a folder shows what is inside.)'])
+
+
+if __name__ == "__main__":
+    unittest.main()

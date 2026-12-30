@@ -1,6 +1,7 @@
 # builds and environments
 /node_modules/
 /.runtime/
+/.venv/
 /.venv-mcp/
 /.venv-search/
 /desktop/math.js
