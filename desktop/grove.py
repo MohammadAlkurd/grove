@@ -1515,7 +1515,7 @@ class ChatBridge(QObject):
             capture.close()
         self._captures = {}
         self.typesetter.close()
-        for process in self.lookups:
+        for process in list(self.lookups):
             if process.state() != QProcess.NotRunning:
                 process.kill()
                 process.waitForFinished(2000)
