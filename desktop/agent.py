@@ -433,7 +433,7 @@ class Agent(QObject):
                 args = json.loads(args or "{}")
             except ValueError:
                 pass
-        key = json.dumps([name, args], sort_keys=True, default=str)
+        key = json.dumps([name, args], default=str)
         repeat = self.last_failure if self.last_failure and self.last_failure[0] == key else None
         if repeat and repeat[2]:
             entry["error"] = entry["summary"] = f"{name} repeated after failing"
