@@ -87,6 +87,7 @@ With a local model, nothing leaves the machine unless the learner approves an on
 | --- | --- |
 | `desktop/agent.py` | Planner and agent loop, document and memory tools |
 | `desktop/` | Python app (PySide6) and QML interface |
+| `desktop/grove.py`, `desktop/bridge_*.py` | `ChatBridge`, the object the QML calls, split by area: keys, memory, library, files, chats, MCP |
 | `desktop/worker.py` | Provider requests, streaming and model catalogs (standard library only) |
 | `prompts/` | All model instructions |
 | `evaluation/` | Agent-loop tests |
