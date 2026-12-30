@@ -28,6 +28,11 @@ def cloud_model_id(cloud, model_id):
     return None
 
 
+def first_list(*values):
+    """The first value that is a list, even an empty one, else None."""
+    return next((v for v in values if isinstance(v, list)), None)
+
+
 def cf_property(data, name):
     return any(p.get("property_id") == name and p.get("value") == "true" for p in data.get("properties") or [])
 
@@ -165,18 +170,18 @@ class Provider:
         elif self.cloud:
             options = ["low", "medium", "high"]  # catalogs rarely say; a wrong one gets the provider's error
         else:
-            values = ((data.get("thinking") or {}).get("values") if self.api == "ollama"
-                      else data.get("supported_reasoning_efforts") or data.get("reasoning_efforts")) or []
+            values = (first_list((data.get("thinking") or {}).get("values")) if self.api == "ollama" else
+                      first_list(data.get("supported_reasoning_efforts"), data.get("reasoning_efforts"))) or []
             options = [v for v in values if (self.api == "ollama" and isinstance(v, bool))
                        or (isinstance(v, str) and 0 < len(v) <= 32)]
             if not options and self.api == "openai":
                 options = [False, True]  # bare compatible servers gate thinking through the chat template
         vision = tools = None
         if self.api == "openai" and self.cloud in (None, "openrouter"):
-            modalities = (data.get("architecture") or {}).get("input_modalities") or data.get("input_modalities")
-            params = data.get("supported_parameters")
-            vision = "image" in modalities if isinstance(modalities, list) else caps and "vision" in caps
-            tools = "tools" in params if isinstance(params, list) else caps and "tools" in caps
+            modalities = first_list((data.get("architecture") or {}).get("input_modalities"), data.get("input_modalities"))
+            params = first_list(data.get("supported_parameters"))
+            vision = "image" in modalities if modalities is not None else None if caps is None else "vision" in caps
+            tools = "tools" in params if params is not None else None if caps is None else "tools" in caps
         elif self.cloud == "cloudflare":
             vision, tools = cf_property(data, "vision"), cf_property(data, "function_calling")
         elif self.cloud is None and caps is not None:
