@@ -115,10 +115,11 @@ class Provider:
             headers["Authorization"] = f"Bearer {self.token}"
         try:
             connection = kind(url.hostname, url.port, timeout=timeout)
+            connection.connect()
+            if self.hold:  # before sending, so a stop during connect sends nothing
+                self.hold(connection.sock)
             connection.request(method, url.path + (f"?{url.query}" if url.query else ""),
                                body=None if body is None else json.dumps(body).encode(), headers=headers)
-            if self.hold:
-                self.hold(connection.sock)
             if read_timeout:
                 connection.sock.settimeout(read_timeout)
             response = connection.getresponse()
