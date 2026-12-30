@@ -258,17 +258,17 @@ class MemoryOutlineTest(unittest.TestCase):
                     bridge.changeMemory({"op": "create", "id": "x", "parent": ids.get(parent, parent),
                                          "kind": kind, "title": title, "text": ""})
                     ids[title] = next(n["id"] for n in bridge.memoryMap()["nodes"] if n["title"] == title)
-                self.assertEqual(bridge.changeMemory({"op": "link", "parent": ids["Study guides"],
-                                                      "target": ids["Syllabus"]}), "")
-                reverse = bridge.changeMemory({"op": "link", "parent": ids["Syllabus"], "target": ids["Study guides"]})
+                self.assertEqual(bridge.changeMemory({"op": "link", "parent": ids["Syllabus"],
+                                                      "target": ids["Study guides"]}), "")
+                reverse = bridge.changeMemory({"op": "link", "parent": ids["Study guides"], "target": ids["Syllabus"]})
                 skill = bridge.memory.inspect_node(ids["Study guides"])
                 syllabus = bridge.memory.inspect_node(ids["Syllabus"])
                 graph = bridge.memory.graph_map(about=True)
                 full, folders = memory_outline(graph), memory_outline(graph, limit=4)
             finally:
                 bridge.close()
-        self.assertEqual([c["title"] for c in skill["children"]], ["Syllabus"])
-        self.assertEqual([p["title"] for p in syllabus["parents"]], ["Math", "Study guides"])
+        self.assertEqual([c["title"] for c in syllabus["children"]], ["Study guides"])
+        self.assertEqual([p["title"] for p in skill["parents"]], ["Skills", "Syllabus"])
         self.assertIn("already linked the other way", reverse)
         self.assertEqual(len(full), 6)
         self.assertEqual([line.split(": ", 1)[-1] for line in folders], [
