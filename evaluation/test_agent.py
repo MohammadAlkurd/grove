@@ -246,3 +246,31 @@ class MemoryOutlineTest(unittest.TestCase):
             'skill "Study guides" — 1. Open the syllabus first.',
             'note "Syllabus" (listed above)'])
         self.assertTrue(lines[1].startswith("  - ") and lines[3].startswith("  - "))
+
+    def test_related_records_link_both_ways_and_large_trees_list_folders(self):
+        from desktop.grove import ChatBridge, memory_outline
+        with tempfile.TemporaryDirectory() as tmp:
+            bridge = ChatBridge(memory=PinnedMemory(Path(tmp) / "memory.db"))
+            try:
+                ids = {}
+                for kind, title, parent in [("folder", "Math", "root"), ("note", "Syllabus", "Math"),
+                                            ("skill", "Study guides", "skills"), ("note", "Loose", "root")]:
+                    bridge.changeMemory({"op": "create", "id": "x", "parent": ids.get(parent, parent),
+                                         "kind": kind, "title": title, "text": ""})
+                    ids[title] = next(n["id"] for n in bridge.memoryMap()["nodes"] if n["title"] == title)
+                self.assertEqual(bridge.changeMemory({"op": "link", "parent": ids["Study guides"],
+                                                      "target": ids["Syllabus"]}), "")
+                reverse = bridge.changeMemory({"op": "link", "parent": ids["Syllabus"], "target": ids["Study guides"]})
+                skill = bridge.memory.inspect_node(ids["Study guides"])
+                syllabus = bridge.memory.inspect_node(ids["Syllabus"])
+                graph = bridge.memory.graph_map(about=True)
+                full, folders = memory_outline(graph), memory_outline(graph, limit=4)
+            finally:
+                bridge.close()
+        self.assertEqual([c["title"] for c in skill["children"]], ["Syllabus"])
+        self.assertEqual([p["title"] for p in syllabus["parents"]], ["Math", "Study guides"])
+        self.assertIn("already linked the other way", reverse)
+        self.assertEqual(len(full), 6)
+        self.assertEqual([line.split(": ", 1)[-1] for line in folders], [
+            'folder "Math" (1 inside)', 'folder "Skills" (1 inside)',
+            '(Only folders are listed. memory_read "root" or a folder shows what is inside.)'])

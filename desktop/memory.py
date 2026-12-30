@@ -453,8 +453,12 @@ class PinnedMemory:
                 children = db.execute(
                     """SELECT n.id, n.title, n.kind FROM edges e JOIN nodes n ON n.id=e.child
                        WHERE e.parent=? ORDER BY n.rowid""", (row[0],)).fetchall()
+                parents = db.execute(
+                    """SELECT n.id, n.title, n.kind FROM edges e JOIN nodes n ON n.id=e.parent
+                       WHERE e.child=? ORDER BY n.rowid""", (row[0],)).fetchall()
                 return {"id": row[0], "kind": row[1], "title": row[2], "text": row[3],
-                        "children": [{"id": c[0], "title": c[1], "kind": c[2]} for c in children]}
+                        "children": [{"id": c[0], "title": c[1], "kind": c[2]} for c in children],
+                        "parents": [{"id": p[0], "title": p[1], "kind": p[2]} for p in parents]}
             finally:
                 db.close()
         except (OSError, sqlite3.Error):
@@ -656,7 +660,7 @@ class PinnedMemory:
                 parent = resolve(op.get("parent"))
                 target = resolve(op.get("target"))
                 if not isinstance(parent, str) or not isinstance(target, str) or parent == target:
-                    raise MemoryError("The proposal contains an invalid link change.")
+                    raise MemoryError('A link change needs "parent" (the record to link under) and a different "target".')
                 if not is_open(parent):
                     shown = str(parent)[:60]
                     pending_ids = seen_new.values()
@@ -677,6 +681,12 @@ class PinnedMemory:
                         raise MemoryError("The proposal contains conflicting link changes.")
                     if pair in edge_pairs:
                         raise MemoryError("That link already exists.")
+                    if (target, parent) in batch_linked:
+                        raise MemoryError("This proposal links those records both ways. Keep only one of the two "
+                                          "links: memory_read lists both children and parents.")
+                    if (target, parent) in edge_pairs:
+                        raise MemoryError("Those records are already linked the other way, which is enough: "
+                                          "memory_read lists both children and parents.")
                     if target in ancestors(parent, edge_pairs) or parent == target:
                         raise MemoryError("That link would create a cycle.")
                     check_destination(parent, ttitle)

@@ -38,25 +38,34 @@ IMAGE_PIXEL_BUDGET = 1200000
 
 
 def memory_outline(graph, limit=80):
-    """Saved memory as an indented tree under root, without the pinned preferences."""
+    """Saved memory as an indented tree under root, without the pinned preferences.
+    When it is longer than limit lines, only folders are listed, with how many records each holds."""
     nodes = {n["id"]: n for n in graph["nodes"]}
     children = {}
     for edge in graph["edges"]:
         children.setdefault(edge["parent"], []).append(edge["child"])
-    lines, seen = [], set()
 
-    def walk(parent, depth):
-        for node_id in sorted(children.get(parent, []), key=lambda i: (nodes[i]["kind"] != "folder", nodes[i]["title"])):
-            if node_id in ("root", "pinned") or len(lines) >= limit:
-                continue
-            node = nodes[node_id]
-            about = " (listed above)" if node_id in seen else f" — {node['about']}" if node.get("about") else ""
-            lines.append(f"{'  ' * depth}- {node_id}: {node['kind']} \"{node['title']}\"{about}")
-            if node_id not in seen:  # a record linked into several folders is expanded once
-                seen.add(node_id)
-                walk(node_id, depth + 1)
+    def tree(folders_only):
+        lines, seen = [], set()
 
-    walk("root", 0)
+        def walk(parent, depth):
+            for node_id in sorted(children.get(parent, []), key=lambda i: (nodes[i]["kind"] != "folder", nodes[i]["title"])):
+                node = nodes[node_id]
+                if node_id in ("root", "pinned") or len(lines) > limit or folders_only and node["kind"] != "folder":
+                    continue
+                about = " (listed above)" if node_id in seen else f" — {node['about']}" if node.get("about") else ""
+                held = f" ({len(children.get(node_id, []))} inside)" if folders_only and node_id not in seen else ""
+                lines.append(f"{'  ' * depth}- {node_id}: {node['kind']} \"{node['title']}\"{held}{about}")
+                if node_id not in seen:  # a record linked into several places is expanded once
+                    seen.add(node_id)
+                    walk(node_id, depth + 1)
+
+        walk("root", 0)
+        return lines
+
+    lines = tree(False)
+    if len(lines) > limit:
+        return tree(True)[:limit] + ['(Only folders are listed. memory_read "root" or a folder shows what is inside.)']
     return lines if len(lines) > 1 else []  # the built-in Skills folder alone is nothing saved
 
 
