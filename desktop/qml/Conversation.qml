@@ -10,15 +10,15 @@ Item {
     property var pendingTurn: null
     function saveState() {
         pane.userScrolled()
-        app.updateChat({ draft: editor.text, attachments: files.items, scroll: thread.contentY })
+        app.updateChat({ draft: composer.editor.text, attachments: composer.files.items, scroll: thread.contentY })
         // drafts survive restarts once the chat is real
         if (app.chat.id && (app.chat.messages || []).length) app.persistMeta(app.current)
     }
     function attachFiles(urls) {
-        files.attach(urls)
+        composer.files.attach(urls)
     }
     function attachShelfPage(item) {
-        files.items = files.items.concat([item])
+        composer.files.items = composer.files.items.concat([item])
     }
     function addToShelf(url) {
         app.shelfOpen = true
@@ -26,10 +26,10 @@ Item {
     }
     function restoreState() {
         pane.userScrolled()
-        editor.text = app.chat.draft || ""
-        files.items = app.chat.attachments || []
+        composer.editor.text = app.chat.draft || ""
+        composer.files.items = app.chat.attachments || []
         Qt.callLater(() => thread.contentY = app.chat.scroll || 0)
-        editor.forceActiveFocus()
+        composer.editor.forceActiveFocus()
         Qt.callLater(refreshCourse)
         // the context ring measures the active chat's latest turn — reseed it
         // from history so it does not show a different chat's numbers
@@ -346,7 +346,7 @@ Item {
         app.toast("Handoff draft ready. Review and edit it before sending.")
     }
     function modelTurn(input, question, messages) {
-        const snapshot = localChat.snapshotFiles(files.items)
+        const snapshot = localChat.snapshotFiles(composer.files.items)
         if (snapshot.error) { app.toast(snapshot.error); return }
         const caption = snapshot.items.filter(f => !f.png).map(f => "[" + f.name + "]").concat(input || []).join("\n")
         const pictures = snapshot.items.filter(f => f.png).map(f => ({name: f.name, source: "data:image/png;base64," + f.png}))
@@ -402,7 +402,7 @@ Item {
         // them even when Course memory is off so deterministic reading works.
         const shelfExtra = ((app.chat && app.chat.extra) || {}).shelf || []
         if (shelfExtra.length) turn.shelf = shelfExtra
-        const updates = {messages, retryTurn: null, draft: "", attachments: [], title: app.chat.title === "New chat" ? (input || files.items[0].name).slice(0,42) : app.chat.title}
+        const updates = {messages, retryTurn: null, draft: "", attachments: [], title: app.chat.title === "New chat" ? (input || composer.files.items[0].name).slice(0,42) : app.chat.title}
         if (pictures.length) updates.activeImages = {index: messages.length, key: modelKey}
         messages.push({mine: true, body: question, caption, pictures})
         app.updateChat(updates)
@@ -411,7 +411,7 @@ Item {
             localChat.saveMessages(app.chat.id, messages.length - 1, [messages[messages.length - 1]])
             app.touchChat(app.current)
         }
-        editor.clear(); files.items = []
+        composer.editor.clear(); composer.files.items = []
         startTurn(turn)
     }
     function startTurn(turn) {
@@ -433,9 +433,9 @@ Item {
     }
     function send() {
         if (app.pendingChat !== -1) { app.toast("Wait for the current answer or stop it first."); return }
-        const input = editor.text.trim()
-        if (!input && !files.count) return
-        const question = files.items.map(f => "[" + f.name + "]").concat(input || []).join("\n")
+        const input = composer.editor.text.trim()
+        if (!input && !composer.files.count) return
+        const question = composer.files.items.map(f => "[" + f.name + "]").concat(input || []).join("\n")
         const messages = (app.chat.messages || []).slice()
         if (app.live) {
             if (!app.modelSettings.ready) {
@@ -1103,229 +1103,10 @@ Item {
         text: "No model connected"
         size: 14; color: app.muted
     }
-    Rectangle {
+    Composer {
         id: composer
-        visible: app.live
+        conversation: pane
         anchors { horizontalCenter: parent.horizontalCenter; bottom: footer.top }
-        width: pane.columnWidth; height: composeColumn.implicitHeight + 25
-        color: app.surface
-        radius: 18; border.color: editor.activeFocus ? "#78A392" : app.edge
-        Column {
-            id: composeColumn
-            x: 13; y: 12; width: parent.width - 26; spacing: 9
-            Row {
-                id: activeRow
-                spacing: 8
-                readonly property var active: app.chat && app.chat.activeImages ? app.chat.activeImages : null
-                readonly property var source: active && app.chat.messages && active.index >= 0 && active.index < app.chat.messages.length
-                    ? app.chat.messages[active.index] : null
-                readonly property int count: source && source.pictures ? source.pictures.length : 0
-                readonly property bool paused: !!active && active.key !== app.modelSettings.key
-                visible: count > 0
-                height: visible ? 26 : 0
-                Glyph { name: "image"; size: 14; tint: app.muted; anchors.verticalCenter: parent.verticalCenter }
-                Txt {
-                    anchors.verticalCenter: parent.verticalCenter
-                    size: 12; color: app.muted; textFormat: Text.PlainText
-                    text: activeRow.paused
-                        ? activeRow.count + " saved image(s) · paused, reattach for this model"
-                        : activeRow.count + " active image(s) · resent with follow-ups"
-                }
-                Btn {
-                    objectName: "clearActiveImages"
-                    text: "Remove"; size: 12; ink: app.sine; implicitHeight: 24
-                    anchors.verticalCenter: parent.verticalCenter
-                    onClicked: app.updateChat({activeImages: null})
-                }
-            }
-            Attachments { id: files; width: parent.width }
-            ScrollView {
-                width: parent.width; height: Math.max(39,Math.min(125, editor.contentHeight + 10))
-                clip: true
-                TextArea {
-                    id: editor
-                    objectName: "composer"
-                    font.family: app.sans; font.pixelSize: 16
-                    wrapMode: TextEdit.Wrap
-                    color: app.ink; placeholderTextColor: app.muted
-                    placeholderText: app.mode.key === "teach" && app.chat.question ? "Ask a follow-up question…" : app.mode.placeholder
-                    leftPadding: 6; topPadding: 5; background: null
-                    ContextMenu.menu: Menu {
-                        MenuItem { text: "Undo"; enabled: editor.canUndo; onTriggered: editor.undo() }
-                        MenuItem { text: "Redo"; enabled: editor.canRedo; onTriggered: editor.redo() }
-                        MenuSeparator {}
-                        MenuItem { text: "Cut"; enabled: !!editor.selectedText; onTriggered: editor.cut() }
-                        MenuItem { text: "Copy"; enabled: !!editor.selectedText; onTriggered: editor.copy() }
-                        MenuItem {
-                            text: "Paste"
-                            onTriggered: {
-                                if (!files.pasteImages()) editor.paste()
-                                editor.forceActiveFocus()
-                            }
-                        }
-                        MenuItem {
-                            text: "Delete"; enabled: !!editor.selectedText
-                            onTriggered: editor.remove(editor.selectionStart, editor.selectionEnd)
-                        }
-                        MenuSeparator {}
-                        MenuItem { text: "Select All"; enabled: editor.length > 0; onTriggered: editor.selectAll() }
-                    }
-                    Keys.onPressed: event => {
-                        if (event.matches(StandardKey.Paste)) {
-                            event.accepted = files.pasteImages()
-                        } else if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && !(event.modifiers & Qt.ShiftModifier)) {
-                            event.accepted = true; pane.send()
-                        }
-                    }
-                }
-            }
-            RowLayout {
-                id: composerControls
-                width: parent.width; spacing: 10
-                readonly property real fixedWidth: attachButton.implicitWidth + composerSeparator.implicitWidth + sendButton.implicitWidth
-                    + (courseToggle.visible ? courseToggle.implicitWidth + 10 : 0)
-                    + (mcpToggle.visible ? mcpToggle.implicitWidth + 10 : 0)
-                readonly property real intensityReserve: fixedWidth + 10 * (5 + (thinking.visible ? 1 : 0))
-                    + (thinking.visible ? thinking.implicitWidth : 0) + intensityButton.implicitWidth
-                readonly property bool showIntensity: !!app.mode.intensity && composeColumn.width - intensityReserve >= 110
-                readonly property real modeAvailable: composeColumn.width - fixedWidth
-                    - 10 * (4 + (thinking.visible ? 1 : 0) + (intensityButton.visible ? 1 : 0))
-                    - (thinking.visible ? thinking.implicitWidth : 0)
-                    - (intensityButton.visible ? intensityButton.implicitWidth : 0)
-                Btn {
-                    id: attachButton
-                    objectName: "attachFiles"
-                    symbol: "paperclip"; iconSize: 19; tip: "Attach files or paste images with Ctrl+V"; ink: app.muted
-                    onClicked: files.pick()
-                }
-                Rectangle { id: composerSeparator; implicitWidth: 1; implicitHeight: 19; color: app.line }
-                ModeSwitch {
-                    available: composerControls.modeAvailable
-                }
-                Btn {
-                    id: thinking
-                    objectName: "thinkingPicker"
-                    readonly property var settings: app.modelSettings
-                    visible: app.live && (settings.namedEffort || settings.options.length > 1)
-                    enabled: app.pendingChat === -1
-                    symbol: "brain"; iconSize: 17; gap: 6; size: 13; pad: 8
-                    trailing: "chevron-down"
-                    ink: settings.effort ? app.green : app.muted
-                    text: (composeColumn.width < 435 ? "" : settings.namedEffort ? "Effort: " : "Thinking: ") + settings.label(settings.effort)
-                    tip: "Thinking options for " + settings.model
-                    onClicked: effortMenu.open()
-                    Popup {
-                        id: effortMenu
-                        padding: 5; y: -height - 5; margins: 8
-                        background: Rectangle { radius: 12; color: app.surface; border.color: app.edge }
-                        contentItem: Column {
-                            Repeater {
-                                model: thinking.settings.namedEffort ? [null].concat(thinking.settings.options) : thinking.settings.options
-                                Btn {
-                                    required property var modelData
-                                    width: 150; start: true
-                                    text: thinking.settings.label(modelData)
-                                    trailing: thinking.settings.effort === modelData ? "check" : ""
-                                    onClicked: {
-                                        thinking.settings.setEffort(modelData)
-                                        effortMenu.close()
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                Btn {
-                    id: intensityButton
-                    objectName: "hintIntensity"
-                    visible: composerControls.showIntensity
-                    text: ["Strict","Balanced","Supportive"][app.intensity]; size: 12; ink: app.muted
-                    trailing: "sliders-horizontal"; tip: "Change hint intensity"
-                    onClicked: app.intensity = (app.intensity+1)%3
-                }
-                Btn {
-                    id: mcpToggle
-                    objectName: "mcpToggle"
-                    visible: app.live
-                    symbol: "globe"; iconSize: 16; gap: 6; size: 12; pad: 7
-                    ink: pane.mcpOn ? app.green : app.muted
-                    text: composeColumn.width < 720 ? "" : "Tools"
-                    tip: (composeColumn.width < 720 ? "Tools, " + (pane.mcpOn ? "on" : "off") + ". " : "")
-                         + "Online search, PDFs and other connected tools"
-                    onClicked: {
-                        if (!localChat.mcpAvailable() && !app.modelSettings.toolSupport) { app.dialog = "tools"; return }
-                        mcpMenu.open()
-                    }
-                    Popup {
-                        id: mcpMenu
-                        padding: 5; y: -height - 5; margins: 8
-                        background: Rectangle { radius: 12; color: app.surface; border.color: app.edge }
-                        contentItem: Column {
-                            Btn {
-                                objectName: "mcpToggleOn"
-                                width: 230; start: true
-                                text: "External tools"
-                                trailing: pane.mcpOn ? "check" : ""
-                                onClicked: {
-                                    pane.mcpOn = !pane.mcpOn
-                                    localChat.setMcpEnabled(pane.mcpOn)
-                                    mcpMenu.close()
-                                }
-                            }
-                            Btn {
-                                objectName: "mcpNativeTools"
-                                width: 230; start: true
-                                visible: app.modelSettings.toolSupport
-                                text: "Native tool calls"
-                                trailing: app.modelSettings.nativeTools ? "check" : ""
-                                tip: "Use the provider's tool-calling interface instead of textual JSON calls"
-                                onClicked: {
-                                    app.modelSettings.setNativeTools(!app.modelSettings.nativeTools)
-                                    mcpMenu.close()
-                                }
-                            }
-                            Btn {
-                                objectName: "mcpManageTools"
-                                width: 230; start: true
-                                text: "Manage tools"
-                                onClicked: { app.dialog = "tools"; mcpMenu.close() }
-                            }
-                            Btn {
-                                objectName: "mcpResetAlways"
-                                width: 230; start: true
-                                text: "Ask again for every tool"
-                                tip: "Forget every always-allow decision; each tool asks again"
-                                onClicked: { localChat.resetMcpAlways(); mcpMenu.close() }
-                            }
-                        }
-                    }
-                }
-                Btn {
-                    id: courseToggle
-                    objectName: "courseToggle"
-                    visible: app.live && !!localChat && !!localChat.courseMemory
-                    symbol: "book-marked"; iconSize: 16; gap: 6; size: 12; pad: 7
-                    ink: pane.courseEnabled() ? app.green : app.muted
-                    text: composeColumn.width < 720 ? "" : "Course memory"
-                    tip: (composeColumn.width < 720 ? "Course memory, " + (pane.courseEnabled() ? "on" : "off") + ". " : "")
-                        + "Look up your notes before answering"
-                    onClicked: pane.toggleCourse()
-                }
-                Item { Layout.fillWidth: true }
-                Btn {
-                    id: sendButton
-                    objectName: "sendButton"
-                    readonly property bool generating: app.pendingChat === app.current && pane.summarySource < 0
-                    symbol: generating ? "x" : "arrow-up"; iconSize: 21; tip: generating ? "Stop generating" : "Send   Enter"; implicitWidth: 38; implicitHeight: 38; curve: 12
-                    fill: app.green; over: app.pressedGreen; ink: app.accentText
-                    onClicked: {
-                        if (generating) localChat.stop()
-                        else if (!editor.text.trim() && !files.count) editor.forceActiveFocus()
-                        else pane.send()
-                    }
-                }
-            }
-        }
     }
     readonly property int successfulPairs: {
         const msgs = app.chat.messages || []
@@ -1360,7 +1141,7 @@ Item {
         pane.addToShelf(url)
     }
     Component.onCompleted: {
-        files.pdfHandler = url => pane.addToShelf(url)
+        composer.files.pdfHandler = url => pane.addToShelf(url)
         // the tools on/off choice persists across chats and restarts
         if (typeof localChat !== "undefined") pane.mcpOn = localChat.mcpEnabled()
     }
