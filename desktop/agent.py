@@ -119,12 +119,12 @@ def document_tools(documents):
     def run(args, done):
         doc = by_id.get(args["document"])
         if doc is None:
-            return done("Unknown document id. Use an id from the document list.")
+            return done("Unknown document id. Use an id from the document list.", failed=True)
         count = doc["pages"] or 1
         first = max(1, args["first_page"])
         last = min(max(first, args.get("last_page") or first), count)
         if first > count:
-            return done(f"{doc['title']} has only {count} pages.")
+            return done(f"{doc['title']} has only {count} pages.", failed=True)
         end = min(last, first + PAGE_LIMIT - 1)
         parts = []
         for page in range(first, end + 1):
@@ -168,7 +168,7 @@ class MemoryTools:
             else:
                 self.opened.add(node_id)
                 found.append(node)
-        done(json.dumps(found, ensure_ascii=False))
+        done(json.dumps(found, ensure_ascii=False), failed=all("error" in node for node in found))
 
     def change(self, args, done):
         result = self.memory.prepare(args["changes"], self.opened, self.head)
