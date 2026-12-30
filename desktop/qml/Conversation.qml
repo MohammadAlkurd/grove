@@ -826,6 +826,7 @@ Item {
                         visible: app.live && !!app.chat.retryTurn && index === app.chat.messages.length - 1
                             && app.chat.retryTurn.model === app.modelSettings.model
                             && app.chat.retryTurn.provider.port === app.modelSettings.provider.port
+                            && (app.chat.retryTurn.provider.host || "") === (app.modelSettings.provider.host || "")
                             && app.chat.retryTurn.provider.api === app.modelSettings.provider.api
                             && (app.chat.retryTurn.provider.cloud || "") === (app.modelSettings.provider.cloud || "")
                             && app.chat.retryTurn.provider.name === app.modelSettings.provider.name

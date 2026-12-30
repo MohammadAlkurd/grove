@@ -54,12 +54,14 @@ Column {
     }
     function addProvider() {
         const name = providerName.text.trim()
-        const url = address.text.trim().match(/^http:\/\/(?:127\.0\.0\.1|localhost):(\d{1,5})(\/v1)?\/?$/i)
-        if (!name || !url || Number(url[1]) < 1 || Number(url[1]) > 65535) {
-            problem = "Enter a name and a local HTTP address with a port. Use /v1 for OpenAI-compatible servers."
+        const url = address.text.trim().match(/^http:\/\/([A-Za-z0-9.-]+):(\d{1,5})(\/v1)?\/?$/i)
+        if (!name || !url || Number(url[2]) < 1 || Number(url[2]) > 65535) {
+            problem = "Enter a name and an HTTP address with a port, such as http://192.168.1.20:1234/v1. Use /v1 for OpenAI-compatible servers."
             return
         }
-        const item = {name, port: Number(url[1]), api: url[2] ? "openai" : "ollama"}
+        const host = url[1].toLowerCase()
+        const item = {name, port: Number(url[2]), api: url[3] ? "openai" : "ollama"}
+        if (host !== "localhost" && host !== "127.0.0.1") item.host = host
         if (store.providers.some(p => p.name.toLowerCase() === name.toLowerCase())) {
             problem = "That provider name is already in use."
             return
@@ -177,8 +179,8 @@ Column {
     Column {
         visible: picker.adding && picker.customAdding; width: parent.width; spacing: 9
         Input { id: providerName; objectName: "providerName"; placeholderText: "Provider name"; maximumLength: 32; onAccepted: address.forceActiveFocus() }
-        Input { id: address; objectName: "providerAddress"; placeholderText: "http://localhost:1234/v1"; onAccepted: picker.addProvider() }
-        Note { text: "Ollama: http://localhost:11434\nOpenAI-compatible: http://localhost:1234/v1" }
+        Input { id: address; objectName: "providerAddress"; placeholderText: "http://192.168.1.20:1234/v1"; onAccepted: picker.addProvider() }
+        Note { text: "Ollama: http://localhost:11434\nOpenAI-compatible (LM Studio): http://localhost:1234/v1\nAnother computer: use its IP address instead of localhost." }
         Btn { objectName: "saveCustom"; text: "Save and list models"; fill: app.green; ink: app.accentText; over: app.pressedGreen; onClicked: picker.addProvider() }
     }
     Column {
@@ -192,7 +194,7 @@ Column {
                 width: parent.width; start: true; height: 39
                 visible: picker.providerVisible(modelData, index)
                 symbol: modelData.cloud ? "cloud" : "server"; text: modelData.name
-                hint: modelData.cloud ? "Cloud provider" : (modelData.api === "ollama" ? "Ollama" : "OpenAI compatible") + "  ·  " + modelData.port
+                hint: modelData.cloud ? "Cloud provider" : (modelData.api === "ollama" ? "Ollama" : "OpenAI compatible") + "  ·  " + (modelData.host ? modelData.host + ":" : "") + modelData.port
                 ink: picker.providerIndex === index ? app.green : app.ink
                 fill: picker.providerIndex === index ? app.mint : "transparent"
                 trailing: "chevron-right"

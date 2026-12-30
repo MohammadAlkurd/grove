@@ -31,6 +31,8 @@ pub struct Provider {
     pub token: String,
     #[serde(default)]
     pub account_id: String,
+    #[serde(default)]
+    host: String,
     port: u16,
 }
 
@@ -260,7 +262,17 @@ impl Provider {
                 .ok_or("Invalid cloud provider path")?;
             return Ok(format!("{base}{suffix}"));
         }
-        Ok(format!("http://127.0.0.1:{}{path}", self.port))
+        let host = match self.host.trim() {
+            "" => "127.0.0.1",
+            host if host
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-') =>
+            {
+                host
+            }
+            _ => return Err("Enter the server address as a host name or IP address".into()),
+        };
+        Ok(format!("http://{host}:{}{path}", self.port))
     }
 
     pub fn models(&self) -> Result<Vec<Model>> {
@@ -551,6 +563,22 @@ pub(crate) mod tests {
             openrouter.url("/v1/chat/completions").unwrap(),
             "https://openrouter.ai/api/v1/chat/completions"
         );
+    }
+
+    #[test]
+    fn local_server_can_be_on_another_machine() {
+        let local = provider(json!({"api":"openai","port":1234}));
+        assert_eq!(
+            local.url("/v1/models").unwrap(),
+            "http://127.0.0.1:1234/v1/models"
+        );
+        let lan = provider(json!({"api":"openai","host":"192.168.1.20","port":1234}));
+        assert_eq!(
+            lan.url("/v1/models").unwrap(),
+            "http://192.168.1.20:1234/v1/models"
+        );
+        let bad = provider(json!({"api":"openai","host":"evil.com/x?","port":1234}));
+        assert!(bad.url("/v1/models").is_err());
     }
 
     #[test]
