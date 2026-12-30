@@ -119,12 +119,12 @@ def document_tools(documents):
     def run(args, done):
         doc = by_id.get(args["document"])
         if doc is None:
-            return done("Unknown document id. Use an id from the document list.")
+            return done("Unknown document id. Use an id from the document list.", failed=True)
         count = doc["pages"] or 1
         first = max(1, args["first_page"])
         last = min(max(first, args.get("last_page") or first), count)
         if first > count:
-            return done(f"{doc['title']} has only {count} pages.")
+            return done(f"{doc['title']} has only {count} pages.", failed=True)
         end = min(last, first + PAGE_LIMIT - 1)
         parts = []
         for page in range(first, end + 1):
@@ -168,12 +168,12 @@ class MemoryTools:
             else:
                 self.opened.add(node_id)
                 found.append(node)
-        done(json.dumps(found, ensure_ascii=False))
+        done(json.dumps(found, ensure_ascii=False), failed=all("error" in node for node in found))
 
     def change(self, args, done):
         result = self.memory.prepare(args["changes"], self.opened, self.head)
         if "error" in result:
-            return done("Rejected; nothing was staged. " + result["error"])
+            return done("Rejected; nothing was staged. " + result["error"], failed=True)
         self.stage(list(args["changes"]), set(self.opened), result["head"], result["review"],
                    str(args.get("summary", ""))[:400])
         done("Staged for review. Nothing is saved until the learner clicks Apply.")
@@ -219,9 +219,9 @@ def mcp_tools(flow, note_file, note_images, notes_open):
                                                        for f in result["files"])
                                 + ". The learner sees a download card.")
                 if result.get("declined"):
-                    return done("The learner declined this call. Do not retry it.")
+                    return done("The learner declined this call. Do not retry it.", failed=True)
                 if result.get("error"):
-                    return done("Failed: " + str(result["error"]))
+                    return done("Failed: " + str(result["error"]), failed=True)
                 images = result.get("images") or []
                 note_images(images)
                 shown = "; ".join(i.get("title") or i.get("source") or "picture" for i in images)
@@ -280,6 +280,7 @@ class Agent(QObject):
         self.transcript, self.guide, self.thought, self.used = [], "", "", set()
         self.next = [str(g) for g in turn.get("nextGuides") or []]  # guides for later parts of the request
         self.process, self.stopped, self.count = None, False, 0
+        self.last_failure = None  # (call, error, warned) of the previous call if it failed
 
     def start(self):
         if self.turn.get("guide"):  # a later part of the request: the planner already wrote its guide
@@ -435,6 +436,12 @@ class Agent(QObject):
                 args = json.loads(args or "{}")
             except ValueError:
                 pass
+        plain = json.loads(json.dumps(args, default=str, skipkeys=True))  # keys become strings, so they sort
+        key = json.dumps([name, plain], sort_keys=True)
+        repeat = self.last_failure if self.last_failure and self.last_failure[0] == key else None
+        if repeat and repeat[2]:
+            entry["error"] = entry["summary"] = f"{name} repeated after failing"
+            return self.failed.emit(f"The model kept repeating a {name} call that failed: {repeat[1][:300]}")
         call_id = f"call_{len(self.transcript)}"
         if self.native:
             self.transcript.append({"role": "assistant", "content": text,
@@ -448,11 +455,12 @@ class Agent(QObject):
         self.changed.emit()
         finished = []
 
-        def done(result, images=()):
+        def done(result, images=(), failed=False):
             if finished or self.stopped:
                 return
             finished.append(True)
             result = str(result)[:RESULT_CHARS]
+            self.last_failure = (key, repeat[1] if repeat else result, bool(repeat)) if failed or repeat else None
             entry["summary"] += " → " + result.splitlines()[0][:120] if result else ""
             if self.native:
                 self.transcript.append({"role": "tool", "tool_call_id": call_id, "name": name, "content": result})
@@ -464,22 +472,25 @@ class Agent(QObject):
             self.changed.emit()
             self._step()
 
+        if repeat:
+            return done("This call is the same as your last one, which failed. Change the arguments or do "
+                        f"something else. Sending it again ends the turn. The error was: {repeat[1]}", failed=True)
         spec = self.tools.get(name)
         if spec is None:
-            return done(f"Unknown tool {name}. Available: {', '.join(self.tools)}.")
+            return done(f"Unknown tool {name}. Available: {', '.join(self.tools)}.", failed=True)
         try:  # an empty registry: schema $refs never trigger network fetches
             validator = jsonschema.Draft202012Validator(spec["input_schema"], registry=Registry())
             problem = next(validator.iter_errors(args), None)
         except Exception:
-            return done(f"{name} has a tool schema Grove cannot check.")
+            return done(f"{name} has a tool schema Grove cannot check.", failed=True)
         if problem:
             where = "/".join(map(str, problem.absolute_path))
             return done(f"Invalid arguments: {where + ': ' if where else ''}{problem.message}. "
-                        f"Call {name}({signature(spec)}).")
+                        f"Call {name}({signature(spec)}).", failed=True)
         try:
             spec["run"](args, done)
         except Exception as error:  # a tool bug must not hang the turn
-            done(f"The tool failed: {type(error).__name__}.")
+            done(f"The tool failed: {type(error).__name__}.", failed=True)
 
 
 class StagedChange(QObject):
