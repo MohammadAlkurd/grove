@@ -274,6 +274,12 @@ class MemoryOutlineTest(unittest.TestCase):
                 latest = bridge.memory.history()[0]
                 self.assertEqual(latest["changes"], [{"title": 'Rename "Math"', "before": "Math",
                                                       "after": "Discrete math"}])
+                physics = next(n["id"] for n in bridge.memoryMap()["nodes"] if n["title"] == "Physics")
+                self.assertIn("changed since", bridge.changeMemory({"op": "edit", "id": physics, "title": "Math",
+                                                                    "originalTitle": "Old"}))
+                self.assertEqual(bridge.changeMemory({"op": "edit", "id": physics, "title": "Math"}), "")
+                self.assertIn("now named", bridge.memory.undo(latest["id"]))
+                self.assertEqual(bridge.memory.undo(bridge.memory.history()[0]["id"]), "")
                 self.assertEqual(bridge.memory.undo(latest["id"]), "")
                 self.assertEqual(bridge.memoryNode(math)["title"], "Math")
             finally:

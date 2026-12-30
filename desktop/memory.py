@@ -380,6 +380,12 @@ class PinnedMemory:
                 if not changes and not renames and not structural:
                     db.rollback()
                     return "That memory revision has no changes to undo."
+                for node_id, title in renames:
+                    if db.execute("""SELECT 1 FROM edges e JOIN edges s ON s.parent=e.parent
+                                     JOIN nodes n ON n.id=s.child WHERE e.child=? AND s.child<>? AND n.title=?""",
+                                  (node_id, node_id, title)).fetchone():
+                        db.rollback()
+                        return f'Another record in the same folder is now named "{title}". Rename it first.'
                 for node_id, _before in changes + renames:
                     last = db.execute("SELECT last_revision FROM nodes WHERE id=?", (node_id,)).fetchone()
                     if last is None or last[0] != revision_id:
