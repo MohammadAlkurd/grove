@@ -93,7 +93,7 @@ With a local model, nothing leaves the machine unless the learner approves an on
 | `evaluation/` | Agent-loop tests |
 
 ```sh
-scripts/check.sh            # lint and run all tests (~15 s)
+scripts/check.sh            # lint and run all tests (~10 s)
 scripts/check.sh -k Memory  # only tests whose name matches
 ```
 

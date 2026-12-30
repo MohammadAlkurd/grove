@@ -14,8 +14,10 @@ if [ -n "$missing" ]; then
     echo "Install these first:$missing" >&2
     exit 1
 fi
-npm ci --silent
-node scripts/build-math.mjs
+if [ ! desktop/math.js -nt package-lock.json ] || [ ! desktop/math.js -nt scripts/build-math.mjs ]; then
+    npm ci --silent
+    node scripts/build-math.mjs
+fi
 if ! python3 -c 'import PySide6, cryptography, jsonschema, referencing' 2>/dev/null; then
     [ -d .venv ] || python3 -m venv .venv
     .venv/bin/pip install --quiet -r requirements.txt
