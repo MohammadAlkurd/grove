@@ -21,22 +21,39 @@ const doc = mathjax.document('', {
 })
 doc.outputJax.font.loadDynamicFilesSync()
 
-function formula(source, tex, display) {
+function render(tex) {
     try {
         // Delimiters control placement, not the size of fractions and their contents.
-        const container = doc.convert(tex.trim(), {display: true})
+        const container = doc.convert(tex, {display: true})
         // data-latex attributes embed the raw TeX source — including characters
         // like < that are invalid inside XML attribute values. Browsers tolerate
         // it, but Qt's strict XML parser rejects the whole SVG and renders a
         // blank image. They carry nothing the rendering needs: strip them all.
         const svg = adaptor.innerHTML(container).replace(/ data-latex="[^"]*"/g, '')
         const box = svg.match(/viewBox="[-.\d]+ [-.\d]+ ([.\d]+) ([.\d]+)"/)
-        if (!box || svg.includes('data-mjx-error=') || svg.length > 500000) return {source}
+        if (!box || svg.includes('data-mjx-error=') || svg.length > 500000) return {}
         // MathJax's SVG coordinates use 1000 units per em.
-        return {source, svg, display, w: Number(box[1]) / 1000, h: Number(box[2]) / 1000}
+        return {svg, w: Number(box[1]) / 1000, h: Number(box[2]) / 1000}
     } catch {
-        return {source}
+        return null  // also when Grove interrupts it: don't cache
     }
+}
+
+// Each formula takes about 60 ms in Qt's engine, and a streaming reply is typeset
+// again after every paragraph, so formulas are rendered once. Labels and
+// references depend on the rest of the text, so those are always rendered.
+const cache = new Map()
+function formula(source, tex, display) {
+    tex = tex.trim()
+    let box = cache.get(tex)
+    if (!box) {
+        box = render(tex)
+        if (box && !/\\(label|ref|eqref|tag)\b/.test(tex)) {
+            if (cache.size >= 2000) cache.clear()
+            cache.set(tex, box)
+        }
+    }
+    return box?.svg ? {source, svg: box.svg, display, w: box.w, h: box.h} : {source}
 }
 
 // Ignore code, skip a lone "$$", and don't pair currency amounts such as "$5 and $10".

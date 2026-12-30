@@ -1,10 +1,12 @@
 """Typesets the math in replies with desktop/math.js (MathJax) in Qt's JS engine, on one background thread."""
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QThread, Signal, Slot
+from PySide6.QtCore import QLoggingCategory, QObject, QThread, Signal, Slot
 from PySide6.QtQml import QJSEngine
 
 SCRIPT = Path(__file__).with_name("math.js")
+# The bundled MathJax uses functions before declaring them, which is valid but logs dozens of lines.
+QLoggingCategory.setFilterRules("qt.qml.usedbeforedeclared=false")
 
 
 class _Engine(QObject):
