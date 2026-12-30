@@ -2,7 +2,7 @@
 from pathlib import Path
 
 from PySide6.QtCore import QLoggingCategory, QObject, QThread, Signal, Slot
-from PySide6.QtQml import QJSEngine
+from PySide6.QtQml import QJSEngine, QJSValue
 
 SCRIPT = Path(__file__).with_name("math.js")
 # The bundled MathJax uses functions before declaring them, which is valid but logs dozens of lines.
@@ -25,7 +25,8 @@ class _Engine(QObject):
     def run(self, key, text):
         self.js.setInterrupted(False)
         render = self.js.globalObject().property("groveMath")
-        result = render.call([text]) if render.isCallable() else None
+        # A plain str fails to convert when it holds characters such as an em dash, and the call gets no text.
+        result = render.call([QJSValue(text)]) if render.isCallable() else None
         self.done.emit(key, result.toString() if result is not None and not result.isError() else "[]")
 
 
