@@ -19,7 +19,7 @@ import jsonschema
 from referencing import Registry
 from PySide6.QtCore import QObject, Property, Signal, Slot
 
-from desktop import books, worker
+from desktop import books
 from desktop.provider_errors import sanitize
 
 PROMPTS = Path(__file__).resolve().parent.parent / "prompts"
@@ -305,7 +305,11 @@ class Call(QObject):
             self.events.append(event)
             if len(self.events) == 1:  # a single wakeup drains every queued event
                 self._emit(self.ready)
-        error = worker.run(self.query, push, self._hold, self.models)
+        from desktop import worker  # on first use, so Grove starts without loading http.client
+        try:
+            error = worker.run(self.query, push, self._hold, self.models)
+        except Exception as unexpected:  # ended must always fire, or the chat stays busy
+            error = f"{type(unexpected).__name__}: {unexpected}"
         self._emit(self.ended, error)
 
 

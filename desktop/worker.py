@@ -1,6 +1,7 @@
 """One model call: stream a turn as events {text, thinking, done}, where the done
 event adds usage and any native tool call; or list a provider's models.
 Standard library only, so the same code runs on desktop and Android."""
+import http.client
 import json
 import os
 import re
@@ -106,7 +107,6 @@ class Provider:
     def request(self, method, path, body=None, timeout=5, read_timeout=None):
         """Open a request without proxies or redirects; returns (status, reason, response)."""
         url = urlsplit(self.url(path))
-        import http.client  # here, so Grove starts without loading it
         kind = http.client.HTTPSConnection if url.scheme == "https" else http.client.HTTPConnection
         headers = {"Content-Type": "application/json", "Connection": "close"}
         if self.cloud == "anthropic":
@@ -123,7 +123,7 @@ class Provider:
             if read_timeout:
                 connection.sock.settimeout(read_timeout)
             response = connection.getresponse()
-        except OSError as error:
+        except (OSError, http.client.HTTPException) as error:
             raise Failure("Cloud provider request failed" if self.cloud else str(error)) from None
         return response
 
@@ -135,7 +135,7 @@ class Provider:
         try:
             with response:
                 return json.loads(response.read())
-        except (OSError, ValueError):
+        except (OSError, ValueError, http.client.HTTPException):
             raise Failure("Unexpected model catalog format") from None
 
     def models(self):
@@ -411,8 +411,8 @@ def stream(provider, response, turn, emit, think):
             emit(event)
             if done:
                 return
-    except OSError as error:
-        raise Failure("Cloud provider stream failed" if cloud else str(error)) from None
+    except (OSError, http.client.HTTPException) as error:  # e.g. IncompleteRead when the server drops mid-chunk
+        raise Failure("Cloud provider stream failed" if cloud else str(error) or type(error).__name__) from None
     raise Failure("Cloud provider stream failed" if cloud else "Provider closed the stream before finishing")
 
 
