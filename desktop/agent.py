@@ -32,8 +32,9 @@ TOKEN = re.compile(r'"(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|[A-Za-z_
 QUOTE_END = re.compile(r"(?<!\\)(?:\\\\)*'")  # a quote after an even number of backslashes
 
 
-# a backslash JSON cannot read, as in LaTeX written with one backslash (\solution); doubling keeps it as written
-BAD_ESCAPE = re.compile(r'(?<!\\)((?:\\\\)*)\\(?![\\"/bfnrt]|u[0-9a-fA-F]{4})')
+# in JSON that already fails to parse, a backslash JSON cannot read (\solution) or one starting a LaTeX
+# command (\textbf, \frac) rather than a tab or form feed; doubling keeps it as written
+BAD_ESCAPE = re.compile(r'(?<!\\)((?:\\\\)*)\\(?![\\"/n]|u[0-9a-fA-F]{4}|[bfrt](?![A-Za-z]))')
 
 
 def loose_json(text):
@@ -260,7 +261,10 @@ def parse_call(text, tools):
     keyed = re.match(r"(?:<tool_call>)?\s*([\w.-]+)\s*<arg_key>", body)
     if keyed and body.endswith(("</arg_value>", "</tool_call>")):
         pairs = re.findall(r"<arg_key>(.*?)</arg_key>\s*<arg_value>(.*?)</arg_value>", body, re.S)
-        data = {"tool": keyed[1], "arguments": {k.strip(): loose_value(v) for k, v in pairs}}
+        props = ((tools.get(keyed[1]) or {}).get("input_schema") or {}).get("properties") or {}
+        data = {"tool": keyed[1], "arguments": {
+            k.strip(): v if (props.get(k.strip()) or {}).get("type") == "string" else loose_value(v)
+            for k, v in pairs}}
     elif native:
         raw = re.sub(r'<\|"\|>(.*?)<\|"\|>', lambda m: json.dumps(m[1], ensure_ascii=False), native[2], flags=re.S)
         if raw.startswith("("):

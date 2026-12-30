@@ -224,6 +224,9 @@ class TextCallTest(unittest.TestCase):
         text = '{"tool": "edit_pdf", "arguments": {"find": "\\solution{x}", "replace": "\\\\textbf{x} \\usepackage"}}'
         call = Agent._text_call(SimpleNamespace(tools={"edit_pdf": {}}), text)
         self.assertEqual(call["arguments"], {"find": "\\solution{x}", "replace": "\\textbf{x} \\usepackage"})
+        text = '{"tool": "edit_pdf", "arguments": {"find": "\\solution", "replace": "\\textbf{a}\\nb\\t1"}}'
+        call = Agent._text_call(SimpleNamespace(tools={"edit_pdf": {}}), text)
+        self.assertEqual(call["arguments"]["replace"], "\\textbf{a}\nb\t1")
 
     def test_text_call_reads_glm_arg_tags(self):
         from desktop.agent import Agent
@@ -232,6 +235,13 @@ class TextCallTest(unittest.TestCase):
         call = Agent._text_call(SimpleNamespace(tools={"latex_create_pdf": {}}), text)
         self.assertEqual(call, {"name": "latex_create_pdf", "arguments": {"source": "\\section{A} & \\(x<y\\)",
                                                                           "pages": 2}})
+
+    def test_text_call_keeps_glm_string_values_as_text(self):
+        from desktop.agent import Agent
+        spec = {"input_schema": {"properties": {"find": {"type": "string"}, "replace": {"type": "string"}}}}
+        text = "<tool_call>edit_pdf<arg_key>find</arg_key><arg_value>2025</arg_value><arg_key>replace</arg_key><arg_value>2026</arg_value></tool_call>"
+        call = Agent._text_call(SimpleNamespace(tools={"edit_pdf": spec}), text)
+        self.assertEqual(call["arguments"], {"find": "2025", "replace": "2026"})
 
     def test_text_call_keeps_single_quoted_latex(self):
         from desktop.agent import Agent
