@@ -424,7 +424,7 @@ async def run():
             if images:
                 payload["images"] = images
             emit(payload)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             emit({"error": "The MCP server did not respond in time."})
         except Exception as error:
             emit({"error": safe_error(error, secrets)})

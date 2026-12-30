@@ -52,7 +52,7 @@ def memory_outline(graph, limit=80):
         def walk(parent, depth):
             for node_id in sorted(children.get(parent, []), key=lambda i: (nodes[i]["kind"] != "folder", nodes[i]["title"])):
                 node = nodes[node_id]
-                if node_id in ("root", "pinned") or len(lines) > limit or folders_only and node["kind"] != "folder":
+                if node_id in ("root", "pinned") or len(lines) > limit or (folders_only and node["kind"] != "folder"):
                     continue
                 about = " (listed above)" if node_id in seen else f" — {node['about']}" if node.get("about") else ""
                 held = f" ({len(children.get(node_id, []))} inside)" if folders_only and node_id not in seen else ""
@@ -158,7 +158,7 @@ class ChatBridge(QObject):
     vaultTaskDone = Signal()
     vaultBusyChanged = Signal()
 
-    def __init__(self, vault=None, memory=None, legacy_organizer=False):
+    def __init__(self, vault=None, memory=None):
         super().__init__()
         self.vault = vault
         self.memory = memory
@@ -752,7 +752,7 @@ class ChatBridge(QObject):
         messages = sessions.load_messages(chat_id)
         for message in messages:
             self._rehydrate_pictures(sessions, message)
-        if messages and messages[-1].get("role") == "user" or messages and messages[-1].get("mine"):
+        if (messages and messages[-1].get("role") == "user") or (messages and messages[-1].get("mine")):
             row = {"mine": False, "body": "", "error": "This answer was interrupted.",
                    "interrupted": True, "invocations": [], "parts": [], "files": [],
                    "courseRecords": [], "usage": {}}
@@ -977,7 +977,7 @@ class ChatBridge(QObject):
         out = []
         for entry in getattr(self, "_turn_files", []):
             item = dict(entry)
-            item["exists"] = self._file_openable(item["path"], recorded=False)
+            item["exists"] = self._file_openable(item["path"])
             out.append(item)
         return out
 
@@ -986,7 +986,7 @@ class ChatBridge(QObject):
         from desktop.mcp_client import documents_dir
         return documents_dir() / "Grove"
 
-    def _file_openable(self, path, recorded=True):
+    def _file_openable(self, path):
         """Open targets must sit exactly where Grove itself writes documents —
         inside the Grove output folder, a regular non-symlink pdf — never
         arbitrary text a message or the model claims is a file. Session-
@@ -1141,7 +1141,7 @@ class ChatBridge(QObject):
 
     @Slot(str, result=bool)
     def fileExists(self, path):
-        return self._file_openable(str(path), recorded=False)
+        return self._file_openable(str(path))
 
     @Slot(int, result="QVariantMap")
     def courseState(self, index):

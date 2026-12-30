@@ -225,15 +225,6 @@ def is_builtin_latex(server):
         return False
 
 
-def local_servers(data):
-    """Names of configured servers that are the built-in local latex server."""
-    out = set()
-    for name, server in ((data or {}).get("mcpServers") or {}).items():
-        if is_builtin_latex(server):
-            out.add(name)
-    return out
-
-
 PRESETS = {
     "web": {
         "name": "web",

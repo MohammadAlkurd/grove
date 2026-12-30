@@ -1,9 +1,8 @@
 import json
 import os
-import re
 import sqlite3
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 SCOPES = ("all", "normal", "teach", "guide")
@@ -40,7 +39,6 @@ SCHEMA = [
 ]
 
 BUILTIN = {ROOT, PINNED, SKILLS} | set(SCOPE_NODES.values())
-PIN_SCOPES = {node: scope for scope, node in SCOPE_NODES.items()}
 CREATE_KINDS = ("folder", "note", "skill")
 TITLE_LIMIT = 80
 CONTENT_LIMIT = 3000
@@ -51,7 +49,7 @@ class MemoryError(Exception):
 
 
 def _now():
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 class PinnedMemory:
@@ -316,21 +314,20 @@ class PinnedMemory:
                     changes = []
                     undoable = True
                     rows = db.execute(
-                        """SELECT c.node_id, c.before_text, c.after_text, n.title, n.last_revision
+                        """SELECT c.before_text, c.after_text, n.title, n.last_revision
                            FROM changes c JOIN nodes n ON n.id=c.node_id WHERE c.revision_id=?""",
                         (rev_id,)).fetchall()
-                    for node_id, before, after, title, last in rows:
+                    for before, after, title, last in rows:
                         changes.append({"title": title, "before": before, "after": after})
                         if last != rev_id:
                             undoable = False
                     structural = db.execute(
-                        """SELECT g.edge_id, g.parent, g.child, g.added, pn.title, cn.title, cn.content, cn.kind, n.last_revision
+                        """SELECT g.child, g.added, pn.title, cn.title
                            FROM graph_changes g
                            JOIN nodes pn ON pn.id=g.parent JOIN nodes cn ON cn.id=g.child
-                           LEFT JOIN nodes n ON n.id=g.child
                            WHERE g.revision_id=? ORDER BY g.rowid""",
                         (rev_id,)).fetchall()
-                    for edge_id, parent, child, added, ptitle, ctitle, ccontent, ckind, last in structural:
+                    for child, added, ptitle, ctitle in structural:
                         if added:
                             label = f'Link "{ctitle}" under "{ptitle}"'
                             after_text = ""
@@ -562,7 +559,7 @@ class PinnedMemory:
         written_nodes = set()
         batch_linked = set()
         batch_unlinked = set()
-        for index, op in enumerate(ops):
+        for op in ops:
             if not isinstance(op, dict):
                 raise MemoryError("Every proposed change must be an object.")
             if not isinstance(op.get("op"), str):
