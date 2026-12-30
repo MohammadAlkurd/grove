@@ -257,12 +257,15 @@ def parse_call(text, tools):
     # Native call syntax leaked as text, e.g. <|tool_call>call:NAME{key: 'v'}<tool_call|> or call:NAME(key='v')
     native = re.fullmatch(r"(?:<\|?tool_call\|?>)?\s*call:([\w.-]+)\s*(\{.*\}|\(.*\))\s*(?:<\|?/?tool_call\|?>)?",
                           body, re.S)
-    # GLM-style: <tool_call>NAME<arg_key>k</arg_key><arg_value>v</arg_value>...</tool_call>
-    keyed = re.match(r"(?:<tool_call>)?\s*([\w.-]+)\s*<arg_key>", body)
-    if keyed and body.endswith(("</arg_value>", "</tool_call>")):
-        pairs = re.findall(r"<arg_key>(.*?)</arg_key>\s*<arg_value>(.*?)</arg_value>", body, re.S)
-        props = ((tools.get(keyed[1]) or {}).get("input_schema") or {}).get("properties") or {}
-        data = {"tool": keyed[1], "arguments": {
+    # GLM: <tool_call>NAME<arg_key>k</arg_key><arg_value>v</arg_value>...</tool_call>
+    # Qwen: <tool_call><function=NAME><parameter=k>v</parameter>...</function></tool_call>
+    keyed = re.match(r"(?:<tool_call>)?\s*(?:([\w.-]+)\s*<arg_key>|<function=([\w.-]+)>)", body)
+    if keyed and body.endswith(("</arg_value>", "</parameter>", "</function>", "</tool_call>")):
+        pairs = re.findall(r"<arg_key>(.*?)</arg_key>\s*<arg_value>(.*?)</arg_value>", body, re.S) or \
+            re.findall(r"<parameter=([\w.-]+)>\n?(.*?)\n?</parameter>", body, re.S)
+        name = keyed[1] or keyed[2]
+        props = ((tools.get(name) or {}).get("input_schema") or {}).get("properties") or {}
+        data = {"tool": name, "arguments": {
             k.strip(): v if (props.get(k.strip()) or {}).get("type") == "string" else loose_value(v)
             for k, v in pairs}}
     elif native:

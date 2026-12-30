@@ -243,6 +243,13 @@ class TextCallTest(unittest.TestCase):
         call = Agent._text_call(SimpleNamespace(tools={"edit_pdf": spec}), text)
         self.assertEqual(call["arguments"], {"find": "2025", "replace": "2026"})
 
+    def test_text_call_reads_qwen_function_tags(self):
+        from desktop.agent import Agent
+        text = ("<tool_call>\n<function=edit_pdf>\n<parameter=find>\n\\section*{A}\n</parameter>\n"
+                "<parameter=replace>\nx<y\n\n</parameter>\n</function>\n</tool_call>")
+        call = Agent._text_call(SimpleNamespace(tools={"edit_pdf": {}}), text)
+        self.assertEqual(call, {"name": "edit_pdf", "arguments": {"find": "\\section*{A}", "replace": "x<y\n"}})
+
     def test_text_call_keeps_single_quoted_latex(self):
         from desktop.agent import Agent
         text = "<|tool_call>call:make_pdf{source: '\\section*{A}\n\\(a \\mid b\\) it\\'s Fermat's\nThe 'why': x',title: 'T'}<tool_call|>"
