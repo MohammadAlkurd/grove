@@ -272,6 +272,9 @@ class TextCallTest(unittest.TestCase):
         self.assertEqual(Agent._text_call(agent, '[read_document(document="a"), memory_read(ids=["x"])]'), two)
         self.assertEqual(Agent._text_call(agent, '<function=read_document><parameter=document>a</parameter></function>'
                                                  '<function=read_document><parameter=document>b</parameter></function>'), two)
+        tag = {"name": "read_document", "arguments": {"document": "</function>", "page": 3}}
+        self.assertEqual(Agent._text_call(agent, '<function=read_document><parameter=document></function></parameter>'
+                                                 '<parameter=page>3</parameter></function>'), tag)
         note = {"name": "memory_read", "arguments": {"text": "<think>keep</think>"}}
         self.assertEqual(Agent._text_call(agent, '<think>plan</think><tool_call>{"name": "memory_read", "arguments": '
                                                  '{"text": "<think>keep</think>"}}</tool_call>'), note)

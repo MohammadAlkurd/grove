@@ -261,6 +261,17 @@ CALL_PAIR = re.compile(r'<(?:parameter=([\w.-]+)|parameter name="([\w.-]+)"|arg_
 CALL_END = re.compile(r"</(?:tool_call|function|invoke)>")
 
 
+def call_pairs(text, pos):
+    """The key/value tags from pos up to the closing tag between two of them, which ends the call."""
+    pairs = []
+    for pair in CALL_PAIR.finditer(text, pos):
+        if CALL_END.search(text, pos, pair.start()):
+            break
+        pairs.append(pair.groups())
+        pos = pair.end()
+    return pairs
+
+
 def named_call(text, tools):
     """The first offered tool's name followed by its arguments, whatever markup the model wrapped them in:
     JSON, <parameter> or <arg_key> tags, or name(key=value)."""
@@ -286,7 +297,7 @@ def named_call(text, tools):
                 args = isinstance(node, ast.Call) and {k.arg: ast.literal_eval(k.value) for k in node.keywords} or None
             except (SyntaxError, ValueError):
                 pass
-        elif pairs := CALL_PAIR.findall(text, m.end(), (end := CALL_END.search(text, m.end())) and end.start() or len(text)):
+        elif pairs := call_pairs(text, m.end()):
             props = ((tools.get(name) or {}).get("input_schema") or {}).get("properties") or {}
             args = {}
             for a, b, c, value in pairs:
