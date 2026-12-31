@@ -281,7 +281,8 @@ def named_call(text, tools):
         elif text.startswith("(", start) and ")" in text[start:]:
             try:
                 node = ast.parse("f" + text[start:text.rindex(")") + 1], mode="eval").body
-                args = {k.arg: ast.literal_eval(k.value) for k in node.keywords} or None
+                node = node.elts[0] if isinstance(node, ast.Tuple) else node
+                args = isinstance(node, ast.Call) and {k.arg: ast.literal_eval(k.value) for k in node.keywords} or None
             except (SyntaxError, ValueError):
                 pass
         elif pairs := CALL_PAIR.findall(text, m.end()):
