@@ -249,7 +249,28 @@ class TextCallTest(unittest.TestCase):
                 "<parameter=replace>\nx<y\n\n</parameter>\n</function>\n</tool_call>")
         call = Agent._text_call(SimpleNamespace(tools={"edit_pdf": {}}), text)
         self.assertEqual(call, {"name": "edit_pdf", "arguments": {"find": "\\section*{A}", "replace": "x<y\n"}})
-        self.assertIsNone(Agent._text_call(SimpleNamespace(tools={"edit_pdf": {}}), '<function=edit_pdf>{"find": "a"}</function>'))
+
+    def test_text_call_reads_other_model_formats(self):
+        from desktop.agent import Agent
+        args = {"document": "notes", "page": 3}
+        agent = SimpleNamespace(tools={"read_document": {}, "memory_read": {}})
+        for text in (
+            '<think>x</think><tool_call>{"name": "read_document", "arguments": {"document": "notes", "page": 3}}</tool_call>',
+            '[TOOL_CALLS] [{"name": "read_document", "arguments": {"document": "notes", "page": 3}}]',
+            '[TOOL_CALLS]read_document[ARGS]{"document": "notes", "page": 3}',
+            '<|python_tag|>{"name": "read_document", "parameters": {"document": "notes", "page": 3}}',
+            '[read_document(document="notes", page=3)]',
+            '<function=read_document>{"document": "notes", "page": 3}</function>',
+            '<|tool_call_begin|>functions.read_document:0<|tool_call_argument_begin|>{"document": "notes", "page": 3}<|tool_call_end|>',
+            '<invoke name="read_document"><parameter name="document">notes</parameter><parameter name="page">3</parameter></invoke>',
+            '<｜tool▁call▁begin｜>read_document<｜tool▁sep｜>{"document": "notes", "page": 3}<｜tool▁call▁end｜>',
+            '<|channel|>commentary to=functions.read_document <|constrain|>json<|message|>{"document": "notes", "page": 3}<|call|>',
+            '<tool_call>\n<function={"tool": "read_document", "arguments": {"document": "notes", "page": 3}}\n}',
+        ):
+            self.assertEqual(Agent._text_call(agent, text), {"name": "read_document", "arguments": args}, text)
+        for text in ("You could use read_document() to check page 3.", "The read_document tool: it needs a page.",
+                     'I used `memory_read`, which returned {"ids": 1} entries.'):
+            self.assertIsNone(Agent._text_call(agent, text), text)
 
     def test_text_call_keeps_single_quoted_latex(self):
         from desktop.agent import Agent
