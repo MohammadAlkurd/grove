@@ -258,6 +258,7 @@ CALL_GAP = re.compile(r'(?:"(?:arguments|parameters|args|input)"\s*:|\s|["\'>:,=
 # <parameter=k>v</parameter>, <parameter name="k">v</parameter>, <arg_key>k</arg_key><arg_value>v</arg_value>
 CALL_PAIR = re.compile(r'<(?:parameter=([\w.-]+)|parameter name="([\w.-]+)"|arg_key>\s*([\w.-]+)\s*</arg_key>\s*'
                        r'<arg_value)>\n?(.*?)\n?</(?:parameter|arg_value)>', re.S)
+CALL_END = re.compile(r"</(?:tool_call|function|invoke)>")
 
 
 def named_call(text, tools):
@@ -285,7 +286,7 @@ def named_call(text, tools):
                 args = isinstance(node, ast.Call) and {k.arg: ast.literal_eval(k.value) for k in node.keywords} or None
             except (SyntaxError, ValueError):
                 pass
-        elif pairs := CALL_PAIR.findall(text, m.end()):
+        elif pairs := CALL_PAIR.findall(text, m.end(), (end := CALL_END.search(text, m.end())) and end.start() or len(text)):
             props = ((tools.get(name) or {}).get("input_schema") or {}).get("properties") or {}
             args = {}
             for a, b, c, value in pairs:
