@@ -249,6 +249,7 @@ class TextCallTest(unittest.TestCase):
                 "<parameter=replace>\nx<y\n\n</parameter>\n</function>\n</tool_call>")
         call = Agent._text_call(SimpleNamespace(tools={"edit_pdf": {}}), text)
         self.assertEqual(call, {"name": "edit_pdf", "arguments": {"find": "\\section*{A}", "replace": "x<y\n"}})
+        self.assertIsNone(Agent._text_call(SimpleNamespace(tools={"edit_pdf": {}}), '<function=edit_pdf>{"find": "a"}</function>'))
 
     def test_text_call_keeps_single_quoted_latex(self):
         from desktop.agent import Agent

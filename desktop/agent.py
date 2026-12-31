@@ -260,9 +260,10 @@ def parse_call(text, tools):
     # GLM: <tool_call>NAME<arg_key>k</arg_key><arg_value>v</arg_value>...</tool_call>
     # Qwen: <tool_call><function=NAME><parameter=k>v</parameter>...</function></tool_call>
     keyed = re.match(r"(?:<tool_call>)?\s*(?:([\w.-]+)\s*<arg_key>|<function=([\w.-]+)>)", body)
-    if keyed and body.endswith(("</arg_value>", "</parameter>", "</function>", "</tool_call>")):
-        pairs = re.findall(r"<arg_key>(.*?)</arg_key>\s*<arg_value>(.*?)</arg_value>", body, re.S) or \
-            re.findall(r"<parameter=([\w.-]+)>\n?(.*?)\n?</parameter>", body, re.S)
+    pairs = keyed and body.endswith(("</arg_value>", "</parameter>", "</function>", "</tool_call>")) and (
+        re.findall(r"<arg_key>(.*?)</arg_key>\s*<arg_value>(.*?)</arg_value>", body, re.S)
+        or re.findall(r"<parameter=([\w.-]+)>\n?(.*?)\n?</parameter>", body, re.S))
+    if pairs:
         name = keyed[1] or keyed[2]
         props = ((tools.get(name) or {}).get("input_schema") or {}).get("properties") or {}
         data = {"tool": name, "arguments": {
