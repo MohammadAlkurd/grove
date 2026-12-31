@@ -264,7 +264,7 @@ CALL_END = re.compile(r"</(?:tool_call|function|invoke)>")
 def named_call(text, tools):
     """The first offered tool's name followed by its arguments, whatever markup the model wrapped them in:
     JSON, <parameter> or <arg_key> tags, or name(key=value)."""
-    text = re.sub(r"<think>.*?</think>|<\|channel>.*?<channel\|>", "", text, flags=re.S)
+    text = re.sub(r"^\s*(?:<think>.*?</think>|<\|channel>.*?<channel\|>)", "", text, flags=re.S)
     names = "|".join(map(re.escape, sorted(tools, key=len, reverse=True)))
     for m in re.finditer(rf"(?<![\w.-])(?:functions\.)?({names})(?![\w-])", text) if names else ():
         name, start = m[1], CALL_GAP.match(text, m.end()).end()
