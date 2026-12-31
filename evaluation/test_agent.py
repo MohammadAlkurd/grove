@@ -268,6 +268,13 @@ class TextCallTest(unittest.TestCase):
             '<tool_call>\n<function={"tool": "read_document", "arguments": {"document": "notes", "page": 3}}\n}',
         ):
             self.assertEqual(Agent._text_call(agent, text), {"name": "read_document", "arguments": args}, text)
+        two = {"name": "read_document", "arguments": {"document": "a"}}
+        self.assertEqual(Agent._text_call(agent, '[read_document(document="a"), memory_read(ids=["x"])]'), two)
+        self.assertEqual(Agent._text_call(agent, '<function=read_document><parameter=document>a</parameter></function>'
+                                                 '<function=read_document><parameter=document>b</parameter></function>'), two)
+        note = {"name": "memory_read", "arguments": {"text": "<think>keep</think>"}}
+        self.assertEqual(Agent._text_call(agent, '<think>plan</think><tool_call>{"name": "memory_read", "arguments": '
+                                                 '{"text": "<think>keep</think>"}}</tool_call>'), note)
         for text in ("You could use read_document() to check page 3.", "The read_document tool: it needs a page.",
                      'I used `memory_read`, which returned {"ids": 1} entries.'):
             self.assertIsNone(Agent._text_call(agent, text), text)
