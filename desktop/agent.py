@@ -252,25 +252,69 @@ def loose_value(text):
     return text
 
 
+# what may stand between a tool's name and its arguments: quotes, tags, "arguments":, [ARGS], an index
+CALL_GAP = re.compile(r'(?:"(?:arguments|parameters|args|input)"\s*:|\s|["\'>:,=]|\d+(?=<)'
+                      r'|<[^<>\n]{0,40}>\w{0,8}|\[\w+\])*')
+# <parameter=k>v</parameter>, <parameter name="k">v</parameter>, <arg_key>k</arg_key><arg_value>v</arg_value>
+CALL_PAIR = re.compile(r'<(?:parameter=([\w.-]+)|parameter name="([\w.-]+)"|arg_key>\s*([\w.-]+)\s*</arg_key>\s*'
+                       r'<arg_value)>\n?(.*?)\n?</(?:parameter|arg_value)>', re.S)
+CALL_END = re.compile(r"</(?:tool_call|function|invoke)>")
+
+
+def call_pairs(text, pos):
+    """The key/value tags from pos up to the closing tag between two of them, which ends the call."""
+    pairs = []
+    for pair in CALL_PAIR.finditer(text, pos):
+        if CALL_END.search(text, pos, pair.start()):
+            break
+        pairs.append(pair.groups())
+        pos = pair.end()
+    return pairs
+
+
+def named_call(text, tools):
+    """The first offered tool's name followed by its arguments, whatever markup the model wrapped them in:
+    JSON, <parameter> or <arg_key> tags, or name(key=value)."""
+    text = re.sub(r"^\s*(?:<think>.*?</think>|<\|channel>.*?<channel\|>)", "", text, flags=re.S)
+    names = "|".join(map(re.escape, sorted(tools, key=len, reverse=True)))
+    for m in re.finditer(rf"(?<![\w.-])(?:functions\.)?({names})(?![\w-])", text) if names else ():
+        name, start = m[1], CALL_GAP.match(text, m.end()).end()
+        args = None
+        if text.startswith("{", start):
+            for body in (text[start:], BAD_ESCAPE.sub(r"\1\\\\", text[start:])):
+                try:
+                    args = json.JSONDecoder().raw_decode(body)[0]
+                    break
+                except ValueError:
+                    pass
+            else:
+                body = re.sub(r'<\|"\|>(.*?)<\|"\|>', lambda v: json.dumps(v[1], ensure_ascii=False), text[start:], flags=re.S)
+                args = loose_json(body[:body.rfind("}") + 1])
+        elif text.startswith("(", start) and ")" in text[start:]:
+            try:
+                node = ast.parse("f" + text[start:text.rindex(")") + 1], mode="eval").body
+                node = node.elts[0] if isinstance(node, ast.Tuple) else node
+                args = isinstance(node, ast.Call) and {k.arg: ast.literal_eval(k.value) for k in node.keywords} or None
+            except (SyntaxError, ValueError):
+                pass
+        elif pairs := call_pairs(text, m.end()):
+            props = ((tools.get(name) or {}).get("input_schema") or {}).get("properties") or {}
+            args = {}
+            for a, b, c, value in pairs:
+                key = a or b or c
+                string = isinstance(props.get(key), dict) and props[key].get("type") == "string"
+                args[key] = value if string else loose_value(value)
+        if isinstance(args, dict):
+            return {"name": name, "arguments": args}
+    return None
+
+
 def parse_call(text, tools):
     body = re.sub(r"^<\|channel>.*?<channel\|>|^```(?:json)?\s*|\s*```$", "", text.strip(), flags=re.S).strip()
     # Native call syntax leaked as text, e.g. <|tool_call>call:NAME{key: 'v'}<tool_call|> or call:NAME(key='v')
     native = re.fullmatch(r"(?:<\|?tool_call\|?>)?\s*call:([\w.-]+)\s*(\{.*\}|\(.*\))\s*(?:<\|?/?tool_call\|?>)?",
                           body, re.S)
-    # GLM: <tool_call>NAME<arg_key>k</arg_key><arg_value>v</arg_value>...</tool_call>
-    # Qwen: <tool_call><function=NAME><parameter=k>v</parameter>...</function></tool_call>
-    keyed = re.match(r"(?:<tool_call>)?\s*(?:([\w.-]+)\s*<arg_key>|<function=([\w.-]+)>)", body)
-    pairs = keyed and body.endswith(("</arg_value>", "</parameter>", "</function>", "</tool_call>")) and (
-        re.findall(r"<arg_key>(.*?)</arg_key>\s*<arg_value>(.*?)</arg_value>", body, re.S)
-        or re.findall(r"<parameter=([\w.-]+)>\n?(.*?)\n?</parameter>", body, re.S))
-    if pairs:
-        name = keyed[1] or keyed[2]
-        props = ((tools.get(name) or {}).get("input_schema") or {}).get("properties") or {}
-        data = {"tool": name, "arguments": {
-            k.strip(): v if isinstance(props.get(k.strip()), dict) and props[k.strip()].get("type") == "string"
-            else loose_value(v)
-            for k, v in pairs}}
-    elif native:
+    if native:
         raw = re.sub(r'<\|"\|>(.*?)<\|"\|>', lambda m: json.dumps(m[1], ensure_ascii=False), native[2], flags=re.S)
         if raw.startswith("("):
             try:
@@ -507,7 +551,8 @@ class Agent(QObject):
         """A tool call written as text: the whole reply, a ```json block inside it, or a {"tool": ...} ending it."""
         blocks = [text] + re.findall(r"```(?:json)?\s*(.*?)```", text, re.S)
         blocks += re.findall(r'(\{\s*"tool".*\})\s*$', text, re.S)
-        return next((call for block in blocks if (call := parse_call(block, tools=self.tools))), None)
+        return next((call for block in blocks if (call := parse_call(block, tools=self.tools))),
+                    None) or named_call(text, self.tools)
 
     def _run_tool(self, entry, text, call):
         name, args = call.get("name"), call.get("arguments")
