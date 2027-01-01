@@ -32,6 +32,11 @@ TOKEN = re.compile(r'"(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|[A-Za-z_
 QUOTE_END = re.compile(r"(?<!\\)(?:\\\\)*'")  # a quote after an even number of backslashes
 
 
+# in JSON that already fails to parse, a backslash JSON cannot read (\solution) or one starting a LaTeX
+# command (\textbf, \frac) rather than a tab or form feed; doubling keeps it as written
+BAD_ESCAPE = re.compile(r'(?<!\\)((?:\\\\)*)\\(?![\\"/n]|u[0-9a-fA-F]{4}|[bfrt](?![A-Za-z]))')
+
+
 def loose_json(text):
     """Parse JS-style call arguments: bare keys and single-quoted raw strings (backslashes kept as written).
     A quote inside such a string may be an apostrophe, so each possible end is tried until the rest parses."""
@@ -237,12 +242,35 @@ def mcp_tools(flow, note_file, note_images, notes_open):
     return out
 
 
+def loose_value(text):
+    """A raw call value: JSON when it is a number, list, object or literal, else the text itself."""
+    if re.fullmatch(r"\s*(?:[\[{].*|-?\d[\d.eE+-]*|true|false|null)\s*", text, re.S):
+        try:
+            return json.loads(text)
+        except ValueError:
+            pass
+    return text
+
+
 def parse_call(text, tools):
     body = re.sub(r"^<\|channel>.*?<channel\|>|^```(?:json)?\s*|\s*```$", "", text.strip(), flags=re.S).strip()
     # Native call syntax leaked as text, e.g. <|tool_call>call:NAME{key: 'v'}<tool_call|> or call:NAME(key='v')
     native = re.fullmatch(r"(?:<\|?tool_call\|?>)?\s*call:([\w.-]+)\s*(\{.*\}|\(.*\))\s*(?:<\|?/?tool_call\|?>)?",
                           body, re.S)
-    if native:
+    # GLM: <tool_call>NAME<arg_key>k</arg_key><arg_value>v</arg_value>...</tool_call>
+    # Qwen: <tool_call><function=NAME><parameter=k>v</parameter>...</function></tool_call>
+    keyed = re.match(r"(?:<tool_call>)?\s*(?:([\w.-]+)\s*<arg_key>|<function=([\w.-]+)>)", body)
+    pairs = keyed and body.endswith(("</arg_value>", "</parameter>", "</function>", "</tool_call>")) and (
+        re.findall(r"<arg_key>(.*?)</arg_key>\s*<arg_value>(.*?)</arg_value>", body, re.S)
+        or re.findall(r"<parameter=([\w.-]+)>\n?(.*?)\n?</parameter>", body, re.S))
+    if pairs:
+        name = keyed[1] or keyed[2]
+        props = ((tools.get(name) or {}).get("input_schema") or {}).get("properties") or {}
+        data = {"tool": name, "arguments": {
+            k.strip(): v if isinstance(props.get(k.strip()), dict) and props[k.strip()].get("type") == "string"
+            else loose_value(v)
+            for k, v in pairs}}
+    elif native:
         raw = re.sub(r'<\|"\|>(.*?)<\|"\|>', lambda m: json.dumps(m[1], ensure_ascii=False), native[2], flags=re.S)
         if raw.startswith("("):
             try:
@@ -255,7 +283,10 @@ def parse_call(text, tools):
         try:
             data = json.loads(body)
         except ValueError:
-            return None
+            try:
+                data = json.loads(BAD_ESCAPE.sub(r"\1\\\\", body))
+            except ValueError:
+                return None
     if isinstance(data, list) and len(data) == 1:
         data = data[0]
     name = isinstance(data, dict) and (data.get("tool") or data.get("name"))
@@ -473,8 +504,9 @@ class Agent(QObject):
         self._run_tool(entry, text if state["event"].get("tool_call") else "", call)
 
     def _text_call(self, text):
-        """A tool call written as text: the whole reply, or else a ```json block inside it."""
+        """A tool call written as text: the whole reply, a ```json block inside it, or a {"tool": ...} ending it."""
         blocks = [text] + re.findall(r"```(?:json)?\s*(.*?)```", text, re.S)
+        blocks += re.findall(r'(\{\s*"tool".*\})\s*$', text, re.S)
         return next((call for block in blocks if (call := parse_call(block, tools=self.tools))), None)
 
     def _run_tool(self, entry, text, call):

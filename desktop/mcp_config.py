@@ -205,7 +205,7 @@ def latex_spec():
     return {
         "command": str(VENV_PYTHON),
         "args": [str(LATEX_SERVER)],
-        "tools": ["create_pdf"],
+        "tools": ["create_pdf", "edit_pdf"],
     }
 
 

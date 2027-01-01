@@ -213,6 +213,44 @@ class TextCallTest(unittest.TestCase):
         call = Agent._text_call(SimpleNamespace(tools={"make_pdf": {}}), text)
         self.assertEqual(call, {"name": "make_pdf", "arguments": {"source": "\\section{A}"}})
 
+    def test_text_call_reads_json_after_prose(self):
+        from desktop.agent import Agent
+        text = 'I will check notes first.\n\n{"tool": "memory_read", "arguments": {"ids": ["root"]}}'
+        call = Agent._text_call(SimpleNamespace(tools={"memory_read": {}}), text)
+        self.assertEqual(call, {"name": "memory_read", "arguments": {"ids": ["root"]}})
+
+    def test_text_call_keeps_invalid_json_escapes(self):
+        from desktop.agent import Agent
+        text = '{"tool": "edit_pdf", "arguments": {"find": "\\solution{x}", "replace": "\\\\textbf{x} \\usepackage"}}'
+        call = Agent._text_call(SimpleNamespace(tools={"edit_pdf": {}}), text)
+        self.assertEqual(call["arguments"], {"find": "\\solution{x}", "replace": "\\textbf{x} \\usepackage"})
+        text = '{"tool": "edit_pdf", "arguments": {"find": "\\solution", "replace": "\\textbf{a}\\nb\\t1"}}'
+        call = Agent._text_call(SimpleNamespace(tools={"edit_pdf": {}}), text)
+        self.assertEqual(call["arguments"]["replace"], "\\textbf{a}\nb\t1")
+
+    def test_text_call_reads_glm_arg_tags(self):
+        from desktop.agent import Agent
+        text = ("<tool_call>latex_create_pdf<arg_key>source</arg_key><arg_value>\\section{A} & \\(x<y\\)"
+                "</arg_value><arg_key>pages</arg_key><arg_value>2</arg_value></tool_call>")
+        call = Agent._text_call(SimpleNamespace(tools={"latex_create_pdf": {}}), text)
+        self.assertEqual(call, {"name": "latex_create_pdf", "arguments": {"source": "\\section{A} & \\(x<y\\)",
+                                                                          "pages": 2}})
+
+    def test_text_call_keeps_glm_string_values_as_text(self):
+        from desktop.agent import Agent
+        spec = {"input_schema": {"properties": {"find": {"type": "string"}, "replace": {"type": "string"}}}}
+        text = "<tool_call>edit_pdf<arg_key>find</arg_key><arg_value>2025</arg_value><arg_key>replace</arg_key><arg_value>2026</arg_value></tool_call>"
+        call = Agent._text_call(SimpleNamespace(tools={"edit_pdf": spec}), text)
+        self.assertEqual(call["arguments"], {"find": "2025", "replace": "2026"})
+
+    def test_text_call_reads_qwen_function_tags(self):
+        from desktop.agent import Agent
+        text = ("<tool_call>\n<function=edit_pdf>\n<parameter=find>\n\\section*{A}\n</parameter>\n"
+                "<parameter=replace>\nx<y\n\n</parameter>\n</function>\n</tool_call>")
+        call = Agent._text_call(SimpleNamespace(tools={"edit_pdf": {}}), text)
+        self.assertEqual(call, {"name": "edit_pdf", "arguments": {"find": "\\section*{A}", "replace": "x<y\n"}})
+        self.assertIsNone(Agent._text_call(SimpleNamespace(tools={"edit_pdf": {}}), '<function=edit_pdf>{"find": "a"}</function>'))
+
     def test_text_call_keeps_single_quoted_latex(self):
         from desktop.agent import Agent
         text = "<|tool_call>call:make_pdf{source: '\\section*{A}\n\\(a \\mid b\\) it\\'s Fermat's\nThe 'why': x',title: 'T'}<tool_call|>"

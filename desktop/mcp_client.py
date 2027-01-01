@@ -30,6 +30,7 @@ import subprocess
 import sys
 from contextlib import AsyncExitStack
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
 
 try:
     from desktop import mcp_config
@@ -40,7 +41,7 @@ DISCOVERY_TIMEOUT = 12
 CALL_TIMEOUT = 25
 MAX_RESULT = 16000
 MAX_SCHEMA = 4000
-MAX_ERROR_DETAIL = 1500
+MAX_ERROR_DETAIL = 2000
 MAX_PDF_BYTES = 20 * 1024 * 1024
 MAX_FILES_PER_CALL = 2
 
@@ -247,7 +248,8 @@ def extract_files(result, arguments, secrets):
             continue
         if len(files) >= MAX_FILES_PER_CALL:
             continue
-        name = arguments.get("title") or getattr(resource, "name", "") or "document"
+        name = redact(str(arguments.get("title") or "") or unquote(Path(urlsplit(str(resource.uri)).path).stem),
+                      secrets) or "document"
         target = write_pdf(blob, name, folder)
         if target is None:
             continue
@@ -344,8 +346,11 @@ async def discover(config, raw_config, secrets, stack):
             async with asyncio.timeout(DISCOVERY_TIMEOUT):
                 listing = await session.list_tools()
             sessions[name] = session
+            allowed = list(server.get("tools") or [])
+            if "create_pdf" in allowed and mcp_config.is_builtin_latex(server):
+                allowed.append("edit_pdf")  # configs saved before edit_pdf existed list only create_pdf
             for tool in listing.tools:
-                if tool.name not in (server.get("tools") or []):
+                if tool.name not in allowed:
                     continue  # configured allowlist only, exact names
                 schema = tool.inputSchema if isinstance(tool.inputSchema, dict) else {}
                 description = (tool.description or "")[:600]

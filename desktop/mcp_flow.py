@@ -15,8 +15,8 @@ from desktop import mcp_config
 
 CALL_BUDGET_S = 40
 MAX_RESULT_TEXT = 12000
-MAX_ERROR_DETAIL = 1200
-TOOL_TITLES = {"create_pdf": "Create PDF", "web_search_exa": "Search the web", "web_fetch_exa": "Read a web page",
+MAX_ERROR_DETAIL = 2000
+TOOL_TITLES = {"create_pdf": "Create PDF", "edit_pdf": "Edit PDF", "web_search_exa": "Search the web", "web_fetch_exa": "Read a web page",
                "find_images": "Find pictures", "fetch_image": "Fetch a picture"}
 SERVER_TITLES = {"web": "Web search", "latex": "PDF creator", "images": "Image search"}
 
