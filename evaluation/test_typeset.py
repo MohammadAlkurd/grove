@@ -22,7 +22,7 @@ class TypesetTest(unittest.TestCase):
 
     def test_formulas_become_svgs_and_text_stays(self):
         mixed, plain, money = self.typeset(
-            r"Since \(\mathbb{Z}_n\) has $n$ classes, \[\sum_{k=1}^n k = \frac{n(n+1)}{2}\] and $\mathcal{A} \subseteq \mathfrak{g}$.",
+            r"Since \(\mathbb{Z}_n\) has $n$ classes, \[\sum_{k=1}^n k = \frac{n(n+1)}{2}\] and $\mathcal{A} \subseteq \mathfrak{g}$ — done.",
             "no math here",
             "it costs $5 and $10",
         )
